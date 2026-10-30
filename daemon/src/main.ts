@@ -11,6 +11,7 @@ Servers
   plug add <name> <url>           add a remote server   (--header K=V, --auth oauth, --note, --read-only)
   plug add <name> -- <cmd…>       add a local server     (--env K=V, --cwd, --idle 10m)
   plug add <name> --json '{…}'    add from a pasted mcpServers entry
+  plug discover [query]           browse the MCP Registry; plug discover add <registry name> adds one
   plug rm <name>                  remove a server and its tokens
   plug auth <name>                sign in with OAuth (--client-id ID, --logout)
   plug refresh [name…]            reload tool lists into the catalog
@@ -58,6 +59,7 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
 	run: async () => (await import("./cli/mcp.ts")).runCommand,
 	log: async () => (await import("./cli/mcp.ts")).logCommand,
 	trace: async () => (await import("./cli/trace.ts")).traceCommand,
+	discover: async () => (await import("./cli/discover.ts")).discoverCommand,
 };
 const ALIASES: Record<string, string> = { list: "ls", status: "ls", remove: "rm", search: "tools" };
 
