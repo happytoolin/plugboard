@@ -17,9 +17,15 @@ struct PlugboardApp: App {
 		Window("Plugboard", id: "main") {
 			MainWindow()
 				.environment(store)
-				.frame(minWidth: 560, minHeight: 360)
+				.frame(minWidth: 760, minHeight: 480)
+				// plugboard://servers/<name> from the sign-in result page.
+				.onOpenURL { url in
+					store.open(url)
+					NSApp.activate()
+				}
 		}
-		.defaultSize(width: 720, height: 480)
+		.defaultSize(width: 960, height: 640)
+		.handlesExternalEvents(matching: ["plugboard"])
 		// Menu bar only: start quietly, without the window.
 		.defaultLaunchBehavior(UserDefaults.standard.object(forKey: Pref.showInDock) as? Bool ?? true ? .presented : .suppressed)
 
@@ -39,7 +45,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 	@MainActor func applicationDidFinishLaunching(_ notification: Notification) {
 		// Info.plist starts the app as a menu bar app (LSUIElement), so hiding the Dock icon never flashes it.
 		if UserDefaults.standard.object(forKey: Pref.showInDock) as? Bool ?? true { NSApp.setActivationPolicy(.regular) }
-		NSApp.applicationIconImage = appIcon()
 		Store.shared.start()
 		Snapshot.runIfRequested()
 	}
@@ -48,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 	func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
-/// The menu under the menu bar icon: a plain native menu.
+/// The menu under the menu bar icon: a plain native menu, with each server's icon.
 struct MenuBarMenu: View {
 	@Environment(Store.self) private var store
 	@Environment(\.openWindow) private var openWindow
@@ -57,7 +62,7 @@ struct MenuBarMenu: View {
 	var body: some View {
 		switch store.daemon {
 		case .online:
-			Text("\(store.readyCount) of \(store.enabledServers.count) servers ready")
+			Text("\(store.readyServers.count) of \(store.enabledServers.count) servers ready · \(store.connectedAgents.count) agents")
 		case .offline:
 			Text("Plugboard isn't running")
 			Button("Start Plugboard") { Task { await store.startDaemon() } }
@@ -68,31 +73,57 @@ struct MenuBarMenu: View {
 		ForEach(store.enabledServers) { server in
 			if server.canSignIn {
 				Button { Task { await store.signIn(server.name) } } label: {
-					Label { Text("\(server.name) — Sign In…") } icon: { Image(nsImage: dot(server.statusColor)) }
+					Label { Text("\(server.name) — Sign In…") } icon: { Image(nsImage: menuIcon(server)) }
 				}
 			} else {
-				Button { show() } label: {
-					Label { Text("\(server.name) — \(server.statusText)") } icon: { Image(nsImage: dot(server.statusColor)) }
+				Button { show(.servers, highlight: server.name) } label: {
+					Label { Text("\(server.name) — \(server.tools.map { "\($0) tools" } ?? server.statusText)") } icon: { Image(nsImage: menuIcon(server)) }
 				}
 			}
 		}
 		if !store.enabledServers.isEmpty { Divider() }
-		Button("Open Plugboard") { show() }.keyboardShortcut("o")
+		Button("Open Plugboard") { show(.servers) }.keyboardShortcut("o")
+		Button("Activity") { show(.activity) }
 		Button("Refresh Tools") { Task { await store.refresh() } }
 			.keyboardShortcut("r")
 			.disabled(store.daemon == .offline)
+		Divider()
 		Button("Settings…") {
 			NSApp.activate()
 			openSettings()
 		}
 		.keyboardShortcut(",")
-		Divider()
 		Button("Quit Plugboard") { NSApp.terminate(nil) }.keyboardShortcut("q")
 	}
 
-	private func show() {
+	private func show(_ section: Page, highlight: String? = nil) {
+		store.section = section
+		store.highlighted = highlight
 		openWindow(id: "main")
 		NSApp.activate()
+	}
+
+	/// The server's icon at menu size, with a status dot in its corner when it needs the user.
+	private func menuIcon(_ server: Server) -> NSImage {
+		let size = NSSize(width: 16, height: 16)
+		let image = NSImage(size: size, flipped: false) { rect in
+			if let icon = store.icons[server.name] {
+				NSBezierPath(roundedRect: rect, xRadius: 3.5, yRadius: 3.5).addClip()
+				NSColor.white.setFill()
+				rect.fill()
+				icon.draw(in: rect.insetBy(dx: 1.5, dy: 1.5))
+			} else {
+				server.statusColor.setFill()
+				NSBezierPath(ovalIn: rect.insetBy(dx: 4, dy: 4)).fill()
+			}
+			if store.icons[server.name] != nil, server.needsUser {
+				NSColor.systemOrange.setFill()
+				NSBezierPath(ovalIn: NSRect(x: rect.maxX - 6, y: rect.minY, width: 6, height: 6)).fill()
+			}
+			return true
+		}
+		image.isTemplate = false
+		return image
 	}
 }
 
@@ -146,31 +177,5 @@ struct SettingsView: View {
 				openAtLogin = SMAppService.mainApp.status == .enabled
 			}
 		}
-	}
-}
-
-/// A colored dot for menu items; menus draw template images in one color, so this one is not a template.
-@MainActor func dot(_ color: NSColor) -> NSImage {
-	let image = NSImage(size: NSSize(width: 10, height: 10), flipped: false) { rect in
-		color.setFill()
-		NSBezierPath(ovalIn: rect.insetBy(dx: 1.5, dy: 1.5)).fill()
-		return true
-	}
-	image.isTemplate = false
-	return image
-}
-
-/// The Dock icon, drawn rather than shipped: a rounded square with the plug symbol.
-@MainActor func appIcon() -> NSImage {
-	NSImage(size: NSSize(width: 512, height: 512), flipped: false) { rect in
-		let square = rect.insetBy(dx: 50, dy: 50)
-		let path = NSBezierPath(roundedRect: square, xRadius: 92, yRadius: 92)
-		NSGradient(starting: NSColor(red: 0.20, green: 0.45, blue: 0.95, alpha: 1), ending: NSColor(red: 0.42, green: 0.25, blue: 0.85, alpha: 1))?.draw(in: path, angle: -90)
-		let config = NSImage.SymbolConfiguration(pointSize: 220, weight: .semibold).applying(.init(paletteColors: [.white]))
-		if let symbol = NSImage(systemSymbolName: "powerplug.fill", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
-			let size = symbol.size
-			symbol.draw(in: NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height))
-		}
-		return true
 	}
 }

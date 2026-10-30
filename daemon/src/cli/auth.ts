@@ -45,9 +45,10 @@ export async function authCommand(ctx: Context, argv: string[]): Promise<number>
 
 	if (daemon) {
 		const started = await daemon.fetch("/api/auth/start", { method: "POST", body: JSON.stringify({ server: name, ...(clientId ? { clientId } : {}) }) });
-		const body = (await started.json()) as { flowId?: string; authorizationUrl?: string; error?: string };
+		const body = (await started.json()) as { flowId?: string; startUrl?: string; authorizationUrl?: string; error?: string };
 		if (!started.ok || !body.flowId || !body.authorizationUrl) throw new UsageError(body.error ?? `Sign-in failed (HTTP ${started.status})`);
-		openBrowser(body.authorizationUrl, open);
+		// Plugboard's own page first: it shows where the user is going, then links to the provider.
+		openBrowser(body.startUrl ?? body.authorizationUrl, open);
 		const deadline = Date.now() + SIGN_IN_TIMEOUT_MS;
 		for (;;) {
 			if (Date.now() > deadline) throw new UsageError("Timed out waiting for the browser sign-in");

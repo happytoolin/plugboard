@@ -8,9 +8,12 @@ cd "$(dirname "$0")"
 swift build -c release
 app=build/Plugboard.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$(swift build -c release --show-bin-path)/Plugboard" "$app/Contents/MacOS/Plugboard"
 cp Info.plist "$app/Contents/Info.plist"
+# The icon is drawn by a script, so the repo holds no image files.
+[ -f build/AppIcon.icns ] && [ build/AppIcon.icns -nt scripts/make-icon.swift ] || swift scripts/make-icon.swift build
+cp build/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 codesign --force --sign - --options runtime "$app"
 echo "Built $app"
 

@@ -185,6 +185,16 @@ describe("tracing", () => {
 			expect(upstream?.parent_span_id).toBe(execute?.span_id as string);
 			const lastMeta = JSON.parse((await Bun.file(metaLog).text()).trim().split("\n").at(-1) as string) as { traceparent: string };
 			expect(lastMeta.traceparent).toBe(`00-${agentTrace}-${upstream?.span_id}-01`);
+
+			// The app reads the same trace over the daemon's API, by trace id prefix.
+			const token = (await Bun.file(join(home, "token")).text()).trim();
+			const viaApi = (await (await fetch(`http://127.0.0.1:${port}/api/traces/${agentTrace.slice(0, 12)}`, { headers: { authorization: `Bearer ${token}` } })).json()) as {
+				traceId: string;
+				spans: { name: string; attributes: Record<string, unknown> }[];
+			};
+			expect(viaApi.traceId).toBe(agentTrace);
+			expect(viaApi.spans.map((s) => s.name)).toContain("codemode execute");
+			expect(viaApi.spans.find((s) => s.name === "tools/call add")?.attributes["plugboard.tool.id"]).toBe("echo__add");
 		} finally {
 			daemon.kill("SIGTERM");
 			await daemon.exited;

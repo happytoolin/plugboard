@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { SpanKind, SpanStatusCode } from "@opentelemetry/api";
 import { parseDuration } from "../config/validate.ts";
+import { type LogRow, loadTrace, resolveTrace as resolveTraceId, type SpanRow, TraceNotFoundError, traceJson } from "../trace/query.ts";
 import { tracesPath } from "../trace/sqlite.ts";
 import { flag, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
@@ -24,44 +25,6 @@ const USAGE = `Usage:
   plug trace sql "<query>"        a read-only SQL query (tables: spans, logs, resources)
   plug trace path                 the traces.db path
   plug trace clear                delete all traces`;
-
-interface SpanRow {
-	span_id: string;
-	trace_id: string;
-	parent_span_id: string | null;
-	name: string;
-	kind: number;
-	start_us: number;
-	end_us: number | null;
-	duration_us: number | null;
-	status_code: number;
-	status_message: string | null;
-	attributes: string;
-	events: string;
-	pid: number | null;
-	role: string | null;
-	seq: number | null;
-	server: string | null;
-	tool: string | null;
-	client: string | null;
-	execution_id: string | null;
-	error_type: string | null;
-}
-
-interface LogRow {
-	id: number;
-	time_us: number;
-	trace_id: string | null;
-	span_id: string | null;
-	severity_number: number | null;
-	severity_text: string | null;
-	event_name: string | null;
-	body: string | null;
-	attributes: string;
-	pid: number | null;
-	role: string | null;
-	server: string | null;
-}
 
 type Attrs = Record<string, unknown>;
 
@@ -206,32 +169,23 @@ function showTrace(ctx: Context, db: Database, argv: string[]): number {
 	const id = args.positionals[0];
 	if (!id) throw new UsageError("Usage: plug trace show <trace id | span id | execution id> [--attrs]");
 	const traceId = resolveTrace(db, id);
-	const spans = db.query<SpanRow, [string]>("select * from spans where trace_id = ? order by start_us, seq").all(traceId);
-	const logs = db.query<LogRow, [string]>("select * from logs where trace_id = ? order by time_us, id").all(traceId);
+	const { spans, logs } = loadTrace(db, traceId);
 	if (ctx.json) {
-		emit(ctx, "", {
-			traceId,
-			spans: spans.map((s) => ({ ...s, attributes: parse(s.attributes), events: parse(s.events) })),
-			events: logs.map((l) => ({ ...l, attributes: parse(l.attributes), body: l.body === null ? null : parse(l.body) })),
-		});
+		emit(ctx, "", traceJson(traceId, spans, logs));
 		return 0;
 	}
 	console.log(renderTree(traceId, spans, logs, args.booleans.has("attrs")));
 	return 0;
 }
 
+/** A trace id for the CLI: not found is a usage error (exit 2), not a crash. */
 function resolveTrace(db: Database, id: string): string {
-	const hit = db
-		.query<{ trace_id: string }, [string, string, string]>("select trace_id from spans where execution_id = ? or span_id = ? or trace_id = ? limit 1")
-		.get(id, id, id);
-	if (hit) return hit.trace_id;
-	if (!/^[0-9a-f]{4,32}$/.test(id)) throw new UsageError(`No trace, span, or execution with id ${id}`);
-	const matches = db
-		.query<{ trace_id: string }, [string, string]>("select distinct trace_id from spans where trace_id like ? or span_id like ? limit 5")
-		.all(`${id}%`, `${id}%`);
-	if (matches.length === 0) throw new UsageError(`No trace or span starts with ${id}`);
-	if (matches.length > 1) throw new UsageError(`${id} matches several traces (${matches.map((m) => m.trace_id.slice(0, 12)).join(", ")}…). Use more characters.`);
-	return (matches[0] as { trace_id: string }).trace_id;
+	try {
+		return resolveTraceId(db, id);
+	} catch (error) {
+		if (error instanceof TraceNotFoundError) throw new UsageError(error.message);
+		throw error;
+	}
 }
 
 interface SpanEvent {

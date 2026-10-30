@@ -12,6 +12,15 @@
 	<key>LSMinimumSystemVersion</key><string>15.0</string>
 	<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<!-- plugboard://servers/<name>: the sign-in result page's "Open Plugboard" button. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key><string>dev.plugboard.app</string>
+			<key>CFBundleURLSchemes</key><array><string>plugboard</string></array>
+		</dict>
+	</array>
 	<!-- Starts as a menu bar app; it adds its Dock icon at launch unless "Show in Dock" is off. -->
 	<key>LSUIElement</key><true/>
 	<!-- The daemon's API is plain HTTP on 127.0.0.1. -->

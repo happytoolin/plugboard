@@ -2,23 +2,16 @@ import SwiftUI
 
 struct MainWindow: View {
 	@Environment(Store.self) private var store
-	// PLUGBOARD_SECTION=activity opens on Activity (used with PLUGBOARD_SNAPSHOT).
-	@State private var section: Section? = ProcessInfo.processInfo.environment["PLUGBOARD_SECTION"] == "activity" ? .activity : .servers
-
-	enum Section: String, CaseIterable, Identifiable {
-		case servers = "Servers"
-		case activity = "Activity"
-		var id: Self { self }
-		var symbol: String { self == .servers ? "server.rack" : "clock" }
-	}
 
 	var body: some View {
+		@Bindable var store = store
 		NavigationSplitView {
-			List(Section.allCases, selection: $section) { item in
+			List(Page.allCases, selection: $store.section) { item in
 				Label(item.rawValue, systemImage: item.symbol)
-					.badge(item == .servers ? store.needsUser.count : 0)
+					.badge(badge(for: item))
 			}
-			.navigationSplitViewColumnWidth(min: 150, ideal: 170, max: 220)
+			.navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
+			.safeAreaInset(edge: .bottom) { daemonFooter }
 		} detail: {
 			switch store.daemon {
 			case .checking:
@@ -26,17 +19,21 @@ struct MainWindow: View {
 			case .offline:
 				DaemonOffline()
 			case .online:
-				if section == .activity { ActivityList() } else { ServerList() }
+				switch store.section ?? .servers {
+				case .servers: ServersView()
+				case .activity: ActivityView()
+				case .agents: AgentsView()
+				}
 			}
 		}
 		.toolbar {
-			ToolbarItem {
+			ToolbarItem(placement: .primaryAction) {
 				Button {
 					Task { await store.refresh() }
 				} label: {
 					Label("Refresh", systemImage: "arrow.clockwise")
 				}
-				.help("Reload every server's tools")
+				.help("Reconnect and reload every server’s tools")
 				.disabled(store.daemon == .offline || store.refreshing)
 			}
 		}
@@ -46,152 +43,37 @@ struct MainWindow: View {
 			Text(store.alert ?? "")
 		}
 	}
-}
 
-struct StatusDot: View {
-	let color: NSColor
-	var body: some View {
-		Circle().fill(Color(nsColor: color)).frame(width: 8, height: 8)
-	}
-}
-
-struct ServerList: View {
-	@Environment(Store.self) private var store
-
-	var body: some View {
-		List(store.servers) { server in
-			ServerRow(server: server)
+	private func badge(for section: Page) -> Int {
+		switch section {
+		case .servers: store.needsUser.count
+		case .activity: store.activity.prefix(10).filter { !$0.ok || $0.failedCalls > 0 }.count
+		case .agents: 0
 		}
-		.navigationTitle("Servers")
-		.navigationSubtitle("\(store.readyCount) of \(store.enabledServers.count) ready")
 	}
-}
 
-struct ServerRow: View {
-	@Environment(Store.self) private var store
-	let server: Server
-	@State private var askingSecret = false
-
-	var body: some View {
-		HStack(spacing: 10) {
-			StatusDot(color: server.statusColor)
-			VStack(alignment: .leading, spacing: 2) {
-				HStack(spacing: 6) {
-					Text(server.name).fontWeight(.medium)
-					if server.readOnly {
-						Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary).help("Read-only: only tools the server marks read-only can run")
-					}
+	private var daemonFooter: some View {
+		HStack(spacing: 8) {
+			Circle()
+				.fill(store.daemon == .offline ? Color.secondary : .green)
+				.frame(width: 8, height: 8)
+			VStack(alignment: .leading, spacing: 0) {
+				switch store.daemon {
+				case let .online(version):
+					Text("Running").font(.caption.weight(.medium))
+					Text("v\(version) · port \(String(store.endpoint?.port ?? 4777))").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+				case .offline:
+					Text("Not running").font(.caption.weight(.medium))
+				case .checking:
+					Text("Checking…").font(.caption)
 				}
-				Text(server.note ?? server.message.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? (server.kind == "stdio" ? "Local server" : "Remote server"))
-					.font(.callout)
-					.foregroundStyle(.secondary)
-					.lineLimit(1)
 			}
 			Spacer()
-			if store.signingIn.contains(server.name) {
-				ProgressView().controlSize(.small)
-				Text("Waiting for the browser…").foregroundStyle(.secondary)
-			} else if server.canSignIn {
-				Button(server.status == "auth-expired" ? "Sign In Again" : "Sign In") {
-					Task { await store.signIn(server.name) }
-				}
-			} else if server.status == "needs-secret" {
-				Button("Set Secret…") { askingSecret = true }
-			} else {
-				Text(server.statusText).foregroundStyle(.secondary).monospacedDigit()
-			}
+			if store.refreshing { ProgressView().controlSize(.mini) }
 		}
-		.padding(.vertical, 4)
-		.opacity(server.enabled ? 1 : 0.5)
-		.contextMenu {
-			if let fix = server.fix {
-				Button("Copy “\(fix)”") { copy(fix) }
-			}
-			Button("Copy Name") { copy(server.name) }
-		}
-		.sheet(isPresented: $askingSecret) {
-			SecretSheet(server: server)
-		}
-	}
-}
-
-struct SecretSheet: View {
-	@Environment(Store.self) private var store
-	@Environment(\.dismiss) private var dismiss
-	let server: Server
-	@State private var value = ""
-	@State private var saving = false
-
-	private var name: String { server.missingSecrets?.first ?? "" }
-
-	var body: some View {
-		Form {
-			Section {
-				SecureField(name, text: $value)
-			} header: {
-				Text("\(server.name) needs \(name)")
-			} footer: {
-				Text("Stored in Plugboard's vault, encrypted with a key in your login keychain.")
-			}
-		}
-		.formStyle(.grouped)
-		.frame(width: 380)
-		.toolbar {
-			ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-			ToolbarItem(placement: .confirmationAction) {
-				Button("Save") {
-					saving = true
-					Task {
-						await store.setSecret(name, value: value)
-						dismiss()
-					}
-				}
-				.disabled(value.isEmpty || saving)
-			}
-		}
-	}
-}
-
-struct ActivityList: View {
-	@Environment(Store.self) private var store
-
-	var body: some View {
-		Group {
-			if store.activity.isEmpty {
-				ContentUnavailableView("Nothing has run yet", systemImage: "clock", description: Text("Scripts and calls from your agents show up here."))
-			} else {
-				List(store.activity) { run in
-					HStack(alignment: .top, spacing: 10) {
-						Image(systemName: run.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-							.foregroundStyle(run.ok ? .green : .red)
-						VStack(alignment: .leading, spacing: 2) {
-							Text(run.summary).font(.system(.body, design: .monospaced)).lineLimit(1)
-							let failed = run.calls.filter { !$0.ok }.count
-							(Text("\(run.client) · \(run.calls.count) \(run.calls.count == 1 ? "call" : "calls")")
-								+ Text(failed > 0 ? ", \(failed) failed" : "").foregroundStyle(.orange)
-								+ Text(" · \(run.date, format: .relative(presentation: .named))"))
-								.font(.callout)
-								.foregroundStyle(.secondary)
-							if let error = run.error {
-								Text(error).font(.callout).foregroundStyle(.red).lineLimit(2)
-							}
-						}
-						Spacer()
-						Text(Duration.milliseconds(run.durationMs), format: .units(allowed: [.seconds, .milliseconds], width: .narrow, maximumUnitCount: 1))
-							.foregroundStyle(.secondary)
-							.monospacedDigit()
-					}
-					.padding(.vertical, 4)
-					.contextMenu {
-						if let trace = run.traceId {
-							Button("Copy “plug trace show \(trace.prefix(8))”") { copy("plug trace show \(trace.prefix(8))") }
-						}
-						Button("Copy Script") { copy(run.code) }
-					}
-				}
-			}
-		}
-		.navigationTitle("Activity")
+		.padding(10)
+		.background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
+		.padding(10)
 	}
 }
 
@@ -202,17 +84,13 @@ struct DaemonOffline: View {
 		ContentUnavailableView {
 			Label("Plugboard isn't running", systemImage: "powerplug")
 		} description: {
-			Text("The daemon connects your MCP servers and serves your agents.")
+			Text("The daemon connects your MCP servers and serves your agents. It starts at login once installed.")
 		} actions: {
 			Button(store.startingDaemon ? "Starting…" : "Start Plugboard") {
 				Task { await store.startDaemon() }
 			}
+			.buttonStyle(.borderedProminent)
 			.disabled(store.startingDaemon)
 		}
 	}
-}
-
-@MainActor func copy(_ text: String) {
-	NSPasteboard.general.clearContents()
-	NSPasteboard.general.setString(text, forType: .string)
 }

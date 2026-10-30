@@ -115,3 +115,96 @@ describe("plug connect", () => {
 		expect(((await response.json()) as { error: string }).error).toContain("local server");
 	});
 });
+
+describe("app API", () => {
+	const auth = () => ({ authorization: `Bearer ${token}` });
+
+	it("serves a server's own icon from its server info", async () => {
+		// The HTTP tests above connected echo, so its server info (with the icon) is known.
+		const response = await fetch(`${base}/api/icons/echo`, { headers: auth() });
+		expect(response.status).toBe(200);
+		expect(response.headers.get("content-type")).toBe("image/png");
+		expect(new Uint8Array(await response.arrayBuffer()).slice(1, 4)).toEqual(new TextEncoder().encode("PNG"));
+		expect((await fetch(`${base}/api/icons/nope`, { headers: auth() })).status).toBe(404);
+		expect((await fetch(`${base}/api/icons/echo`)).status).toBe(401);
+	});
+
+	it("answers 404 for traces it does not have", async () => {
+		expect((await fetch(`${base}/api/traces/abcdef12`, { headers: auth() })).status).toBe(404);
+	});
+});
+
+describe("sign-in pages", () => {
+	let provider: ReturnType<typeof Bun.serve>;
+	beforeAll(async () => {
+		// A server that needs OAuth, with an authorization server whose token endpoint refuses every code.
+		provider = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			async fetch(request) {
+				const url = new URL(request.url);
+				const origin = `http://127.0.0.1:${provider.port}`;
+				if (url.pathname === "/mcp") return new Response("unauthorized", { status: 401, headers: { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"` } });
+				if (url.pathname === "/.well-known/oauth-protected-resource/mcp") return Response.json({ resource: `${origin}/mcp`, authorization_servers: [origin], scopes_supported: ["read", "write"] });
+				if (url.pathname === "/.well-known/oauth-authorization-server") {
+					return Response.json({ issuer: origin, authorization_endpoint: `${origin}/authorize`, token_endpoint: `${origin}/token`, registration_endpoint: `${origin}/register`, response_types_supported: ["code"], scopes_supported: ["read", "write", "offline_access"], code_challenge_methods_supported: ["S256"] });
+				}
+				if (url.pathname === "/register") return Response.json({ ...((await request.json()) as object), client_id: "test-client" }, { status: 201 });
+				if (url.pathname === "/token") return Response.json({ error: "invalid_grant", error_description: "the code was refused" }, { status: 400 });
+				return new Response("not found", { status: 404 });
+			},
+		});
+		expect((await plug("add", "oauthy", `http://127.0.0.1:${provider.port}/mcp`, "--auth", "oauth", "--note", "Test provider", "--no-connect")).code).toBe(0);
+		// The daemon watches the config; wait until it knows the new server.
+		for (let i = 0; i < 50; i++) {
+			const status = (await (await fetch(`${base}/api/status`, { headers: { authorization: `Bearer ${token}` } })).json()) as { servers: { name: string }[] };
+			if (status.servers.some((s) => s.name === "oauthy")) break;
+			await Bun.sleep(100);
+		}
+	});
+	afterAll(async () => {
+		provider?.stop(true);
+		await plug("rm", "oauthy");
+	});
+
+	const start = async () => {
+		const response = await fetch(`${base}/api/auth/start`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ server: "oauthy" }) });
+		expect(response.status).toBe(200);
+		return (await response.json()) as { flowId: string; startUrl: string; authorizationUrl: string };
+	};
+
+	it("shows where the user is going before sending them, and lets them cancel", async () => {
+		const flow = await start();
+		expect(flow.flowId).toMatch(/^[0-9a-f]{32}$/);
+		expect(flow.startUrl).toBe(`${base}/oauth/start/${flow.flowId}`);
+		const page = await fetch(flow.startUrl);
+		const html = await page.text();
+		expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
+		expect(page.headers.get("referrer-policy")).toBe("no-referrer");
+		expect(html).toContain("Sign in to oauthy");
+		expect(html).toContain(`127.0.0.1:${provider.port}`);
+		expect(html).toContain("Stay signed in");
+		expect(html).toContain("Test provider");
+		expect(html).toContain(`href="${new URL(flow.authorizationUrl).href.replaceAll("&", "&amp;")}"`);
+
+		const cancelled = await (await fetch(`${base}/oauth/cancel/${flow.flowId}`)).text();
+		expect(cancelled).toContain("Sign-in cancelled");
+		const status = (await (await fetch(`${base}/api/auth/flows/${flow.flowId}`, { headers: { authorization: `Bearer ${token}` } })).json()) as { status: string };
+		expect(status.status).toBe("error");
+		// A guessed or unknown flow id gets nothing.
+		expect((await fetch(`${base}/oauth/start/${"0".repeat(32)}`)).status).toBe(404);
+	});
+
+	it("answers the redirect at once with a finishing page, then shows the result", async () => {
+		const flow = await start();
+		const state = new URL(flow.authorizationUrl).searchParams.get("state") ?? "";
+		const finishing = await (await fetch(`${base}/oauth/callback?code=abc&state=${encodeURIComponent(state)}`)).text();
+		expect(finishing).toContain("Finishing sign-in to oauthy");
+		expect(finishing).toContain(`url=/oauth/done/${flow.flowId}`);
+		const done = await (await fetch(`${base}/oauth/done/${flow.flowId}`)).text();
+		expect(done).toContain("Sign-in to oauthy failed");
+		expect(done).toContain("the code was refused");
+		// The same state cannot be used twice.
+		expect((await fetch(`${base}/oauth/callback?code=abc&state=${encodeURIComponent(state)}`)).status).toBe(404);
+	});
+});

@@ -33,10 +33,18 @@ binary in place makes macOS kill every later run of it (its code signature is ca
 app/build.sh --install   # builds, signs ad hoc, installs ~/Applications/Plugboard.app, opens it
 ```
 
-A small window (servers with their status and sign-in buttons, recent activity) and a menu bar
-menu. Settings (⌘,) has **Show in Dock**: turn it off and Plugboard lives in the menu bar only.
+- **Servers:** each with its own icon, status, and a Sign In or Set Secret button; add a server
+  by URL, command, or pasted JSON; import the ones your agents already use.
+- **Activity:** each run opens step by step: the tools it called, then each call's arguments,
+  result, error, and timing, like `plug trace show`.
+- **Agents:** connect Claude Code, Codex, Cursor, Pi, or Claude Desktop with one button.
+- **Menu bar:** every server with its icon and status. Settings (⌘,) has **Show in Dock**: turn
+  it off and Plugboard lives in the menu bar only.
+
+Sign-ins start on a Plugboard page that shows where you are going and what is asked, then
+continue to the provider; the redirect back shows the result and an Open Plugboard button.
 The app talks to the daemon's control API with the same token check as the CLI, and uses `plug`
-to start the daemon or save a secret. It needs macOS 15 or later.
+to add servers, save secrets, connect agents, and import. It needs macOS 15 or later.
 
 ## Debugging with traces
 

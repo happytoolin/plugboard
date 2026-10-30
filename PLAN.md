@@ -36,8 +36,9 @@ Status: v2, 2026-10-30. Decisions confirmed.
   - `plug trace ls|show|events|stats|inflight|timeline|sql|clear`. Optional OTLP export to Jaeger or Grafana (`trace.otlpEndpoint`).
 - **Mac app, first cut** (`app/`, M6 started):
   - SwiftUI, Swift 6, macOS 15+, no dependencies. A Swift package plus `build.sh`, no Xcode project.
-  - Window: servers with status, Sign In and Set Secret buttons; recent activity. A native menu bar menu. Settings: Show in Dock (off means menu bar only), Show in menu bar, Open at login.
-  - Not yet: approvals, the tools browser, a bundled `plug`, SMAppService for the daemon, live updates over SSE (it polls every 5 s).
+  - Servers (icons from MCP serverInfo or the website, status, Sign In / Set Secret, Add, Import), Activity (runs → steps → arguments and results, from `/api/traces`), Agents (connect buttons). A native menu bar menu with server icons. Settings: Show in Dock (off means menu bar only), Show in menu bar, Open at login. App icon drawn at build time.
+  - Sign-in pages served by the daemon: a start page (destination host, scopes in words, Continue / Cancel), a finishing page, and a result page that links back with `plugboard://`.
+  - Not yet: approvals, a tools browser, a bundled `plug`, SMAppService for the daemon, live updates over SSE (it polls every 5 s).
 - **Your config:** 11 servers in `~/.config/plugboard/config.jsonc`.
   - Linear, AWS and Chrome DevTools work today.
   - The others need `plug auth <name>`.

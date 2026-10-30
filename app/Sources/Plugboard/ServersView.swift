@@ -1,0 +1,181 @@
+import SwiftUI
+
+struct ServersView: View {
+	@Environment(Store.self) private var store
+	// PLUGBOARD_SHEET=add|import opens a sheet at launch (for snapshots).
+	@State private var adding = ProcessInfo.processInfo.environment["PLUGBOARD_SHEET"] == "add"
+	@State private var importing = ProcessInfo.processInfo.environment["PLUGBOARD_SHEET"] == "import"
+
+	var body: some View {
+		ScrollViewReader { proxy in
+			List {
+				header
+					.listRowSeparator(.hidden)
+					.listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 16))
+				if store.servers.isEmpty {
+					emptyState.listRowSeparator(.hidden)
+				}
+				let attention = store.needsUser
+				if !attention.isEmpty {
+					SwiftUI.Section {
+						ForEach(attention) { ServerRow(server: $0).id($0.name) }
+					} header: {
+						Label("Needs your attention", systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+					}
+				}
+				let ready = store.servers.filter { $0.enabled && !$0.needsUser }
+				if !ready.isEmpty {
+					SwiftUI.Section("Ready") {
+						ForEach(ready) { ServerRow(server: $0).id($0.name) }
+					}
+				}
+				let off = store.servers.filter { !$0.enabled }
+				if !off.isEmpty {
+					SwiftUI.Section("Off") {
+						ForEach(off) { ServerRow(server: $0).id($0.name) }
+					}
+				}
+			}
+			.listStyle(.inset)
+			.onChange(of: store.highlighted) { _, name in
+				guard let name else { return }
+				withAnimation { proxy.scrollTo(name, anchor: .center) }
+			}
+		}
+		.navigationTitle("Servers")
+		.toolbar {
+			ToolbarItemGroup {
+				Button { importing = true } label: { Label("Import", systemImage: "square.and.arrow.down") }
+					.help("Add servers you already set up in Claude Code, Cursor, Codex, and others")
+				Button { adding = true } label: { Label("Add Server", systemImage: "plus") }
+					.help("Add an MCP server")
+			}
+		}
+		.sheet(isPresented: $adding) { AddServerSheet() }
+		.sheet(isPresented: $importing) { ImportSheet() }
+	}
+
+	private var header: some View {
+		HStack(spacing: 12) {
+			SummaryTile(value: "\(store.readyServers.count)", label: "Ready", symbol: "checkmark.circle.fill", color: .green)
+			SummaryTile(value: "\(store.needsUser.count)", label: "To fix", symbol: "exclamationmark.circle.fill", color: store.needsUser.isEmpty ? .secondary : .orange)
+			SummaryTile(value: "\(store.readyServers.compactMap(\.tools).reduce(0, +))", label: "Tools", symbol: "wrench.and.screwdriver.fill", color: .blue)
+			SummaryTile(value: "\(store.connectedAgents.count)", label: store.connectedAgents.count == 1 ? "Agent" : "Agents", symbol: "sparkles", color: .purple)
+		}
+	}
+
+	private var emptyState: some View {
+		ContentUnavailableView {
+			Label("No servers yet", systemImage: "server.rack")
+		} description: {
+			Text("Add an MCP server, or import the ones your agents already use.")
+		} actions: {
+			Button("Import from Agents") { importing = true }
+			Button("Add Server") { adding = true }.buttonStyle(.borderedProminent)
+		}
+	}
+}
+
+struct ServerRow: View {
+	@Environment(Store.self) private var store
+	let server: Server
+	@State private var askingSecret = false
+	@State private var confirmingRemove = false
+
+	var body: some View {
+		HStack(spacing: 12) {
+			ServerIcon(name: server.name, kind: server.kind, size: 34)
+			VStack(alignment: .leading, spacing: 3) {
+				HStack(spacing: 6) {
+					Text(server.name).font(.headline)
+					if server.readOnly {
+						Chip(text: "Read-only", symbol: "lock.fill", color: .blue)
+							.help("Agents can only run tools the server marks read-only")
+					}
+				}
+				Text(server.subtitle)
+					.font(.callout)
+					.foregroundStyle(.secondary)
+					.lineLimit(1)
+				HStack(spacing: 6) {
+					StatusPill(text: server.statusText, color: server.color)
+					if let tools = server.tools, tools > 0 { Chip(text: "\(tools) tools", symbol: "wrench.adjustable") }
+					if let era = server.era { Chip(text: era.protocolVersion, symbol: era.era == "modern" ? "bolt.fill" : "clock.arrow.circlepath") }
+					Chip(text: server.kind == "stdio" ? "Local" : "Remote", symbol: server.kind == "stdio" ? "desktopcomputer" : "globe")
+				}
+			}
+			Spacer()
+			action
+		}
+		.padding(.vertical, 6)
+		.opacity(server.enabled ? 1 : 0.55)
+		.listRowBackground(store.highlighted == server.name ? Color.accentColor.opacity(0.12) : nil)
+		.contextMenu {
+			if server.canSignIn { Button("Sign In…") { Task { await store.signIn(server.name) } } }
+			if let fix = server.fix { Button("Copy “\(fix)”") { copy(fix) } }
+			Button("Copy Name") { copy(server.name) }
+			Divider()
+			Button("Remove \(server.name)…", role: .destructive) { confirmingRemove = true }
+		}
+		.sheet(isPresented: $askingSecret) { SecretSheet(server: server) }
+		.confirmationDialog("Remove \(server.name)?", isPresented: $confirmingRemove) {
+			Button("Remove", role: .destructive) { Task { await store.removeServer(server.name) } }
+		} message: {
+			Text("Its tools and sign-in are deleted. Agents can no longer use it.")
+		}
+	}
+
+	@ViewBuilder private var action: some View {
+		if store.signingIn.contains(server.name) {
+			HStack(spacing: 8) {
+				ProgressView().controlSize(.small)
+				Text("Waiting for the browser…").foregroundStyle(.secondary)
+			}
+		} else if server.canSignIn {
+			Button(server.status == "auth-expired" ? "Sign In Again" : "Sign In") {
+				Task { await store.signIn(server.name) }
+			}
+			.buttonStyle(.borderedProminent)
+		} else if server.status == "needs-secret" {
+			Button("Set Secret…") { askingSecret = true }.buttonStyle(.borderedProminent)
+		}
+	}
+}
+
+struct SecretSheet: View {
+	@Environment(Store.self) private var store
+	@Environment(\.dismiss) private var dismiss
+	let server: Server
+	@State private var value = ""
+	@State private var saving = false
+
+	private var name: String { server.missingSecrets?.first ?? "" }
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 16) {
+			HStack(spacing: 12) {
+				ServerIcon(name: server.name, kind: server.kind, size: 40)
+				VStack(alignment: .leading) {
+					Text("\(server.name) needs \(name)").font(.headline)
+					Text("Saved in Plugboard’s vault, encrypted with a key in your login keychain.").font(.callout).foregroundStyle(.secondary)
+				}
+			}
+			SecureField(name, text: $value).textFieldStyle(.roundedBorder)
+			HStack {
+				Spacer()
+				Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+				Button(saving ? "Saving…" : "Save") {
+					saving = true
+					Task {
+						await store.setSecret(name, value: value)
+						dismiss()
+					}
+				}
+				.keyboardShortcut(.defaultAction)
+				.disabled(value.isEmpty || saving)
+			}
+		}
+		.padding(20)
+		.frame(width: 420)
+	}
+}

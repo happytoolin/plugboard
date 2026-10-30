@@ -71,6 +71,7 @@ export {
 export {
 	type CancelledNotification,
 	type ClientCapabilities,
+	type Icon,
 	type Implementation,
 	type InitializeParams,
 	type InitializeResult,

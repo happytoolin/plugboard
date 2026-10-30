@@ -13,6 +13,18 @@ export interface Implementation {
 	name: string;
 	version: string;
 	title?: string;
+	/** Plugboard fork: MCP 2025-11-25 icons and website, as the server sends them. */
+	icons?: Icon[];
+	websiteUrl?: string;
+}
+
+/** An icon for a server, tool, or prompt (MCP 2025-11-25). `src` is an https or data: URI. */
+export interface Icon {
+	src: string;
+	mimeType?: string;
+	/** For example ["48x48"] or ["any"] for scalable formats. */
+	sizes?: string[];
+	theme?: "light" | "dark";
 }
 
 export interface Root {

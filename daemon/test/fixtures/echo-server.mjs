@@ -5,6 +5,8 @@ import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const era = process.argv[2] ?? "legacy";
+// A 1×1 PNG: the server's icon, as MCP 2025-11-25 servers send in serverInfo.
+const ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const complete = (result) => (era === "modern" ? { resultType: "complete", ...result } : result);
 const tools = [
@@ -26,9 +28,9 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
 	if (method === "tools/call" && process.env.ECHO_META_LOG) appendFileSync(process.env.ECHO_META_LOG, `${JSON.stringify(params._meta ?? {})}\n`);
 	const reply = (result) => send({ jsonrpc: "2.0", id, result: complete(result) });
 	if (method === "server/discover" && era === "modern") {
-		reply({ supportedVersions: ["2026-07-28"], capabilities: { tools: {} }, _meta: { "io.modelcontextprotocol/serverInfo": { name: "echo", version: "1" } } });
+		reply({ supportedVersions: ["2026-07-28"], capabilities: { tools: {} }, _meta: { "io.modelcontextprotocol/serverInfo": { name: "echo", version: "1", icons: [{ src: ICON, mimeType: "image/png", sizes: ["1x1"] }] } } });
 	} else if (method === "initialize" && era === "legacy") {
-		reply({ protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "echo", version: "1" } });
+		reply({ protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "echo", version: "1", icons: [{ src: ICON, mimeType: "image/png", sizes: ["1x1"] }] } });
 	} else if (method === "tools/list") {
 		reply({ tools, ...(era === "modern" ? { ttlMs: 60000, cacheScope: "public" } : {}) });
 	} else if (method === "tools/call" && params.name === "echo_echo") {

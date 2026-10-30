@@ -15,7 +15,10 @@ import { refreshServer } from "../cli/servers.ts";
 import { loadConfig, watchConfig } from "../config/file.ts";
 import { beginSignIn, completeSignIn, type SignIn } from "../upstream/sign-in.ts";
 import { serverStatus, serverStatuses } from "../upstream/status.ts";
+import { loadTrace, openTraces, resolveTrace, TraceNotFoundError, traceJson } from "../trace/query.ts";
+import { serverIcon, cachedIconDataUri } from "./icons.ts";
 import { createPlugboardServer } from "./mcp.ts";
+import { cancelledPage, failurePage, finishingPage, startPage, successPage } from "./pages.ts";
 import { bearerMatches, ensureToken, healthProof } from "./token.ts";
 
 /**
@@ -28,7 +31,12 @@ import { bearerMatches, ensureToken, healthProof } from "./token.ts";
  *   /api/log          recent executions                             bearer token
  *   /api/auth/start   begin an OAuth sign-in                        bearer token
  *   /api/auth/flows/  a sign-in's progress                          bearer token
+ *   /api/icons/       a server's icon (for the app)                 bearer token
+ *   /api/traces/      one trace's spans and events (for the app)    bearer token
+ *   /oauth/start/     before the provider: where you are going      flow id (in the URL)
  *   /oauth/callback   the provider's redirect                       OAuth state
+ *   /oauth/done/      the sign-in's result page                     flow id
+ *   /oauth/cancel/    give up a sign-in from the start page         flow id
  *
  * Every request must come from loopback (Host and Origin checks block DNS rebinding).
  */
@@ -48,14 +56,10 @@ interface Flow {
 	error?: string;
 	tools?: number;
 	createdAt: number;
+	/** Resolves when the flow is done or failed: the result page waits on it. */
+	finished: Promise<void>;
+	finish: () => void;
 }
-
-function page(title: string, body: string): Response {
-	const html = `<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font:16px -apple-system,system-ui;margin:4em auto;max-width:32em"><h2>${title}</h2><p>${body}</p></body>`;
-	return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
-}
-
-const escape = (text: string) => text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] as string);
 
 export interface RunningDaemon {
 	port: number;
@@ -152,18 +156,22 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			if (!body.server) return json({ error: "server is required" }, 400);
 			try {
 				const signIn = await beginSignIn(ctx, body.server, body.clientId);
-				const id = randomBytes(8).toString("hex");
+				// The id is in the browser pages' URLs, so it must not be guessable.
+				const id = randomBytes(16).toString("hex");
 				for (const [key, flow] of flows) if (Date.now() - flow.createdAt > FLOW_TTL_MS) flows.delete(key);
 				// A new sign-in replaces any unfinished one for the same server (a closed tab, a retry).
 				for (const flow of flows.values()) {
 					if (flow.signIn.server === signIn.server && flow.status === "pending") {
 						flow.status = "error";
 						flow.error = "superseded by a newer sign-in";
+						flow.finish();
 					}
 				}
-				flows.set(id, { id, signIn, status: "pending", createdAt: Date.now() });
+				const { promise: finished, resolve: finish } = Promise.withResolvers<void>();
+				flows.set(id, { id, signIn, status: "pending", createdAt: Date.now(), finished, finish });
 				emitEvent("plugboard.auth.started", { [PB.server]: signIn.server, flow: id });
-				return json({ flowId: id, authorizationUrl: signIn.authorizationUrl.href });
+				// Open startUrl, not the provider: Plugboard's page says where the user is going first.
+				return json({ flowId: id, startUrl: `http://127.0.0.1:${server.port}/oauth/start/${id}`, authorizationUrl: signIn.authorizationUrl.href });
 			} catch (error) {
 				return json({ error: error instanceof Error ? error.message : String(error) }, 400);
 			}
@@ -174,34 +182,101 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			if (!flow) return json({ error: "unknown or expired sign-in" }, 404);
 			return json({ status: flow.status, server: flow.signIn.server, ...(flow.error ? { error: flow.error } : {}), ...(flow.tools !== undefined ? { tools: flow.tools } : {}) });
 		}
+		const iconMatch = /^\/api\/icons\/([^/]+)$/.exec(url.pathname);
+		if (iconMatch && request.method === "GET") {
+			const name = decodeURIComponent(iconMatch[1] as string);
+			const server = ctx.currentConfig().servers[name];
+			if (!server) return json({ error: "no such server" }, 404);
+			const icon = await serverIcon(name, server, pool.get(name)?.serverInfo?.icons);
+			if (!icon) return json({ error: "no icon" }, 404);
+			return new Response(icon.data, { headers: { "content-type": icon.type, "cache-control": "private, max-age=3600" } });
+		}
+		const traceMatch = /^\/api\/traces\/([0-9A-Za-z_]+)$/.exec(url.pathname);
+		if (traceMatch && request.method === "GET") {
+			const db = openTraces();
+			if (!db) return json({ error: "no traces yet" }, 404);
+			try {
+				const traceId = resolveTrace(db, traceMatch[1] as string);
+				const { spans, logs } = loadTrace(db, traceId);
+				return json(traceJson(traceId, spans, logs));
+			} catch (error) {
+				if (error instanceof TraceNotFoundError) return json({ error: error.message }, 404);
+				throw error;
+			} finally {
+				db.close();
+			}
+		}
 		return json({ error: "not found" }, 404);
+	};
+
+	/** The browser side of a sign-in. The flow id in the URL is the only key, so these pages say little. */
+	const browserPage = async (url: URL): Promise<Response | undefined> => {
+		const match = /^\/oauth\/(start|done|cancel)\/([0-9a-f]{32})$/.exec(url.pathname);
+		if (!match) return undefined;
+		const [, action, id] = match as unknown as [string, string, string];
+		const flow = flows.get(id);
+		if (!flow || Date.now() - flow.createdAt > FLOW_TTL_MS) return failurePage(undefined, "This sign-in expired or was already used. Start it again.", 404);
+		const name = flow.signIn.server;
+		if (action === "cancel") {
+			if (flow.status === "pending") {
+				flow.status = "error";
+				flow.error = "cancelled in the browser";
+				flow.finish();
+				emitEvent("plugboard.auth.cancelled", { [PB.server]: name, flow: id });
+			}
+			return cancelledPage(name);
+		}
+		if (action === "start" && flow.status === "pending") {
+			const server = ctx.currentConfig().servers[name];
+			return startPage({
+				server: name,
+				...(server?.note ? { note: server.note } : {}),
+				readOnly: server?.readOnly === true,
+				authorizationUrl: flow.signIn.authorizationUrl,
+				cancelUrl: `/oauth/cancel/${id}`,
+				...((await cachedIconDataUri(name)) ? { iconDataUri: await cachedIconDataUri(name) } : {}),
+			});
+		}
+		// done (or a start page opened again later): the result, once there is one.
+		if (flow.status === "exchanging") await Promise.race([flow.finished, Bun.sleep(20_000)]);
+		if (flow.status === "done") return successPage(name, flow.tools);
+		if (flow.status === "error") return failurePage(name, flow.error ?? "The sign-in failed.");
+		return finishingPage(name, `/oauth/done/${id}`);
 	};
 
 	const callback = async (url: URL): Promise<Response> => {
 		const state = url.searchParams.get("state") ?? "";
 		const flow = [...flows.values()].find((f) => f.signIn.state === state && f.status === "pending");
-		if (!flow) return page("Sign-in not found", "This sign-in expired or was already used. Run <code>plug auth</code> again.");
+		if (!flow) return failurePage(undefined, "This sign-in expired or was already used. Start it again.", 404);
 		const providerError = url.searchParams.get("error");
 		const code = url.searchParams.get("code");
 		if (providerError || !code) {
 			flow.status = "error";
 			flow.error = url.searchParams.get("error_description") ?? providerError ?? "no authorization code";
 			emitEvent("plugboard.auth.failed", { [PB.server]: flow.signIn.server, flow: flow.id, message: flow.error }, "warn");
-			return page("Sign-in failed", escape(flow.error));
+			flow.finish();
+			return failurePage(flow.signIn.server, flow.error);
 		}
-		try {
-			const iss = url.searchParams.get("iss");
-			flow.status = "exchanging";
-			const outcome = await completeSignIn(ctx, flow.signIn, { code, ...(iss ? { iss } : {}) });
-			flow.status = "done";
-			if (outcome.tools !== undefined) flow.tools = outcome.tools;
-			emitEvent("plugboard.auth.completed", { [PB.server]: flow.signIn.server, flow: flow.id, [PB.toolCount]: outcome.tools ?? 0 });
-			return page(`Signed in to ${escape(flow.signIn.server)}`, "You can close this tab.");
-		} catch (error) {
-			flow.status = "error";
-			flow.error = error instanceof Error ? error.message : String(error);
-			return page("Sign-in failed", escape(flow.error));
-		}
+		// Redeem the code in the background and answer at once: the browser shows "Finishing…" and
+		// refreshes to the result page, instead of a blank tab while tools load.
+		const iss = url.searchParams.get("iss");
+		flow.status = "exchanging";
+		void completeSignIn(ctx, flow.signIn, { code, ...(iss ? { iss } : {}) })
+			.then((outcome) => {
+				flow.status = "done";
+				if (outcome.tools !== undefined) flow.tools = outcome.tools;
+				emitEvent("plugboard.auth.completed", { [PB.server]: flow.signIn.server, flow: flow.id, [PB.toolCount]: outcome.tools ?? 0 });
+				// The icon for the app and the next sign-in page; failures only mean no icon.
+				const server = ctx.currentConfig().servers[flow.signIn.server];
+				if (server) void serverIcon(flow.signIn.server, server).catch(() => undefined);
+			})
+			.catch((error) => {
+				flow.status = "error";
+				flow.error = error instanceof Error ? error.message : String(error);
+				emitEvent("plugboard.auth.failed", { [PB.server]: flow.signIn.server, flow: flow.id, message: flow.error }, "warn");
+			})
+			.finally(() => flow.finish());
+		return finishingPage(flow.signIn.server, `/oauth/done/${flow.id}`);
 	};
 
 	const server = Bun.serve({
@@ -219,6 +294,10 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 				return json({ ok: true, version: pkg.version, ...(nonce && nonce.length <= 128 ? { proof: healthProof(token, nonce) } : {}) });
 			}
 			if (url.pathname === "/oauth/callback") return callback(url);
+			if (url.pathname.startsWith("/oauth/") && request.method === "GET") {
+				const browser = await browserPage(url);
+				if (browser) return browser;
+			}
 			if (!bearerMatches(request.headers.get("authorization"), token)) {
 				emitEvent("plugboard.http.unauthorized", { [ATTR_URL_PATH]: url.pathname }, "warn");
 				return json({ error: "Missing or wrong bearer token (see ~/Library/Application Support/Plugboard/token)" }, 401);

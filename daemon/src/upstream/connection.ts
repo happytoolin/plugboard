@@ -1,5 +1,6 @@
 import {
 	type CallToolResult,
+	type Implementation,
 	McpAuthRequiredError,
 	McpClient,
 	McpProbeClosedError,
@@ -112,6 +113,11 @@ export class UpstreamConnection {
 
 	get connectionId(): string | undefined {
 		return this.connectionIdValue;
+	}
+
+	/** What the server said about itself on this connection: name, version, icons. */
+	get serverInfo(): Implementation | undefined {
+		return this.clientValue?.serverInfo;
 	}
 
 	get instructions(): string | undefined {

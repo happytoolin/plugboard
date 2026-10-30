@@ -10,12 +10,14 @@ enum Paths {
 	static let logs = home.appending(path: "Library/Logs/Plugboard")
 	static let launchAgent = home.appending(path: "Library/LaunchAgents/dev.plugboard.daemon.plist")
 
-	/// The `plug` CLI, for what the API does not cover (starting the daemon, setting secrets).
+	/// The `plug` CLI, for what the API does not cover (adding servers, secrets, agents, import).
 	static var plug: URL? {
 		[home.appending(path: ".local/bin/plug"), URL(filePath: "/opt/homebrew/bin/plug"), URL(filePath: "/usr/local/bin/plug")]
 			.first { FileManager.default.isExecutableFile(atPath: $0.path(percentEncoded: false)) }
 	}
 }
+
+// MARK: - API models
 
 struct DaemonStatus: Decodable, Sendable {
 	let version: String
@@ -45,6 +47,8 @@ struct Server: Decodable, Identifiable, Hashable, Sendable {
 	/// Needs something from the user before it can be used.
 	var needsUser: Bool { enabled && usable == false }
 	var canSignIn: Bool { status == "needs-auth" || status == "auth-expired" }
+	/// Tool ids use the server name with "-" as "_" (chrome-devtools → chrome_devtools__…).
+	var toolPrefix: String { name.replacingOccurrences(of: "-", with: "_") + "__" }
 }
 
 struct Execution: Decodable, Identifiable, Sendable {
@@ -57,18 +61,148 @@ struct Execution: Decodable, Identifiable, Sendable {
 	let calls: [Call]
 	let startedAt: Double
 	let durationMs: Double
+	let outputPreview: String?
 	let traceId: String?
 
 	struct Call: Decodable, Sendable {
+		/// The tool id, for example linear__list_issues.
+		let id: String
 		let ok: Bool
+		let ms: Double
 	}
 
 	var date: Date { Date(timeIntervalSince1970: startedAt / 1000) }
+	var failedCalls: Int { calls.filter { !$0.ok }.count }
 	/// The script's first meaningful line.
 	var summary: String {
 		code.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty && !$0.hasPrefix("// @options") } ?? kind
 	}
+
+	/// Calls grouped by tool, most used first: the run at a glance.
+	var callGroups: [(tool: String, count: Int, failed: Int)] {
+		var groups: [String: (count: Int, failed: Int)] = [:]
+		var order: [String] = []
+		for call in calls {
+			if groups[call.id] == nil { order.append(call.id) }
+			groups[call.id, default: (0, 0)].count += 1
+			if !call.ok { groups[call.id, default: (0, 0)].failed += 1 }
+		}
+		return order.map { (tool: $0, count: groups[$0]?.count ?? 0, failed: groups[$0]?.failed ?? 0) }.sorted { $0.count > $1.count }
+	}
 }
+
+/// Span attributes and event payloads: whatever JSON the daemon recorded.
+indirect enum JSONValue: Decodable, Sendable, Hashable {
+	case string(String)
+	case number(Double)
+	case bool(Bool)
+	case array([JSONValue])
+	case object([String: JSONValue])
+	case null
+
+	init(from decoder: Decoder) throws {
+		let container = try decoder.singleValueContainer()
+		if container.decodeNil() { self = .null }
+		else if let value = try? container.decode(Bool.self) { self = .bool(value) }
+		else if let value = try? container.decode(Double.self) { self = .number(value) }
+		else if let value = try? container.decode(String.self) { self = .string(value) }
+		else if let value = try? container.decode([JSONValue].self) { self = .array(value) }
+		else { self = .object(try container.decode([String: JSONValue].self)) }
+	}
+
+	subscript(key: String) -> JSONValue? {
+		if case let .object(object) = self { return object[key] }
+		return nil
+	}
+
+	var string: String? {
+		switch self {
+		case let .string(value): value
+		case let .number(value): value.rounded() == value ? String(Int(value)) : String(value)
+		case let .bool(value): String(value)
+		default: nil
+		}
+	}
+
+	var objectKeys: [String] {
+		if case let .object(object) = self { return object.keys.sorted() }
+		return []
+	}
+}
+
+struct Trace: Decodable, Sendable {
+	let traceId: String
+	let spans: [Span]
+	let events: [Event]
+
+	struct Span: Decodable, Sendable, Identifiable {
+		var id: String { span_id }
+		let span_id: String
+		let parent_span_id: String?
+		let name: String
+		let kind: Int
+		let start_us: Double
+		let end_us: Double?
+		let duration_us: Double?
+		let status_code: Int
+		let status_message: String?
+		let attributes: JSONValue?
+		let events: JSONValue?
+		let role: String?
+		let pid: Int?
+		let server: String?
+		let tool: String?
+		let error_type: String?
+
+		var failed: Bool { status_code == 2 }
+		var open: Bool { end_us == nil }
+		/// OpenTelemetry kinds: 2 client (a call out), 3 server (a call in).
+		var isClient: Bool { kind == 2 }
+		var isServer: Bool { kind == 3 }
+		var displayName: String { name.hasPrefix("plugboard.") ? String(name.dropFirst("plugboard.".count)) : name }
+	}
+
+	struct Event: Decodable, Sendable {
+		let time_us: Double
+		let span_id: String?
+		let event_name: String?
+		let severity_text: String?
+		let attributes: JSONValue?
+		let server: String?
+	}
+}
+
+/// An agent (MCP client) Plugboard can connect: `plug connect --json`.
+struct AgentClient: Decodable, Identifiable, Sendable {
+	let id: String
+	let label: String
+	let present: Bool
+	let connected: Bool
+}
+
+struct AgentList: Decodable, Sendable {
+	let clients: [AgentClient]
+	let command: [String]
+}
+
+/// A server found in another agent's config: `plug import --json`.
+struct ImportCandidate: Decodable, Identifiable, Sendable {
+	var id: String { name }
+	let name: String
+	let kind: String
+	let target: String
+	let sources: [String]
+	let status: String
+	let existingName: String?
+	let keys: [String]?
+}
+
+struct ImportList: Decodable, Sendable {
+	let candidates: [ImportCandidate]
+	let warnings: [String]?
+}
+
+// MARK: - Daemon API
 
 /// The daemon's control API at http://127.0.0.1:<port>, with the bearer token from its token file.
 struct DaemonClient: Sendable {
@@ -110,17 +244,22 @@ struct DaemonClient: Sendable {
 	var mcpURL: URL { base.appending(path: "mcp") }
 
 	func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
-		try await send("GET", path, query: query, body: nil)
+		try JSONDecoder().decode(T.self, from: try await data(path, query: query))
 	}
 
 	func post<T: Decodable>(_ path: String, _ body: [String: String] = [:]) async throws -> T {
-		try await send("POST", path, query: [], body: try JSONEncoder().encode(body))
+		try JSONDecoder().decode(T.self, from: try await send("POST", path, query: [], body: try JSONEncoder().encode(body)))
 	}
 
-	private func send<T: Decodable>(_ method: String, _ path: String, query: [URLQueryItem], body: Data?) async throws -> T {
+	/// Raw bytes, for icons.
+	func data(_ path: String, query: [URLQueryItem] = []) async throws -> Data {
+		try await send("GET", path, query: query, body: nil)
+	}
+
+	private func send(_ method: String, _ path: String, query: [URLQueryItem], body: Data?) async throws -> Data {
 		var url = base.appending(path: path)
 		if !query.isEmpty { url = url.appending(queryItems: query) }
-		var request = URLRequest(url: url, timeoutInterval: method == "POST" ? 60 : 5)
+		var request = URLRequest(url: url, timeoutInterval: method == "POST" ? 60 : 15)
 		request.httpMethod = method
 		request.httpBody = body
 		request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -130,7 +269,7 @@ struct DaemonClient: Sendable {
 			let message = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
 			throw DaemonError(message: message ?? "The daemon answered HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
 		}
-		return try JSONDecoder().decode(T.self, from: data)
+		return data
 	}
 
 	private static let session = URLSession(configuration: .ephemeral)
@@ -168,33 +307,69 @@ func stripJSONC(_ text: String) -> String {
 	return out.replacing(/,(\s*[}\]])/) { $0.output.1 }
 }
 
-/// Run the `plug` CLI and collect its output (stdout and stderr), off the main thread.
-func runPlug(_ arguments: [String], input: String? = nil) async -> (status: Int32, output: String) {
-	guard let plug = Paths.plug else { return (-1, "The plug command was not found. Install it with: cd daemon && bun run install-local") }
+// MARK: - The plug CLI
+
+struct PlugResult: Sendable {
+	let status: Int32
+	let stdout: String
+	let stderr: String
+	var ok: Bool { status == 0 }
+	/// What to show when it failed: the error text, without the CLI's leading mark.
+	var message: String {
+		let text = (stderr.isEmpty ? stdout : stderr).trimmingCharacters(in: .whitespacesAndNewlines)
+		return text.hasPrefix("✗ ") ? String(text.dropFirst(2)) : text
+	}
+}
+
+/// Run the `plug` CLI off the main thread. Colors off; stdin only when `input` is given.
+func runPlug(_ arguments: [String], input: String? = nil) async -> PlugResult {
+	guard let plug = Paths.plug else { return PlugResult(status: -1, stdout: "", stderr: "The plug command was not found. Install it with: cd daemon && bun run install-local") }
 	return await withCheckedContinuation { continuation in
 		DispatchQueue.global().async {
 			let process = Process()
 			process.executableURL = plug
 			process.arguments = arguments
 			process.environment = ProcessInfo.processInfo.environment.merging(["NO_COLOR": "1"]) { $1 }
-			let output = Pipe()
-			process.standardOutput = output
-			process.standardError = output
+			let stdout = Pipe()
+			let stderr = Pipe()
+			process.standardOutput = stdout
+			process.standardError = stderr
 			let stdin = Pipe()
 			process.standardInput = input == nil ? FileHandle.nullDevice : stdin
 			do {
 				try process.run()
 			} catch {
-				continuation.resume(returning: (-1, error.localizedDescription))
+				continuation.resume(returning: PlugResult(status: -1, stdout: "", stderr: error.localizedDescription))
 				return
 			}
 			if let input {
 				stdin.fileHandleForWriting.write(Data(input.utf8))
 				try? stdin.fileHandleForWriting.close()
 			}
-			let data = output.fileHandleForReading.readDataToEndOfFile()
+			// Read both pipes at once, so neither fills up and blocks the process.
+			let errors = DataBox()
+			let group = DispatchGroup()
+			group.enter()
+			DispatchQueue.global().async {
+				errors.data = stderr.fileHandleForReading.readDataToEndOfFile()
+				group.leave()
+			}
+			let outputData = stdout.fileHandleForReading.readDataToEndOfFile()
+			group.wait()
 			process.waitUntilExit()
-			continuation.resume(returning: (process.terminationStatus, String(decoding: data, as: UTF8.self)))
+			continuation.resume(returning: PlugResult(status: process.terminationStatus, stdout: String(decoding: outputData, as: UTF8.self), stderr: String(decoding: errors.data, as: UTF8.self)))
 		}
 	}
+}
+
+/// Filled by one reader thread, read after it finished (the DispatchGroup orders the two).
+private final class DataBox: @unchecked Sendable {
+	var data = Data()
+}
+
+/// `plug <arguments> --json`, decoded.
+func plugJSON<T: Decodable>(_ arguments: [String], as type: T.Type = T.self) async throws -> T {
+	let result = await runPlug(arguments + ["--json"])
+	guard result.ok else { throw DaemonError(message: result.message) }
+	return try JSONDecoder().decode(T.self, from: Data(result.stdout.utf8))
 }
