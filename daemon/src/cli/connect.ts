@@ -46,6 +46,11 @@ const CLIENTS: Record<string, Client> = {
 	"claude-desktop": { kind: "json", label: "Claude Desktop", file: () => join(home(), "Library", "Application Support", "Claude", "claude_desktop_config.json") },
 };
 
+/** Where a client keeps its MCP servers (for `plug import`, which reads them). */
+export function clientConfigFile(id: "claude-code" | "codex" | "cursor" | "pi" | "claude-desktop"): string {
+	return (CLIENTS[id] as Client).file();
+}
+
 function serverCommand(): string[] {
 	return [...selfCommand(), "mcp"];
 }
