@@ -1,0 +1,20 @@
+{
+	"name": "@plugboard/daemon",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"bin": {
+		"plug": "src/main.ts"
+	},
+	"scripts": {
+		"dev": "bun src/main.ts",
+		"build": "bun scripts/build.ts",
+		"typecheck": "tsc --noEmit -p ."
+	},
+	"dependencies": {
+		"@earendil-works/pi-codemode": "1.4.0",
+		"@plugboard/mcp": "workspace:*",
+		"@modelcontextprotocol/client": "2.4.0",
+		"quickjs-wasi": "3.6.2"
+	}
+}

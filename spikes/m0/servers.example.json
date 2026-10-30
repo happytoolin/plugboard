@@ -1,0 +1,8 @@
+{
+	"servers": {
+		"linear": { "url": "https://mcp.linear.app/mcp" },
+		"deepwiki": { "url": "https://mcp.deepwiki.com/mcp" },
+		"aws": { "url": "https://aws-mcp.us-east-1.api.aws/mcp" },
+		"chrome-devtools": { "command": "npx", "args": ["-y", "chrome-devtools-mcp@latest"] }
+	}
+}
