@@ -34,6 +34,10 @@ Status: v2, 2026-10-30. Decisions confirmed.
   - W3C trace context flows from the agent (`_meta.traceparent`) through the bridge and daemon (HTTP `traceparent`) to upstream servers (`_meta.traceparent`, SEP-414).
   - Attribute names follow the OTel MCP and GenAI conventions. Argument and result previews are masked and capped (`trace.payloads`: none, preview, full).
   - `plug trace ls|show|events|stats|inflight|timeline|sql|clear`. Optional OTLP export to Jaeger or Grafana (`trace.otlpEndpoint`).
+- **Mac app, first cut** (`app/`, M6 started):
+  - SwiftUI, Swift 6, macOS 15+, no dependencies. A Swift package plus `build.sh`, no Xcode project.
+  - Window: servers with status, Sign In and Set Secret buttons; recent activity. A native menu bar menu. Settings: Show in Dock (off means menu bar only), Show in menu bar, Open at login.
+  - Not yet: approvals, the tools browser, a bundled `plug`, SMAppService for the daemon, live updates over SSE (it polls every 5 s).
 - **Your config:** 11 servers in `~/.config/plugboard/config.jsonc`.
   - Linear, AWS and Chrome DevTools work today.
   - The others need `plug auth <name>`.

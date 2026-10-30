@@ -196,7 +196,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			flow.status = "done";
 			if (outcome.tools !== undefined) flow.tools = outcome.tools;
 			emitEvent("plugboard.auth.completed", { [PB.server]: flow.signIn.server, flow: flow.id, [PB.toolCount]: outcome.tools ?? 0 });
-			return page(`Signed in to ${escape(flow.signIn.server)}`, "You can close this tab and go back to the terminal.");
+			return page(`Signed in to ${escape(flow.signIn.server)}`, "You can close this tab.");
 		} catch (error) {
 			flow.status = "error";
 			flow.error = error instanceof Error ? error.message : String(error);

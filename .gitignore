@@ -11,3 +11,7 @@ spikes/**/out/
 
 # Attachments that landed in the folder before the repo existed.
 *.mp4
+
+# Swift build output for the Mac app.
+app/.build/
+app/build/

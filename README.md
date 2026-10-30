@@ -9,6 +9,7 @@ Status: early. See [PLAN.md](PLAN.md) for the design and milestones.
 ## Layout
 
 - `daemon/`: the `plug` daemon and CLI (TypeScript, Bun, compiled to one binary).
+- `app/`: the Mac app (SwiftUI, a Swift package wrapped into Plugboard.app by `build.sh`).
 - `packages/`: forked libraries (the pi-mcp fork lands here in M1).
 - `spikes/`: throwaway experiments and their findings.
 
@@ -25,6 +26,17 @@ plug connect claude-code             # or: codex, cursor, pi, claude-desktop
 
 `install-local` replaces the binary by renaming a new file over it. Copying onto the installed
 binary in place makes macOS kill every later run of it (its code signature is cached per file).
+
+## Mac app
+
+```sh
+app/build.sh --install   # builds, signs ad hoc, installs ~/Applications/Plugboard.app, opens it
+```
+
+A small window (servers with their status and sign-in buttons, recent activity) and a menu bar
+menu. Settings (⌘,) has **Show in Dock**: turn it off and Plugboard lives in the menu bar only.
+The app talks to the daemon's control API with the same token check as the CLI, and uses `plug`
+to start the daemon or save a secret. It needs macOS 15 or later.
 
 ## Debugging with traces
 
