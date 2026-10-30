@@ -39,6 +39,28 @@ describe("vault across processes", () => {
 	});
 });
 
+describe("vault key", () => {
+	it("is created once when many vaults start at the same time with no key yet", async () => {
+		// Its own keychain item, so the key the other tests share is never touched.
+		const previous = process.env.PLUG_KEYCHAIN_SERVICE;
+		process.env.PLUG_KEYCHAIN_SERVICE = "dev.plugboard.test.race";
+		const drop = () => Bun.spawnSync(["/usr/bin/security", "delete-generic-password", "-s", "dev.plugboard.test.race", "-a", "vault-key"], { stdout: "ignore", stderr: "ignore" });
+		drop();
+		try {
+			const file = join(dir, "race.enc");
+			// Separate instances behave like separate processes: each loads the key on its own.
+			await Promise.all(Array.from({ length: 8 }, (_, i) => new Vault(file).set(`secret:r${i}`, String(i))));
+			// Every write used the same key, so a fresh reader can open all of them.
+			const reader = new Vault(file);
+			expect((await reader.names()).filter((n) => n.startsWith("secret:r"))).toHaveLength(8);
+			expect(await reader.get("secret:r3")).toBe("3");
+		} finally {
+			drop();
+			process.env.PLUG_KEYCHAIN_SERVICE = previous;
+		}
+	}, 30_000);
+});
+
 describe("daemon discovery", () => {
 	it("does not trust a process on the port that cannot prove it holds the token", async () => {
 		const seen: (string | null)[] = [];

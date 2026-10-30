@@ -18,6 +18,7 @@ import {
 	type OAuthTokens,
 	registerClient,
 	startAuthorization,
+	withOfflineAccess,
 } from "../src/oauth/index.ts";
 import { closeServers, listen, readBody } from "./helpers.ts";
 
@@ -669,5 +670,61 @@ describe("OAuthCallbackServer pages", () => {
 		} finally {
 			await callback.close();
 		}
+	});
+});
+
+describe("offline_access (SEP-2207)", () => {
+	const metadata = (scopes?: string[]) => ({ issuer: "https://as.example", authorization_endpoint: "https://as.example/a", token_endpoint: "https://as.example/t", response_types_supported: ["code"], ...(scopes ? { scopes_supported: scopes } : {}) });
+	const refreshing = { grant_types: ["authorization_code", "refresh_token"] };
+
+	it("adds offline_access only when the authorization server lists it and the client can refresh", () => {
+		expect(withOfflineAccess("openid", metadata(["openid", "offline_access"]), refreshing)).toBe("openid offline_access");
+		expect(withOfflineAccess(undefined, metadata(["offline_access"]), refreshing)).toBe("offline_access");
+		expect(withOfflineAccess("openid offline_access", metadata(["offline_access"]), refreshing)).toBe("openid offline_access");
+		expect(withOfflineAccess("read", metadata(["read"]), refreshing)).toBe("read");
+		expect(withOfflineAccess("read", metadata(), refreshing)).toBe("read");
+		expect(withOfflineAccess("openid", metadata(["openid", "offline_access"]), { grant_types: ["authorization_code"] })).toBe("openid");
+	});
+
+	it("asks for it when signing in, and never adds it to a refresh", async () => {
+		const tokenRequests: URLSearchParams[] = [];
+		const origin = await listen(async (request, response, serverOrigin) => {
+			const url = new URL(request.url ?? "/", serverOrigin);
+			response.setHeader("content-type", "application/json");
+			if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+				// OIDC-style: the resource needs only openid; refresh tokens are the client's business.
+				response.end(JSON.stringify({ resource: `${serverOrigin}/mcp`, authorization_servers: [serverOrigin], scopes_supported: ["openid"] }));
+			} else if (url.pathname === "/.well-known/oauth-authorization-server") {
+				response.end(
+					JSON.stringify({
+						issuer: serverOrigin,
+						authorization_endpoint: `${serverOrigin}/authorize`,
+						token_endpoint: `${serverOrigin}/token`,
+						registration_endpoint: `${serverOrigin}/register`,
+						response_types_supported: ["code"],
+						scopes_supported: ["openid", "email", "offline_access"],
+						code_challenge_methods_supported: ["S256"],
+					}),
+				);
+			} else if (url.pathname === "/register") {
+				response.statusCode = 201;
+				response.end(JSON.stringify({ ...JSON.parse(await readBody(request)), client_id: "c" }));
+			} else if (url.pathname === "/token") {
+				tokenRequests.push(new URLSearchParams(await readBody(request)));
+				response.end(JSON.stringify({ access_token: "new", token_type: "Bearer", expires_in: 3600 }));
+			} else {
+				response.statusCode = 404;
+				response.end();
+			}
+		});
+		const provider = new TestOAuthProvider("http://127.0.0.1:1/callback");
+		expect(await authorizeMcp(provider, { serverUrl: `${origin}/mcp` })).toBe("REDIRECT");
+		expect(provider.authorizationUrl?.searchParams.get("scope")).toBe("openid offline_access");
+		expect(provider.authorizationUrl?.searchParams.get("prompt")).toBe("consent");
+
+		provider.tokenSet = { access_token: "old", refresh_token: "r", token_type: "Bearer", scope: "openid offline_access" };
+		expect(await authorizeMcp(provider, { serverUrl: `${origin}/mcp` })).toBe("AUTHORIZED");
+		expect(tokenRequests.at(-1)?.get("grant_type")).toBe("refresh_token");
+		expect(tokenRequests.at(-1)?.has("scope")).toBe(false);
 	});
 });

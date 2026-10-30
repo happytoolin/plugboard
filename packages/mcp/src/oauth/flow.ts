@@ -314,6 +314,23 @@ function withScope(tokens: OAuthTokens, scope: string | undefined): OAuthTokens 
  * challenge may list only the missing scopes and a token with just those would lose access the old
  * one had (SEP-2350). Without challenged scopes, `undefined` lets the flow pick its default.
  */
+/**
+ * Plugboard fork: the scope of an authorization request, plus `offline_access` when the authorization
+ * server lists it and the client can use refresh tokens (SEP-2207). OpenID Connect servers issue no
+ * refresh token without it, so the connection would end with its first access token. Refresh
+ * requests never add it: they keep the granted scope (RFC 6749 §6).
+ */
+export function withOfflineAccess(
+	scope: string | undefined,
+	metadata: AuthorizationServerMetadata | undefined,
+	clientMetadata: Pick<OAuthClientMetadata, "grant_types">,
+): string | undefined {
+	if (!metadata?.scopes_supported?.includes("offline_access")) return scope;
+	if (!clientMetadata.grant_types?.includes("refresh_token")) return scope;
+	const scopes = scope?.split(/\s+/).filter(Boolean) ?? [];
+	return scopes.includes("offline_access") ? scope : [...scopes, "offline_access"].join(" ");
+}
+
 export function stepUpScope(granted: string | undefined, challenged: string | undefined): string | undefined {
 	if (!challenged) return undefined;
 	const scopes = [granted, challenged].flatMap((scope) => scope?.split(/\s+/).filter(Boolean) ?? []);
@@ -352,8 +369,11 @@ async function runFlow(provider: OAuthClientProvider, options: OAuthFlowOptions)
 	const metadata = discovered.authorizationServerMetadata;
 	const resource = selectResource(options.serverUrl, discovered.resourceMetadata);
 	// `||`, not `??`: an empty scope (for example from `scopes_supported: []`) falls through to the next source.
-	const scope =
-		options.scope || discovered.resourceMetadata?.scopes_supported?.join(" ") || provider.clientMetadata.scope;
+	const scope = withOfflineAccess(
+		options.scope || discovered.resourceMetadata?.scopes_supported?.join(" ") || provider.clientMetadata.scope,
+		metadata,
+		provider.clientMetadata,
+	);
 	const stored = await provider.clientInformation();
 	const clientDocument = stored ? undefined : provider.clientMetadataDocument?.(metadata);
 	if (clientDocument) {

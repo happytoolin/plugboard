@@ -34,9 +34,21 @@ describe("decide", () => {
 		const rules = { "*": "ask", "vercel__*": "deny", "vercel__get_*": "allow", vercel__deploy: "allow" };
 		const c = config({ policy: { rules } });
 		expect(decide(c, tool("vercel__deploy"))).toEqual({ level: "allow", reason: 'rule "vercel__deploy"' });
-		expect(decide(c, tool("vercel__get_logs")).level).toBe("allow");
+		expect(decide(c, tool("vercel__get_logs", { readOnlyHint: true })).level).toBe("allow");
 		expect(decide(c, tool("vercel__delete")).level).toBe("deny");
 		expect(decide(c, tool("linear__list_issues", { readOnlyHint: true })).level).toBe("ask");
+	});
+
+	it("never lets a pattern unlock writes on a read-only server; only an exact rule can", () => {
+		const c = config({ policy: { rules: { "vercel__*": "allow", "vercel__get_*": "ask", vercel__deploy: "allow" } } });
+		expect(decide(c, tool("vercel__update_firewall_config"))).toMatchObject({ level: "deny" });
+		expect(decide(c, tool("vercel__get_secrets")).level).toBe("deny");
+		expect(decide(c, tool("vercel__deploy")).level).toBe("allow");
+		// Patterns still apply to tools the server marks read-only, and on other servers.
+		expect(decide(c, tool("vercel__get_logs", { readOnlyHint: true })).level).toBe("ask");
+		expect(decide(config({ policy: { rules: { "linear__*": "allow" } } }), tool("linear__delete_issue", { destructiveHint: true })).level).toBe("allow");
+		// A deny pattern makes a read-only server stricter, never looser.
+		expect(decide(config({ policy: { rules: { "vercel__*": "deny" } } }), tool("vercel__list_projects", { readOnlyHint: true })).level).toBe("deny");
 	});
 
 	it("uses a fixed default instead of annotations", () => {

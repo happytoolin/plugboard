@@ -1,11 +1,13 @@
 import { OAuthCallbackServer } from "@plugboard/mcp/oauth";
-import { SECRET_NAME, secretAccount } from "../secrets/resolve.ts";
+import type { ServerConfig } from "../config/types.ts";
+import { SECRET_NAME, secretAccount, secretNames } from "../secrets/resolve.ts";
 import { vault } from "../secrets/vault.ts";
 import { beginSignIn, completeSignIn } from "../upstream/sign-in.ts";
 import { flag, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { findDaemon } from "./daemon-client.ts";
 import { emit } from "./output.ts";
+import { type RefreshOutcome, refreshServer } from "./servers.ts";
 import { c, hint, sym } from "./style.ts";
 
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
@@ -126,6 +128,35 @@ export async function secretCommand(ctx: Context, argv: string[]): Promise<numbe
 	const value = await readSecretInput(`Value for ${name} (hidden): `);
 	if (!value) throw new UsageError("Empty value; nothing saved");
 	await vault().set(secretAccount(name), value);
-	emit(ctx, `${sym.ok()} Saved ${c.bold(name)}. ${c.dim(`Use it in the config as \${secret:${name}}.`)}`, { saved: name });
+	// Servers that use it can connect now: load their tools at once instead of at the next refresh.
+	const { config } = await ctx.config();
+	const users = Object.entries(config.servers)
+		.filter(([, server]) => server.enabled && referencedSecrets(server).includes(name))
+		.map(([server]) => server);
+	const reloaded = users.length ? await reloadServers(ctx, users) : [];
+	const lines = [`${sym.ok()} Saved ${c.bold(name)}.${users.length ? "" : ` ${c.dim(`Use it in the config as \${secret:${name}}.`)}`}`];
+	for (const outcome of reloaded) {
+		lines.push(
+			outcome.ok
+				? `  ${sym.ok()} ${c.bold(outcome.server)}: ${outcome.tools} tools`
+				: `  ${sym.fail()} ${c.bold(outcome.server)}: ${c.red(outcome.error ?? "failed")}${outcome.hint ? c.dim(`  ${sym.arrow} ${outcome.hint}`) : ""}`,
+		);
+	}
+	emit(ctx, lines.join("\n"), { saved: name, reloaded });
 	return 0;
+}
+
+function referencedSecrets(server: ServerConfig): string[] {
+	const values = server.kind === "http" ? [server.url, ...Object.values(server.headers), server.clientId ?? "", server.clientSecret ?? ""] : Object.values(server.env);
+	return values.flatMap(secretNames);
+}
+
+/** Reconnect servers with fresh credentials: through the daemon when it runs (it holds the connections), else here. */
+async function reloadServers(ctx: Context, servers: string[]): Promise<RefreshOutcome[]> {
+	const daemon = await findDaemon(ctx.path);
+	if (daemon) {
+		const response = await daemon.fetch("/api/refresh", { method: "POST", body: JSON.stringify({ servers, reset: true }), signal: AbortSignal.timeout(60_000) }).catch(() => undefined);
+		if (response?.ok) return (await response.json()) as RefreshOutcome[];
+	}
+	return Promise.all(servers.map((server) => refreshServer(ctx, server)));
 }

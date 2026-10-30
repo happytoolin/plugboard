@@ -20,6 +20,7 @@ import {
 } from "../trace/semconv.ts";
 import { emitEvent, inSpan, payloadMode } from "../trace/telemetry.ts";
 import type { UpstreamPool } from "../upstream/pool.ts";
+import { describeForAgents, type ServerStatus, serverStatuses, unavailableTag } from "../upstream/status.ts";
 import type { ExecutionLog } from "./log.ts";
 import { createSandbox } from "./sandbox.ts";
 import type { ShapeStore } from "./shape.ts";
@@ -274,22 +275,54 @@ export class CodeRunner {
 		return result;
 	}
 
-	/** The `search` tool's text: matching tools, plus full declarations of the best three. */
-	search(query: string, options: { server?: string; limit?: number } = {}): string {
-		const notes = this.deps.config().servers;
+	/** Every configured server's status: live health from this process's pool, plus what is known without connecting. */
+	statuses(): Promise<ServerStatus[]> {
+		return serverStatuses(this.deps.config().servers, this.deps.catalog, (name) => this.deps.pool.get(name)?.health);
+	}
+
+	/**
+	 * The `search` tool's text. An empty query lists servers with their status (or one server's tools);
+	 * otherwise matching tools, each tagged when the policy blocks it or its server cannot be used now,
+	 * plus full declarations of the best three that can run.
+	 */
+	async search(query: string, options: { server?: string; limit?: number } = {}): Promise<string> {
+		const config = this.deps.config();
+		const notes = config.servers;
+		const statuses = new Map((await this.statuses()).map((s) => [s.name, s]));
+		if (options.server && !notes[options.server]) return `No server named "${options.server}". Search with an empty query to list servers.`;
+		const tag = (tool: CatalogTool) => {
+			const unavailable = unavailableTag(statuses.get(tool.server));
+			if (unavailable) return ` [${unavailable}]`;
+			const decision = decide(config, tool);
+			if (decision.level === "deny") return ` [blocked: ${decision.reason}]`;
+			// Without an approval channel, `ask` cannot be answered, so the call is blocked too.
+			if (decision.level === "ask") return this.deps.approver ? " [asks the user first]" : ` [blocked: needs approval, and none is set up; the user can allow it with: plug policy set ${tool.id} allow]`;
+			return "";
+		};
 		if (!query.trim()) {
-			const lines = Object.entries(notes)
-				.filter(([, s]) => s.enabled)
-				.map(([name, s]) => `- ${name}: ${this.deps.catalog.tools(name).length} tools${s.note ? `. ${s.note}` : ""}`);
-			return lines.length ? `Servers:\n${lines.join("\n")}\n\nSearch with a query, e.g. search({ query: "list issues" }).` : "No servers are configured.";
+			if (!options.server) {
+				const overview = describeForAgents([...statuses.values()]);
+				return overview ? `Servers:\n${overview}\n\nSearch with a query, e.g. search({ query: "list issues" }), or list one server's tools with search({ query: "", server: "linear" }).` : "No servers are configured.";
+			}
+			const tools = this.deps.catalog.tools(options.server);
+			const limit = options.limit ?? 25;
+			const header = describeForAgents([statuses.get(options.server) as ServerStatus]);
+			const lines = tools.slice(0, limit).map((tool) => `- ${signature(tool)}${tag(tool)}: ${firstLine(tool.description)}`);
+			const more = tools.length > limit ? `\n… and ${tools.length - limit} more; search with a query to narrow them down.` : "";
+			return `${header}${lines.length ? `\n\n${lines.join("\n")}${more}` : ""}`;
 		}
 		const hits = this.deps.catalog
 			.search(query, { ...(options.server ? { server: options.server } : {}), limit: options.limit ?? 8 })
 			.filter((hit) => notes[hit.server]?.enabled);
 		if (hits.length === 0) return `No tools match "${query}". Try other words, or search with an empty query to list servers.`;
-		const lines = hits.map((hit) => `- ${signature(hit)}: ${firstLine(hit.description)}`);
-		const top = hits.slice(0, 3).map((hit) => this.sandboxTool(hit));
-		return `${lines.join("\n")}\n\nDeclarations of the top ${top.length}:\n\`\`\`ts\n${renderDeclarations({ tools: top })}\n\`\`\``;
+		const tags = new Map(hits.map((hit) => [hit.id, tag(hit)]));
+		const lines = hits.map((hit) => `- ${signature(hit)}${tags.get(hit.id)}: ${firstLine(hit.description)}`);
+		// Declarations only for tools that can run: they are what the model will try next.
+		const fails = (hit: CatalogTool) => Boolean(tags.get(hit.id)?.startsWith(" [blocked") || tags.get(hit.id)?.includes(" unavailable: "));
+		const top = hits.filter((hit) => !fails(hit)).slice(0, 3).map((hit) => this.sandboxTool(hit));
+		const blocked = hits.filter(fails).length;
+		const note = blocked ? "\n\nTools tagged [blocked] or [… unavailable] will fail if called; do not retry them." : "";
+		return `${lines.join("\n")}${note}${top.length ? `\n\nDeclarations of the top ${top.length}:\n\`\`\`ts\n${renderDeclarations({ tools: top })}\n\`\`\`` : ""}`;
 	}
 
 	/** The `describe` tool's text: declarations, observed result shapes, and server notes. */

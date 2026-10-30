@@ -34,6 +34,7 @@ export {
 	startAuthorization,
 	stepUpScope,
 	type TokenRequestOptions,
+	withOfflineAccess,
 } from "./flow.ts";
 export {
 	McpOAuthProvider,

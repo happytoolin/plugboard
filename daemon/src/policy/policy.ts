@@ -4,7 +4,11 @@ import type { PlugConfig, PolicyLevel } from "../config/types.ts";
 /**
  * Who may call what (PLAN.md §9). Order: an exact rule on the tool id, then the most specific glob
  * rule, then the server's `readOnly`, then the default. The `auto` default follows the tool's
- * annotations, which are hints from the server, so explicit rules always win.
+ * annotations, which are hints from the server, so explicit rules win over them.
+ *
+ * On a read-only server, a tool not marked read-only can only be unlocked by a rule that names it
+ * exactly. A pattern like `vercel__*` = allow would otherwise unlock every write on a server the user
+ * marked read-only; patterns there can only make things stricter.
  */
 export interface Decision {
 	level: PolicyLevel;
@@ -28,10 +32,11 @@ export function decide(config: PlugConfig, tool: CatalogTool): Decision {
 	const glob = Object.keys(rules)
 		.filter((pattern) => pattern.includes("*") && globToRegExp(pattern).test(tool.id))
 		.sort((a, b) => specificity(b) - specificity(a))[0];
-	if (glob) return { level: rules[glob] as PolicyLevel, reason: `rule "${glob}"` };
-
 	const readOnlyTool = tool.annotations?.readOnlyHint === true;
-	if (config.servers[tool.server]?.readOnly && !readOnlyTool) {
+	const lockedByReadOnly = config.servers[tool.server]?.readOnly === true && !readOnlyTool;
+	if (glob && !(lockedByReadOnly && rules[glob] !== "deny")) return { level: rules[glob] as PolicyLevel, reason: `rule "${glob}"` };
+
+	if (lockedByReadOnly) {
 		return { level: "deny", reason: `${tool.server} is read-only, and ${tool.id} is not marked read-only` };
 	}
 	const fallback = config.policy.default;

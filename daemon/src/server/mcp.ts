@@ -115,6 +115,7 @@ export function serverInstructions(config: PlugConfig, catalog: Catalog): string
 		"",
 		"Tool ids look like server__tool. Find tools with search, read their types with describe, then run them with execute (a script that can make many calls and filter results) or call (one call).",
 		"Follow each server's note above; it comes from the user.",
+		"Servers can stop working (an expired sign-in, a missing secret). Search with an empty query to see which work right now and what the user must do for the others; results also tag tools that will fail. Do not retry a call that failed for those reasons.",
 	].join("\n");
 }
 
@@ -176,7 +177,7 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 			switch (name) {
 				case "search":
 					return textResult(
-						deps.runner.search(typeof args.query === "string" ? args.query : "", {
+						await deps.runner.search(typeof args.query === "string" ? args.query : "", {
 							...(typeof args.server === "string" ? { server: args.server } : {}),
 							...(typeof args.limit === "number" ? { limit: Math.min(Math.max(1, Math.floor(args.limit)), 25) } : {}),
 						}),

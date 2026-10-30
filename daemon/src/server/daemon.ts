@@ -14,6 +14,7 @@ import { Context } from "../cli/context.ts";
 import { refreshServer } from "../cli/servers.ts";
 import { loadConfig, watchConfig } from "../config/file.ts";
 import { beginSignIn, completeSignIn, type SignIn } from "../upstream/sign-in.ts";
+import { serverStatus, serverStatuses } from "../upstream/status.ts";
 import { createPlugboardServer } from "./mcp.ts";
 import { bearerMatches, ensureToken, healthProof } from "./token.ts";
 
@@ -32,7 +33,10 @@ import { bearerMatches, ensureToken, healthProof } from "./token.ts";
  * Every request must come from loopback (Host and Origin checks block DNS rebinding).
  */
 
-const REFRESH_EVERY_MS = 10 * 60_000;
+/** How often the daemon looks for stale tool lists and failed connections. Cheap when nothing is due. */
+const REFRESH_EVERY_MS = 2 * 60_000;
+/** A connection that failed is tried again after this long, so a passing outage does not stick. */
+const RETRY_ERROR_MS = 5 * 60_000;
 const DEFAULT_TTL_MS = 24 * 60 * 60_000;
 const FLOW_TTL_MS = 10 * 60_000;
 
@@ -77,20 +81,30 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 		const config = ctx.currentConfig();
 		const info = new Map(ctx.catalog.servers().map((s) => [s.server, s]));
 		const pool = await ctx.pool();
+		const due: string[] = [];
 		for (const [name, server] of Object.entries(config.servers)) {
 			if (!server.enabled) continue;
-			const health = pool.get(name)?.health.state;
-			if (health === "needs-auth") continue;
+			const health = pool.get(name)?.health;
+			// Nothing changes until the user acts: no sign-in, an expired one, a missing secret.
+			const status = await serverStatus(name, server, ctx.catalog, health);
+			if (status.status === "needs-auth" || status.status === "auth-expired" || status.status === "needs-secret") continue;
 			const entry = info.get(name);
 			const ttl = entry?.ttlMs && entry.ttlMs > 0 ? Math.max(entry.ttlMs, 60_000) : DEFAULT_TTL_MS;
-			if (entry && Date.now() - entry.fetchedAt < ttl) continue;
-			if (stopped) return;
-			const outcome = await refreshServer(ctx, name);
-			if (!outcome.ok) {
-				console.error(`[refresh] ${name}: ${outcome.error}`);
-				emitEvent("plugboard.catalog.refresh_failed", { [PB.server]: name, message: outcome.error ?? "" }, "warn");
-			}
+			const stale = !entry || Date.now() - entry.fetchedAt >= ttl;
+			const retry = health?.state === "error" && Date.now() - health.since >= RETRY_ERROR_MS;
+			if (stale || retry) due.push(name);
 		}
+		// In parallel: one slow or hanging server must not hold up the others.
+		await Promise.all(
+			due.map(async (name) => {
+				if (stopped) return;
+				const outcome = await refreshServer(ctx, name);
+				if (!outcome.ok) {
+					console.error(`[refresh] ${name}: ${outcome.error}`);
+					emitEvent("plugboard.catalog.refresh_failed", { [PB.server]: name, message: outcome.error ?? "" }, "warn");
+				}
+			}),
+		);
 	};
 
 	const json = (value: unknown, status = 200) => Response.json(value, { status });
@@ -100,6 +114,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 		if (url.pathname === "/api/status" && request.method === "GET") {
 			const catalog = new Map(ctx.catalog.servers().map((s) => [s.server, s]));
 			const config = ctx.currentConfig();
+			const statuses = new Map((await serverStatuses(config.servers, ctx.catalog, (name) => pool.get(name)?.health)).map((s) => [s.name, s]));
 			return json({
 				version: pkg.version,
 				pid: process.pid,
@@ -113,12 +128,20 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 					era: ctx.eraCache.get(name),
 					tools: catalog.get(name)?.toolCount,
 					fetchedAt: catalog.get(name)?.fetchedAt,
+					status: statuses.get(name)?.status,
+					usable: statuses.get(name)?.usable,
+					message: statuses.get(name)?.message,
+					fix: statuses.get(name)?.fix,
+					oauth: statuses.get(name)?.oauth,
+					missingSecrets: statuses.get(name)?.missingSecrets,
 				})),
 			});
 		}
 		if (url.pathname === "/api/refresh" && request.method === "POST") {
-			const body = (await request.json().catch(() => ({}))) as { servers?: string[] };
+			const body = (await request.json().catch(() => ({}))) as { servers?: string[]; reset?: boolean };
 			const names = body.servers?.length ? body.servers : Object.keys(ctx.currentConfig().servers);
+			// reset: drop the connection first, so a new secret or sign-in is used (plug secret set sends it).
+			if (body.reset) await Promise.all(names.map((name) => pool.get(name)?.reset()));
 			return json(await Promise.all(names.map((name) => refreshServer(ctx, name))));
 		}
 		if (url.pathname === "/api/log" && request.method === "GET") {

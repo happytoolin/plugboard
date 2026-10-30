@@ -1,17 +1,17 @@
 import { parseDuration } from "../config/validate.ts";
 import { removeServer, setServer } from "../config/file.ts";
-import { readAccessToken } from "../secrets/oauth-store.ts";
-import { secretAccount, secretNames } from "../secrets/resolve.ts";
 import { vault } from "../secrets/vault.ts";
 import { PB } from "../trace/semconv.ts";
 import { inSpan, recordError } from "../trace/telemetry.ts";
 import { type Health, UpstreamUnavailableError } from "../upstream/connection.ts";
+import { type ServerStatus, serverStatuses } from "../upstream/status.ts";
+import type { ServerConfig } from "../config/types.ts";
 import { flag, pairs, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { moveLiteralSecrets, moveUrlSecrets } from "./literal-secrets.ts";
 import { ago, emit, table } from "./output.ts";
 import { findDaemon } from "./daemon-client.ts";
-import { c, health, hint, plural, spinner, sym } from "./style.ts";
+import { c, hint, plural, spinner, sym } from "./style.ts";
 
 export const ADD_USAGE = `Usage:
   plug add <name> <url> [--header K=V]… [--auth oauth|none] [--client-id ID] [--note TEXT] [--read-only]
@@ -183,13 +183,12 @@ export async function refreshCommand(ctx: Context, argv: string[]): Promise<numb
 	return outcomes.every((o) => o.ok) ? 0 : 1;
 }
 
-/** `plug ls`: the configured servers, from the config and caches only (fast, no connections). */
+/** `plug ls`: the configured servers, from the config and caches, with live health when the daemon runs. */
 export async function lsCommand(ctx: Context, argv: string[]): Promise<number> {
 	const args = parseArgs(argv);
 	const loaded = await ctx.config();
 	const { config, path, warnings } = loaded;
-	const catalog = new Map(ctx.catalog.servers().map((s) => [s.server, s]));
-	// The daemon knows how each connection is doing right now; without it, this is the cached view.
+	// The daemon knows how each connection is doing right now; without it, this is what is known offline.
 	const daemon = await findDaemon(ctx.path);
 	const live = daemon
 		? await daemon
@@ -198,61 +197,34 @@ export async function lsCommand(ctx: Context, argv: string[]): Promise<number> {
 				.then((body) => new Map((body?.servers ?? []).map((s) => [s.name, s.health])))
 				.catch(() => undefined)
 		: undefined;
-	const rows = await Promise.all(
-		Object.entries(config.servers).map(async ([name, server]) => {
-			const info = catalog.get(name);
-			const era = ctx.eraCache.get(name);
-			// Tokens, not just a stored client registration, mean signed in.
-			const signedIn = server.kind === "http" && (await readAccessToken(name)) !== undefined;
-			const values = server.kind === "http" ? Object.values(server.headers) : Object.values(server.env);
-			const missing: string[] = [];
-			for (const secret of values.flatMap(secretNames)) if ((await vault().get(secretAccount(secret))) === undefined) missing.push(secret);
-			const health = live?.get(name);
-			const status: string = !server.enabled
-				? "disabled"
-				: missing.length
-					? "needs-secret"
-					: health && health.state !== "sleeping"
-						? health.state
-						: server.kind === "http" && server.auth === "oauth" && !signedIn
-							? "needs-auth"
-							: health
-								? "sleeping"
-								: "unknown";
-			const auth = missing.length ? `set secret ${missing.join(", ")}` : server.kind === "stdio" ? "" : signedIn ? "oauth ✓" : server.auth === "oauth" ? "oauth: sign in" : "";
-			return {
-				name,
-				kind: server.kind,
-				enabled: server.enabled,
-				target: server.kind === "http" ? server.url : [server.command, ...server.args].join(" "),
-				era: era ? `${era.era} ${era.protocolVersion}` : "",
-				tools: info?.toolCount,
-				fetchedAt: info?.fetchedAt,
-				auth,
-				status,
-				...(health ? { health } : {}),
-				signedIn,
-				missingSecrets: missing,
-				note: server.note,
-				readOnly: server.readOnly,
-			};
-		}),
-	);
+	const statuses = await serverStatuses(config.servers, ctx.catalog, (name) => live?.get(name));
+	const rows = statuses.map((status) => {
+		const server = config.servers[status.name] as ServerConfig;
+		const era = ctx.eraCache.get(status.name);
+		return {
+			...status,
+			kind: server.kind,
+			enabled: server.enabled,
+			target: server.kind === "http" ? server.url : [server.command, ...server.args].join(" "),
+			era: era ? `${era.era} ${era.protocolVersion}` : "",
+			auth: server.kind === "http" ? (server.auth ?? "") : "",
+		};
+	});
 	emit(
 		ctx,
 		() => {
 			if (rows.length === 0) return `No servers yet ${c.dim(`(${path})`)}\n${hint("plug add <name> <url>   or   plug add <name> -- <command> [args…]")}`;
-			const connected = rows.filter((r) => r.status === "ok").length;
+			const connected = rows.filter((r) => r.status === "connected").length;
 			const head = [
 				c.bold("Plugboard"),
 				c.dim(plural(rows.length, "server")),
-				daemon ? `${c.green(sym.dot)} ${c.dim(`daemon at ${daemon.base}/mcp${connected ? ` · ${connected} connected` : ""}`)}` : `${c.dim(sym.ring)} ${c.dim("daemon not running · cached view")}`,
+				daemon ? `${c.green(sym.dot)} ${c.dim(`daemon at ${daemon.base}/mcp${connected ? ` · ${connected} connected` : ""}`)}` : `${c.dim(sym.ring)} ${c.dim("daemon not running · offline view")}`,
 			].join("  ");
 			const body = table(
 				rows.map((r) => [
 					r.enabled ? c.bold(r.name) : c.dim(r.name),
-					statusLabel(r.status),
-					r.tools === undefined ? c.dim("–") : String(r.tools),
+					statusLabel(r),
+					r.tools ? String(r.tools) : c.dim("–"),
 					c.dim(r.fetchedAt ? ago(r.fetchedAt) : ""),
 					protocol(r.era),
 					c.dim(r.kind === "stdio" ? "local" : "http"),
@@ -263,11 +235,13 @@ export async function lsCommand(ctx: Context, argv: string[]): Promise<number> {
 				{ right: [2] },
 			);
 			const problems: string[] = [];
-			for (const r of rows) if (r.status === "error" && r.health?.message) problems.push(`${sym.fail()} ${c.bold(r.name)}  ${c.red(r.health.message)}${r.health.detail ? `\n    ${c.dim(r.health.detail)}` : ""}`);
-			const signIn = rows.filter((r) => r.status === "needs-auth").map((r) => r.name);
+			for (const r of rows) if (r.status === "error") problems.push(`${sym.fail()} ${c.bold(r.name)}  ${c.red(r.message ?? "error")}${r.health?.detail ? `\n    ${c.dim(r.health.detail)}` : ""}`);
+			const signIn = rows.filter((r) => r.status === "needs-auth" || r.status === "auth-expired").map((r) => r.name);
 			if (signIn.length) problems.push(hint(`${plural(signIn.length, "server")} ${signIn.length === 1 ? "needs" : "need"} sign-in: plug auth ${signIn[0]}${signIn.length > 1 ? c.dim(`  (also ${signIn.slice(1).join(", ")})`) : ""}`));
 			const secrets = rows.flatMap((r) => r.missingSecrets);
 			if (secrets.length) problems.push(hint(`missing secrets: plug secret set ${secrets[0]}${secrets.length > 1 ? c.dim(`  (also ${secrets.slice(1).join(", ")})`) : ""}`));
+			const shortLived = rows.filter((r) => r.oauth?.signedIn && !r.oauth.refreshable && r.status !== "auth-expired").map((r) => r.name);
+			if (shortLived.length) problems.push(hint(`no refresh token for ${shortLived.join(", ")}: the sign-in ends when its access token expires. plug auth ${shortLived[0]} signs in again with offline access.`));
 			if (!daemon) problems.push(hint("start the daemon for live status: plug daemon start"));
 			for (const warning of warnings) problems.push(`${sym.warn()} ${c.yellow(warning)}`);
 			if (args.booleans.has("verbose")) problems.push(c.dim(`config: ${path}`));
@@ -278,10 +252,25 @@ export async function lsCommand(ctx: Context, argv: string[]): Promise<number> {
 	return 0;
 }
 
-function statusLabel(status: string): string {
-	if (status === "needs-secret") return `${c.yellow(sym.dot)} ${c.yellow("needs secret")}`;
-	if (status === "unknown") return `${c.dim(sym.ring)} ${c.dim("–")}`;
-	return health(status);
+function statusLabel(row: ServerStatus): string {
+	switch (row.status) {
+		case "connected":
+			return `${c.green(sym.dot)} ${c.green("connected")}`;
+		case "ready":
+			return `${c.green(sym.dot)} ${c.dim("ready")}`;
+		case "not-loaded":
+			return `${c.dim(sym.ring)} ${c.dim(row.message === "connecting" ? "connecting" : "not loaded")}`;
+		case "needs-auth":
+			return `${c.yellow(sym.dot)} ${c.yellow("needs sign-in")}`;
+		case "auth-expired":
+			return `${c.yellow(sym.dot)} ${c.yellow("sign-in expired")}`;
+		case "needs-secret":
+			return `${c.yellow(sym.dot)} ${c.yellow("needs secret")}`;
+		case "error":
+			return `${c.red(sym.dot)} ${c.red("error")}`;
+		default:
+			return `${c.dim(sym.ring)} ${c.dim("off")}`;
+	}
 }
 
 function protocol(era: string): string {
@@ -290,12 +279,11 @@ function protocol(era: string): string {
 	return kind === "modern" ? (version ?? "") : c.dim(`${version} legacy`);
 }
 
-function authLabel(row: { kind: string; signedIn: boolean; auth: string; status: string; missingSecrets: string[] }): string {
+function authLabel(row: ServerStatus & { kind: string; auth: string }): string {
 	if (row.missingSecrets.length) return c.yellow(`${sym.warn()} secret`);
 	if (row.kind === "stdio") return "";
-	// Tokens are stored, but the server turned them down and refreshing failed.
-	if (row.signedIn && row.status === "needs-auth") return c.yellow("expired");
-	if (row.signedIn) return `${sym.ok()} ${c.dim("oauth")}`;
-	if (row.auth.startsWith("oauth")) return c.yellow("sign in");
+	if (row.status === "auth-expired") return c.yellow("expired");
+	if (row.oauth?.signedIn) return row.oauth.refreshable ? `${sym.ok()} ${c.dim("oauth")}` : `${sym.warn()} ${c.dim("oauth, no refresh")}`;
+	if (row.status === "needs-auth") return c.yellow("sign in");
 	return c.dim("–");
 }

@@ -21,6 +21,7 @@ Forked from upstream 1.4.0 plus the unreleased fixes below (pi-mono commit `318d
 - **Modern requests:**
   - Each one carries the `_meta` envelope (`io.modelcontextprotocol/protocolVersion`, `clientInfo`, `clientCapabilities`).
   - `client.era`, `client.discoverResult`, and `connect()` returns `McpConnectResult` (with `era`; `serverInfo` is optional).
+- OAuth sign-in asks for `offline_access` when the authorization server lists it in `scopes_supported` and the client's `grant_types` include `refresh_token` (SEP-2207), through the new `withOfflineAccess()`. OpenID Connect servers such as Vercel's issue no refresh token without it, so the connection ended with the first access token. Refresh requests still send no scope (RFC 6749 §6).
 - `McpRequestOptions.meta`: extra `_meta` entries for one request, in both eras. Plugboard uses it for OpenTelemetry `traceparent`, `tracestate`, and `baggage` (SEP-414).
 - **Streamable HTTP in the modern era:**
   - Headers: `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, plus `Mcp-Param-*` for `x-mcp-header` tool parameters. Values use the `=?base64?…?=` encoding when needed.

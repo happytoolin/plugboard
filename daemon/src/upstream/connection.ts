@@ -54,7 +54,16 @@ export class UpstreamUnavailableError extends Error {
 		readonly health: Health,
 	) {
 		const ago = Math.max(0, Math.round((Date.now() - health.since) / 1000));
-		super(`${server} is ${health.state}${health.message ? `: ${health.message}` : ""}${health.state === "error" ? ` (failed ${ago}s ago)` : ""}`);
+		// Written for agents as much as people: what is wrong, who can fix it, and not to retry.
+		const text =
+			health.state === "needs-auth"
+				? `${server} needs the user to sign in (${health.message ?? `plug auth ${server}`}). Calls to it fail until then; do not retry.`
+				: health.state === "disabled"
+					? `${server} is turned off in the Plugboard config`
+					: health.state === "error"
+						? `${server} is unavailable: ${health.message ?? "the connection failed"} (failed ${ago}s ago)`
+						: `${server} is ${health.state}${health.message ? `: ${health.message}` : ""}`;
+		super(text);
 		this.name = "UpstreamUnavailableError";
 	}
 }
@@ -237,7 +246,7 @@ export class UpstreamConnection {
 			return client;
 		} catch (error) {
 			if (isAuthError(error)) {
-				this.setHealth({ state: "needs-auth", message: `sign in with: plug auth ${this.name}` });
+				this.setHealth({ state: "needs-auth", message: `the user can run: plug auth ${this.name}` });
 			} else {
 				const stderr = this.stderr.trim().split("\n").slice(-3).join(" | ");
 				this.setHealth({ state: "error", message: describe(error), ...(stderr ? { detail: `stderr: ${stderr.slice(0, 300)}` } : {}) });

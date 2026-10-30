@@ -3,7 +3,7 @@ import { chmod, mkdir, open, rename, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { stateDir } from "../paths.ts";
 import { emitEvent } from "../trace/telemetry.ts";
-import { readSecret, writeSecret } from "./keychain.ts";
+import { createSecret, readSecret } from "./keychain.ts";
 
 /**
  * Secrets vault: an AES-256-GCM encrypted JSON file whose key lives in the login keychain.
@@ -32,7 +32,7 @@ interface VaultFile {
 }
 
 export class Vault {
-	private key: Buffer | undefined;
+	private keyLoad: Promise<Buffer> | undefined;
 	private entries: Record<string, string> | undefined;
 	/** mtime and size of the file the cached entries came from. */
 	private loadedFrom: string | undefined;
@@ -107,17 +107,29 @@ export class Vault {
 		}
 	}
 
-	private async getKey(): Promise<Buffer> {
-		if (this.key) return this.key;
-		const stored = await readSecret(KEY_ACCOUNT);
-		if (stored) {
-			this.key = Buffer.from(stored, "base64");
-		} else {
-			this.key = randomBytes(32);
-			await writeSecret(KEY_ACCOUNT, this.key.toString("base64"));
+	/**
+	 * The vault key, loaded once per process. Concurrent callers share one load, and creating the key
+	 * never overwrites one another process made first: without both, two first runs each wrote their
+	 * own key and one vault became unreadable.
+	 */
+	private getKey(): Promise<Buffer> {
+		this.keyLoad ??= this.loadKey().catch((error) => {
+			this.keyLoad = undefined;
+			throw error;
+		});
+		return this.keyLoad;
+	}
+
+	private async loadKey(): Promise<Buffer> {
+		let stored = await readSecret(KEY_ACCOUNT);
+		if (!stored) {
+			const fresh = randomBytes(32).toString("base64");
+			stored = (await createSecret(KEY_ACCOUNT, fresh)) ? fresh : await readSecret(KEY_ACCOUNT);
+			if (!stored) throw new Error("Could not create or read the vault key in the keychain");
 		}
-		if (this.key.length !== 32) throw new Error("Vault key in the keychain is not 32 bytes");
-		return this.key;
+		const key = Buffer.from(stored, "base64");
+		if (key.length !== 32) throw new Error("Vault key in the keychain is not 32 bytes");
+		return key;
 	}
 
 	/** Cached entries, reloaded whenever the file on disk changed. */
