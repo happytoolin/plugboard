@@ -3,6 +3,10 @@ import { decide } from "../policy/policy.ts";
 import { parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { emit, table } from "./output.ts";
+import { c, fields, formatHelp, sym, toolId } from "./style.ts";
+
+const LEVEL: Record<string, (text: string) => string> = { allow: c.green, ask: c.yellow, deny: c.red };
+const levelMark = (value: string) => (LEVEL[value] ?? ((t: string) => t))(`${sym.dot} ${value}`);
 
 const USAGE = `Usage:
   plug policy                          list rules and the default
@@ -21,12 +25,12 @@ export async function policyCommand(ctx: Context, argv: string[]): Promise<numbe
 			ctx,
 			() =>
 				[
-					`Default: ${config.policy.default}${config.policy.default === "auto" ? " (read-only tools allow, destructive tools ask, others allow)" : ""}`,
-					readOnly.length ? `Read-only servers: ${readOnly.join(", ")}` : undefined,
-					rules.length ? table(rules.map(([p, l]) => [p, l]), ["RULE", "LEVEL"]) : "No rules.",
-				]
-					.filter(Boolean)
-					.join("\n"),
+					fields([
+						["default", `${c.bold(config.policy.default)}${config.policy.default === "auto" ? c.dim("  read-only tools allow, destructive tools ask, others allow") : ""}`],
+						["read-only", readOnly.length ? readOnly.map((s) => c.blue(s)).join(c.dim(", ")) : undefined],
+					]),
+					rules.length ? table(rules.map(([p, l]) => [c.bold(p), levelMark(l)]), ["RULE", "LEVEL"]) : c.dim("No rules. plug policy set <pattern> allow|ask|deny"),
+				].join("\n\n"),
 			{ default: config.policy.default, rules: config.policy.rules, readOnly },
 		);
 		return 0;
@@ -34,21 +38,21 @@ export async function policyCommand(ctx: Context, argv: string[]): Promise<numbe
 	if (action === "set") {
 		if (!pattern || !level || !["allow", "ask", "deny"].includes(level)) throw new UsageError(USAGE);
 		ctx.reloadConfig(await setPolicyRule(path, pattern, level));
-		emit(ctx, `${pattern}: ${level}`, { pattern, level });
+		emit(ctx, `${sym.ok()} ${c.bold(pattern)}  ${LEVEL[level] ? (LEVEL[level] as (t: string) => string)(level) : level}`, { pattern, level });
 		return 0;
 	}
 	if (action === "rm" || action === "remove") {
 		if (!pattern) throw new UsageError(USAGE);
 		if (!(pattern in config.policy.rules)) throw new UsageError(`No rule "${pattern}"`);
 		ctx.reloadConfig(await setPolicyRule(path, pattern, undefined));
-		emit(ctx, `Removed rule ${pattern}.`, { removed: pattern });
+		emit(ctx, `${sym.ok()} Removed rule ${c.bold(pattern)}.`, { removed: pattern });
 		return 0;
 	}
 	if (action === "check") {
 		const tool = pattern ? ctx.catalog.get(pattern) : undefined;
 		if (!tool) throw new UsageError(`No tool "${pattern ?? ""}" in the catalog. List tools with: plug tools`);
 		const decision = decide(config, tool);
-		emit(ctx, `${tool.id}: ${decision.level} (${decision.reason})`, { tool: tool.id, ...decision });
+		emit(ctx, `${toolId(tool.id)}  ${levelMark(decision.level)}  ${c.dim(`(${decision.reason})`)}`, { tool: tool.id, ...decision });
 		return 0;
 	}
 	throw new UsageError(USAGE);

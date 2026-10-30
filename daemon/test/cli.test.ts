@@ -81,7 +81,7 @@ describe("plug CLI", () => {
 		expect((await plug("call", "ro__add", '{"a":1,"b":1}')).code).toBe(0);
 		await plug("policy", "set", "ro__echo_echo", "allow");
 		expect((await plug("call", "ro__echo_echo", '{"text":"x"}')).out).toBe("echo: x\n");
-		expect((await plug("policy", "check", "ro__echo_echo")).out).toContain('allow (rule "ro__echo_echo")');
+		expect(JSON.parse((await plug("policy", "check", "ro__echo_echo", "--json")).out)).toMatchObject({ level: "allow", reason: 'rule "ro__echo_echo"' });
 		await plug("policy", "set", "echo__*", "deny");
 		expect((await plug("call", "echo__echo", '{"text":"x"}')).code).toBe(2);
 		await plug("policy", "rm", "echo__*");

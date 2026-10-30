@@ -6,6 +6,14 @@ import { UpstreamUnavailableError } from "../upstream/connection.ts";
 import { flag, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { ago, emit, firstLine, table } from "./output.ts";
+import { c, hint, plural, toolId } from "./style.ts";
+
+/** `linear__list_issues(team, limit?)` with the server dim, the name bold, the parameters dim. */
+function styledSignature(tool: CatalogTool): string {
+	const text = signature(tool);
+	const open = text.indexOf("(");
+	return open < 0 ? toolId(text) : `${toolId(text.slice(0, open))}${c.dim(text.slice(open))}`;
+}
 import { refreshServer } from "./servers.ts";
 
 import { toolSignature as signature } from "../catalog/signature.ts";
@@ -21,7 +29,7 @@ export async function toolsCommand(ctx: Context, argv: string[]): Promise<number
 		const hits = ctx.catalog.search(query, { ...(server ? { server } : {}), limit });
 		emit(
 			ctx,
-			() => (hits.length ? table(hits.map((hit) => [signature(hit), firstLine(hit.description, 70)])) : `No tools match "${query}".`),
+			() => (hits.length ? table(hits.map((hit) => [styledSignature(hit), firstLine(hit.description, 200)])) : `No tools match "${query}". ${hint("plug tools <server> lists one server's tools")}`),
 			hits.map(({ inputSchema: _schema, ...hit }) => hit),
 		);
 		return 0;
@@ -31,12 +39,12 @@ export async function toolsCommand(ctx: Context, argv: string[]): Promise<number
 	emit(
 		ctx,
 		() => {
-			if (tools.length === 0) return server ? `No tools cached for ${server}. Load them: plug refresh ${server}` : "No tools cached. Load them: plug refresh";
+			if (tools.length === 0) return `No tools cached${server ? ` for ${server}` : ""}. ${hint(`plug refresh${server ? ` ${server}` : ""}`)}`;
 			const sections = info
 				.filter((s) => !server || s.server === server)
 				.map((s) => {
-					const rows = tools.filter((t) => t.server === s.server).map((t) => [signature(t), firstLine(t.description, 70)]);
-					return `${s.server} (${s.toolCount} tools, updated ${ago(s.fetchedAt)})\n${table(rows).replace(/^/gm, "  ")}`;
+					const rows = tools.filter((t) => t.server === s.server).map((t) => [styledSignature(t), c.dim(firstLine(t.description, 200))]);
+					return `${c.bold(s.server)}  ${c.dim(`${plural(s.toolCount, "tool")} · updated ${ago(s.fetchedAt)}`)}\n${table(rows, undefined, { indent: "  " })}`;
 				});
 			return sections.join("\n\n");
 		},

@@ -6,6 +6,7 @@ import { selfCommand } from "../paths.ts";
 import { parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { emit, table } from "./output.ts";
+import { c, hint, sym } from "./style.ts";
 
 /**
  * `plug connect <client>`: add Plugboard to an agent's MCP config, as the stdio command `plug mcp`.
@@ -105,9 +106,9 @@ export async function connectCommand(ctx: Context, argv: string[]): Promise<numb
 			ctx,
 			() =>
 				`${table(
-					rows.map((r) => [r.id, r.label, !r.present ? "not found" : r.connected ? "connected" : "not connected"]),
+					rows.map((r) => [c.bold(r.id), r.label, !r.present ? `${c.dim(sym.ring)} ${c.dim("not installed")}` : r.connected ? `${c.green(sym.dot)} ${c.green("connected")}` : `${c.dim(sym.dot)} not connected`]),
 					["CLIENT", "APP", "STATUS"],
-				)}\n\nConnect one: plug connect <client>   (undo: plug connect <client> --undo)\nOthers: add an MCP server that runs: ${command.join(" ")}`,
+				)}\n\n${hint("plug connect <client>   (undo: plug connect <client> --undo)")}\n${hint(`any other MCP client: a stdio server that runs ${command.join(" ")}`)}`,
 			{ clients: rows, command },
 		);
 		return 0;
@@ -136,8 +137,8 @@ export async function connectCommand(ctx: Context, argv: string[]): Promise<numb
 	emit(
 		ctx,
 		undo
-			? `Removed Plugboard from ${client.label}.${saved ? ` Backup: ${saved}` : ""}`
-			: `Connected ${client.label} to Plugboard (${command.join(" ")}).${restart}${saved ? `\n  Backup of the previous config: ${saved}` : ""}`,
+			? `${sym.ok()} Removed Plugboard from ${c.bold(client.label)}.${saved ? c.dim(` Backup: ${saved}`) : ""}`
+			: `${sym.ok()} Connected ${c.bold(client.label)} to Plugboard ${c.dim(`(${command.join(" ")})`)}.${restart}${saved ? `\n  ${c.dim(`Backup of the previous config: ${saved}`)}` : ""}`,
 		{ client: name, connected: !undo, command, backup: saved },
 	);
 	return 0;

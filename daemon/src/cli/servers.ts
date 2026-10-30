@@ -5,11 +5,13 @@ import { secretAccount, secretNames } from "../secrets/resolve.ts";
 import { vault } from "../secrets/vault.ts";
 import { PB } from "../trace/semconv.ts";
 import { inSpan, recordError } from "../trace/telemetry.ts";
-import { UpstreamUnavailableError } from "../upstream/connection.ts";
+import { type Health, UpstreamUnavailableError } from "../upstream/connection.ts";
 import { flag, pairs, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { moveLiteralSecrets, moveUrlSecrets } from "./literal-secrets.ts";
 import { ago, emit, table } from "./output.ts";
+import { findDaemon } from "./daemon-client.ts";
+import { c, health, hint, plural, spinner, sym } from "./style.ts";
 
 export const ADD_USAGE = `Usage:
   plug add <name> <url> [--header K=V]… [--auth oauth|none] [--client-id ID] [--note TEXT] [--read-only]
@@ -64,13 +66,16 @@ async function refreshNow(ctx: Context, name: string): Promise<RefreshOutcome> {
 }
 
 function describeRefresh(outcome: RefreshOutcome): string {
-	if (!outcome.ok) return `${outcome.server}: ${outcome.error}${outcome.hint && !outcome.error?.includes(outcome.hint) ? ` (run: ${outcome.hint})` : ""}`;
+	if (!outcome.ok) {
+		const fix = outcome.hint && !outcome.error?.includes(outcome.hint) ? `  ${c.dim(`${sym.arrow} ${outcome.hint}`)}` : "";
+		return `${sym.fail()} ${c.bold(outcome.server)}: ${c.red(outcome.error ?? "failed")}${fix}`;
+	}
 	const changes = [
 		outcome.added?.length ? `+${outcome.added.length}` : "",
 		outcome.removed?.length ? `-${outcome.removed.length}` : "",
 		outcome.changed?.length ? `~${outcome.changed.length} changed` : "",
 	].filter(Boolean);
-	return `${outcome.server}: ${outcome.tools} tools${changes.length ? ` (${changes.join(", ")})` : ""}`;
+	return `${sym.ok()} ${c.bold(outcome.server)}: ${outcome.tools} tools${changes.length ? c.dim(` (${changes.join(", ")})`) : ""}`;
 }
 
 export async function addCommand(ctx: Context, argv: string[]): Promise<number> {
@@ -140,11 +145,12 @@ export async function addCommand(ctx: Context, argv: string[]): Promise<number> 
 	if (args.booleans.has("read-only")) entry.readOnly = true;
 
 	ctx.reloadConfig(await setServer(path, name, entry));
-	const lines = [`Added ${name} to ${path}.`];
-	for (const { key, secret } of moved) lines.push(`  ${key}: moved to the vault as \${secret:${secret}}`);
+	const lines = [`${sym.ok()} Added ${c.bold(name)} ${c.dim(`to ${path}`)}`];
+	for (const { key, secret } of moved) lines.push(`  ${c.dim(sym.bullet)} ${key}: moved to the vault as \${secret:${secret}}`);
 	let outcome: RefreshOutcome | undefined;
 	if (!args.booleans.has("no-connect")) {
-		outcome = await refreshServer(ctx, name);
+		const stop = ctx.json ? () => undefined : spinner(`Connecting to ${name}…`);
+		outcome = await refreshServer(ctx, name).finally(stop);
 		lines.push(`  ${describeRefresh(outcome)}`);
 	}
 	emit(ctx, lines.join("\n"), { added: name, path, entry, movedSecrets: moved, refresh: outcome });
@@ -162,7 +168,7 @@ export async function rmCommand(ctx: Context, argv: string[]): Promise<number> {
 	// OAuth tokens belong to this server's URL; ${secret:…} values may be shared, so they stay.
 	const hadTokens = (await vault().get(`oauth:${name}`)) !== undefined;
 	await vault().delete(`oauth:${name}`);
-	emit(ctx, `Removed ${name}.${hadTokens ? " Its OAuth tokens were deleted." : ""}`, { removed: name, deletedOAuthTokens: hadTokens });
+	emit(ctx, `${sym.ok()} Removed ${c.bold(name)}.${hadTokens ? c.dim(" Its OAuth tokens were deleted.") : ""}`, { removed: name, deletedOAuthTokens: hadTokens });
 	return 0;
 }
 
@@ -171,8 +177,9 @@ export async function refreshCommand(ctx: Context, argv: string[]): Promise<numb
 	const requested = parseArgs(argv).positionals;
 	const names = requested.length ? requested : Object.keys(config.servers).filter((n) => config.servers[n]?.enabled);
 	for (const name of names) if (!config.servers[name]) throw new UsageError(`No server named "${name}"`);
-	const outcomes = await Promise.all(names.map((name) => refreshServer(ctx, name)));
-	emit(ctx, outcomes.map(describeRefresh).join("\n") || "No servers configured. Add one: plug add <name> <url>", outcomes);
+	const stop = ctx.json ? () => undefined : spinner(`Refreshing ${plural(names.length, "server")}…`);
+	const outcomes = await Promise.all(names.map((name) => refreshServer(ctx, name))).finally(stop);
+	emit(ctx, outcomes.map(describeRefresh).join("\n") || `No servers configured. ${hint("plug add <name> <url>")}`, outcomes);
 	return outcomes.every((o) => o.ok) ? 0 : 1;
 }
 
@@ -182,6 +189,15 @@ export async function lsCommand(ctx: Context, argv: string[]): Promise<number> {
 	const loaded = await ctx.config();
 	const { config, path, warnings } = loaded;
 	const catalog = new Map(ctx.catalog.servers().map((s) => [s.server, s]));
+	// The daemon knows how each connection is doing right now; without it, this is the cached view.
+	const daemon = await findDaemon(ctx.path);
+	const live = daemon
+		? await daemon
+				.fetch("/api/status", { signal: AbortSignal.timeout(2000) })
+				.then((r) => (r.ok ? (r.json() as Promise<{ servers: { name: string; health?: Health }[] }>) : undefined))
+				.then((body) => new Map((body?.servers ?? []).map((s) => [s.name, s.health])))
+				.catch(() => undefined)
+		: undefined;
 	const rows = await Promise.all(
 		Object.entries(config.servers).map(async ([name, server]) => {
 			const info = catalog.get(name);
@@ -191,15 +207,19 @@ export async function lsCommand(ctx: Context, argv: string[]): Promise<number> {
 			const values = server.kind === "http" ? Object.values(server.headers) : Object.values(server.env);
 			const missing: string[] = [];
 			for (const secret of values.flatMap(secretNames)) if ((await vault().get(secretAccount(secret))) === undefined) missing.push(secret);
-			const auth = missing.length
-				? `set secret ${missing.join(", ")}`
-				: server.kind === "stdio"
-					? ""
-					: signedIn
-						? "oauth ✓"
-						: server.auth === "oauth"
-							? "oauth: sign in"
-							: "";
+			const health = live?.get(name);
+			const status: string = !server.enabled
+				? "disabled"
+				: missing.length
+					? "needs-secret"
+					: health && health.state !== "sleeping"
+						? health.state
+						: server.kind === "http" && server.auth === "oauth" && !signedIn
+							? "needs-auth"
+							: health
+								? "sleeping"
+								: "unknown";
+			const auth = missing.length ? `set secret ${missing.join(", ")}` : server.kind === "stdio" ? "" : signedIn ? "oauth ✓" : server.auth === "oauth" ? "oauth: sign in" : "";
 			return {
 				name,
 				kind: server.kind,
@@ -209,6 +229,10 @@ export async function lsCommand(ctx: Context, argv: string[]): Promise<number> {
 				tools: info?.toolCount,
 				fetchedAt: info?.fetchedAt,
 				auth,
+				status,
+				...(health ? { health } : {}),
+				signedIn,
+				missingSecrets: missing,
 				note: server.note,
 				readOnly: server.readOnly,
 			};
@@ -217,22 +241,61 @@ export async function lsCommand(ctx: Context, argv: string[]): Promise<number> {
 	emit(
 		ctx,
 		() => {
-			if (rows.length === 0) return `No servers yet (${path}).\nAdd one: plug add <name> <url>   or   plug add <name> -- <command> [args…]`;
+			if (rows.length === 0) return `No servers yet ${c.dim(`(${path})`)}\n${hint("plug add <name> <url>   or   plug add <name> -- <command> [args…]")}`;
+			const connected = rows.filter((r) => r.status === "ok").length;
+			const head = [
+				c.bold("Plugboard"),
+				c.dim(plural(rows.length, "server")),
+				daemon ? `${c.green(sym.dot)} ${c.dim(`daemon at ${daemon.base}/mcp${connected ? ` · ${connected} connected` : ""}`)}` : `${c.dim(sym.ring)} ${c.dim("daemon not running · cached view")}`,
+			].join("  ");
 			const body = table(
 				rows.map((r) => [
-					r.enabled ? r.name : `${r.name} (off)`,
-					r.kind,
-					r.tools === undefined ? "–" : `${r.tools} tools`,
-					r.fetchedAt ? ago(r.fetchedAt) : "",
-					r.era,
-					[r.auth, r.readOnly ? "read-only" : ""].filter(Boolean).join(", "),
+					r.enabled ? c.bold(r.name) : c.dim(r.name),
+					statusLabel(r.status),
+					r.tools === undefined ? c.dim("–") : String(r.tools),
+					c.dim(r.fetchedAt ? ago(r.fetchedAt) : ""),
+					protocol(r.era),
+					c.dim(r.kind === "stdio" ? "local" : "http"),
+					authLabel(r),
+					[r.readOnly ? c.blue("read-only") : "", r.note ? c.dim(r.note) : ""].filter(Boolean).join(c.dim(" · ")),
 				]),
-				["SERVER", "KIND", "TOOLS", "UPDATED", "PROTOCOL", "AUTH"],
+				["SERVER", "STATUS", "TOOLS", "UPDATED", "PROTOCOL", "KIND", "AUTH", "NOTES"],
+				{ right: [2] },
 			);
-			const notes = warnings.length ? `\n\nWarnings:\n${warnings.map((w) => `  - ${w}`).join("\n")}` : "";
-			return `${body}${notes}${args.booleans.has("verbose") ? `\n\nConfig: ${path}` : ""}`;
+			const problems: string[] = [];
+			for (const r of rows) if (r.status === "error" && r.health?.message) problems.push(`${sym.fail()} ${c.bold(r.name)}  ${c.red(r.health.message)}${r.health.detail ? `\n    ${c.dim(r.health.detail)}` : ""}`);
+			const signIn = rows.filter((r) => r.status === "needs-auth").map((r) => r.name);
+			if (signIn.length) problems.push(hint(`${plural(signIn.length, "server")} ${signIn.length === 1 ? "needs" : "need"} sign-in: plug auth ${signIn[0]}${signIn.length > 1 ? c.dim(`  (also ${signIn.slice(1).join(", ")})`) : ""}`));
+			const secrets = rows.flatMap((r) => r.missingSecrets);
+			if (secrets.length) problems.push(hint(`missing secrets: plug secret set ${secrets[0]}${secrets.length > 1 ? c.dim(`  (also ${secrets.slice(1).join(", ")})`) : ""}`));
+			if (!daemon) problems.push(hint("start the daemon for live status: plug daemon start"));
+			for (const warning of warnings) problems.push(`${sym.warn()} ${c.yellow(warning)}`);
+			if (args.booleans.has("verbose")) problems.push(c.dim(`config: ${path}`));
+			return `${head}\n\n${body}${problems.length ? `\n\n${problems.join("\n")}` : ""}`;
 		},
-		{ path, servers: rows, warnings },
+		{ path, daemon: daemon?.base, servers: rows, warnings },
 	);
 	return 0;
+}
+
+function statusLabel(status: string): string {
+	if (status === "needs-secret") return `${c.yellow(sym.dot)} ${c.yellow("needs secret")}`;
+	if (status === "unknown") return `${c.dim(sym.ring)} ${c.dim("–")}`;
+	return health(status);
+}
+
+function protocol(era: string): string {
+	if (!era) return c.dim("–");
+	const [kind, version] = era.split(" ");
+	return kind === "modern" ? (version ?? "") : c.dim(`${version} legacy`);
+}
+
+function authLabel(row: { kind: string; signedIn: boolean; auth: string; status: string; missingSecrets: string[] }): string {
+	if (row.missingSecrets.length) return c.yellow(`${sym.warn()} secret`);
+	if (row.kind === "stdio") return "";
+	// Tokens are stored, but the server turned them down and refreshing failed.
+	if (row.signedIn && row.status === "needs-auth") return c.yellow("expired");
+	if (row.signedIn) return `${sym.ok()} ${c.dim("oauth")}`;
+	if (row.auth.startsWith("oauth")) return c.yellow("sign in");
+	return c.dim("–");
 }

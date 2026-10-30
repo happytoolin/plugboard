@@ -1,4 +1,5 @@
 import type { Context } from "./context.ts";
+import { c, padEnd, padStart, terminalWidth, truncate, width } from "./style.ts";
 
 /** Print for humans, or the JSON value with `--json` (for agents and scripts). */
 export function emit(ctx: Context, human: string | (() => string), json: unknown): void {
@@ -6,13 +7,35 @@ export function emit(ctx: Context, human: string | (() => string), json: unknown
 	else console.log(typeof human === "function" ? human() : human);
 }
 
-/** Left-aligned columns; the last column is not padded. */
-export function table(rows: string[][], header?: string[]): string {
-	const all = header ? [header, ...rows] : rows;
+export interface TableOptions {
+	/** Right-align these column indexes (numbers, durations). */
+	right?: number[];
+	/** Indent every line. */
+	indent?: string;
+}
+
+/**
+ * Aligned columns (by visible width, so colored cells line up), dim headers, and on a terminal the
+ * last column is cut to fit the window. The last column is never padded.
+ */
+export function table(rows: string[][], header?: string[], options: TableOptions = {}): string {
+	const all = header ? [header.map((h) => c.dim(h)), ...rows] : rows;
 	const widths: number[] = [];
-	for (const row of all) row.forEach((cell, i) => (widths[i] = Math.max(widths[i] ?? 0, cell.length)));
+	for (const row of all) row.forEach((cell, i) => (widths[i] = Math.max(widths[i] ?? 0, width(cell))));
+	const right = new Set(options.right ?? []);
+	const indent = options.indent ?? "";
+	const columns = terminalWidth();
 	return all
-		.map((row) => row.map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i] ?? 0))).join("  ").trimEnd())
+		.map((row) => {
+			const line = row
+				.map((cell, i) => {
+					if (i === row.length - 1 && !right.has(i)) return cell;
+					return right.has(i) ? padStart(cell, widths[i] ?? 0) : padEnd(cell, widths[i] ?? 0);
+				})
+				.join("  ")
+				.trimEnd();
+			return indent + (columns ? truncate(line, columns - indent.length) : line);
+		})
 		.join("\n");
 }
 

@@ -8,6 +8,7 @@ import { flag, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { findDaemon } from "./daemon-client.ts";
 import { emit } from "./output.ts";
+import { c, fields, hint, sym } from "./style.ts";
 
 const USAGE = `Usage: plug daemon <command>
   run         run in the foreground (what launchd runs)
@@ -61,7 +62,18 @@ async function waitForHealth(ctx: Context, timeoutMs: number): Promise<boolean> 
 	return false;
 }
 
-async function status(ctx: Context): Promise<Record<string, unknown>> {
+interface DaemonStatus {
+	installed: boolean;
+	loaded: boolean;
+	pid?: number;
+	answering: boolean;
+	url?: string;
+	health?: unknown;
+	plist: string;
+	log: string;
+}
+
+async function status(ctx: Context): Promise<DaemonStatus> {
 	const installed = await Bun.file(launchAgentPath()).exists();
 	const printed = installed ? await launchctl("print", service()) : { code: 1, out: "" };
 	const pid = /\bpid = (\d+)/.exec(printed.out)?.[1];
@@ -102,10 +114,12 @@ export async function daemonCommand(ctx: Context, argv: string[]): Promise<numbe
 		emit(
 			ctx,
 			[
-				daemon ? `Plugboard daemon is running: ${daemon.base}/mcp` : "Installed, but the daemon is not answering yet. Check: plug daemon logs",
-				`  runs: ${command.join(" ")} daemon run`,
-				fromSource ? "  note: this runs from source (bun + main.ts); install from the compiled binary for a stable setup" : undefined,
-				`  LaunchAgent: ${launchAgentPath()}`,
+				daemon ? `${sym.ok()} The daemon is running at ${c.bold(`${daemon.base}/mcp`)}` : `${sym.warn()} Installed, but the daemon is not answering yet. ${hint("plug daemon logs")}`,
+				fields([
+					["runs", `${command.join(" ")} daemon run`],
+					["note", fromSource ? c.yellow("runs from source (bun + main.ts); install the compiled binary for a stable setup") : undefined],
+					["LaunchAgent", launchAgentPath()],
+				], "  "),
 			]
 				.filter(Boolean)
 				.join("\n"),
@@ -117,7 +131,7 @@ export async function daemonCommand(ctx: Context, argv: string[]): Promise<numbe
 	if (action === "uninstall") {
 		await launchctl("bootout", service());
 		await rm(launchAgentPath(), { force: true });
-		emit(ctx, "Stopped the daemon and removed its LaunchAgent.", { installed: false });
+		emit(ctx, `${sym.ok()} Stopped the daemon and removed its LaunchAgent.`, { installed: false });
 		return 0;
 	}
 
@@ -127,7 +141,7 @@ export async function daemonCommand(ctx: Context, argv: string[]): Promise<numbe
 		else if (action === "start") await launchctl("bootstrap", `gui/${uid()}`, launchAgentPath());
 		else await launchctl("kickstart", "-k", service());
 		const up = action === "stop" ? false : await waitForHealth(ctx, 15_000);
-		emit(ctx, action === "stop" ? "Stopped." : up ? "Running." : "Started, but not answering yet. Check: plug daemon logs", { action, running: up });
+		emit(ctx, action === "stop" ? `${sym.ok()} Stopped.` : up ? `${sym.ok()} Running.` : `${sym.warn()} Started, but not answering yet. ${hint("plug daemon logs")}`, { action, running: up });
 		return action === "stop" || up ? 0 : 1;
 	}
 
@@ -137,12 +151,18 @@ export async function daemonCommand(ctx: Context, argv: string[]): Promise<numbe
 			ctx,
 			() =>
 				[
-					s.answering ? `running, answering at ${s.url}` : s.loaded ? "loaded, but not answering" : s.installed ? "installed, not running (plug daemon start)" : "not installed (plug daemon install)",
-					s.pid ? `pid ${s.pid}` : undefined,
-					`log: ${s.log}`,
-				]
-					.filter(Boolean)
-					.join("\n"),
+					s.answering
+						? `${c.green(sym.dot)} ${c.green("running")}  ${c.bold(s.url ?? "")}`
+						: s.loaded
+							? `${c.yellow(sym.dot)} ${c.yellow("loaded, but not answering")}  ${hint("plug daemon logs")}`
+							: s.installed
+								? `${c.dim(sym.ring)} not running  ${hint("plug daemon start")}`
+								: `${c.dim(sym.ring)} not installed  ${hint("plug daemon install")}`,
+					fields([
+						["pid", s.pid ? String(s.pid) : undefined],
+						["log", s.log],
+					], "  "),
+				].join("\n"),
 			s,
 		);
 		return s.answering ? 0 : 1;

@@ -6,11 +6,12 @@ import { flag, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { findDaemon } from "./daemon-client.ts";
 import { emit } from "./output.ts";
+import { c, hint, sym } from "./style.ts";
 
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
 
 function openBrowser(url: string, open: boolean): void {
-	console.error(`\nSign in in your browser:\n${url}\n`);
+	console.error(`\n${c.bold("Sign in in your browser:")}\n${c.cyan(url)}\n`);
 	if (open) Bun.spawn(["open", url], { stdout: "ignore", stderr: "ignore" });
 }
 
@@ -30,7 +31,7 @@ export async function authCommand(ctx: Context, argv: string[]): Promise<number>
 
 	if (args.booleans.has("logout")) {
 		await vault().delete(`oauth:${name}`);
-		emit(ctx, `Signed out of ${name}.`, { server: name, signedOut: true });
+		emit(ctx, `${sym.ok()} Signed out of ${c.bold(name)}.`, { server: name, signedOut: true });
 		return 0;
 	}
 
@@ -75,7 +76,7 @@ export async function authCommand(ctx: Context, argv: string[]): Promise<number>
 	}
 
 	if (failure) throw new UsageError(`${name}: ${failure}`);
-	emit(ctx, `Signed in to ${name}.${tools !== undefined ? ` ${tools} tools loaded.` : ""}`, { server: name, signedIn: true, tools });
+	emit(ctx, `${sym.ok()} Signed in to ${c.bold(name)}.${tools !== undefined ? c.dim(` ${tools} tools loaded.`) : ""}`, { server: name, signedIn: true, tools });
 	return 0;
 }
 
@@ -110,7 +111,7 @@ export async function secretCommand(ctx: Context, argv: string[]): Promise<numbe
 	const [action, name] = parseArgs(argv).positionals;
 	if (action === "ls" || action === "list") {
 		const names = (await vault().names()).filter((n) => n.startsWith("secret:")).map((n) => n.slice("secret:".length));
-		emit(ctx, names.length ? names.join("\n") : "No secrets. Add one: plug secret set NAME", names);
+		emit(ctx, names.length ? names.map((n) => `${c.dim(sym.bullet)} ${n}`).join("\n") : `No secrets. ${hint("plug secret set NAME")}`, names);
 		return 0;
 	}
 	if ((action !== "set" && action !== "rm") || !name) {
@@ -119,12 +120,12 @@ export async function secretCommand(ctx: Context, argv: string[]): Promise<numbe
 	if (!SECRET_NAME.test(name)) throw new UsageError(`Invalid secret name "${name}": use letters, digits, ".", "_" and "-"`);
 	if (action === "rm") {
 		await vault().delete(secretAccount(name));
-		emit(ctx, `Deleted ${name}.`, { deleted: name });
+		emit(ctx, `${sym.ok()} Deleted ${c.bold(name)}.`, { deleted: name });
 		return 0;
 	}
 	const value = await readSecretInput(`Value for ${name} (hidden): `);
 	if (!value) throw new UsageError("Empty value; nothing saved");
 	await vault().set(secretAccount(name), value);
-	emit(ctx, `Saved ${name}. Use it in the config as \${secret:${name}}.`, { saved: name });
+	emit(ctx, `${sym.ok()} Saved ${c.bold(name)}. ${c.dim(`Use it in the config as \${secret:${name}}.`)}`, { saved: name });
 	return 0;
 }

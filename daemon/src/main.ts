@@ -2,13 +2,14 @@
 import pkg from "../package.json" with { type: "json" };
 import { UsageError } from "./cli/args.ts";
 import { ConfigError } from "./config/file.ts";
+import { c, formatHelp, sym } from "./cli/style.ts";
 
 const HELP = `plug ${pkg.version}: one local hub for all your MCP servers
 
 Servers
   plug                            list servers (same as plug ls)
   plug add <name> <url>           add a remote server   (--header K=V, --auth oauth, --note, --read-only)
-  plug add <name> -- <cmd> [args] add a local server     (--env K=V, --cwd, --idle 10m)
+  plug add <name> -- <cmd…>       add a local server     (--env K=V, --cwd, --idle 10m)
   plug add <name> --json '{…}'    add from a pasted mcpServers entry
   plug rm <name>                  remove a server and its tokens
   plug auth <name>                sign in with OAuth (--client-id ID, --logout)
@@ -21,8 +22,7 @@ Tools
   plug call <tool> ['{json}'|-]   call one tool (--timeout 30s)
   plug run <file.js | ->          run a code-mode script: await tools.<id>(args), text(), return
   plug log [-n 20]                recent scripts and calls
-  plug trace [ls|show|events|stats|inflight|timeline|sql]
-                                  OpenTelemetry traces of everything above, for debugging (plug trace help)
+  plug trace [show|events|stats]  traces of everything above, for debugging (plug trace help)
 
 Agents
   plug connect [client]           add Plugboard to Claude Code, Codex, Cursor, Pi, Claude Desktop (--undo)
@@ -90,7 +90,7 @@ async function main(argv: string[]): Promise<number> {
 		return 0;
 	}
 	if (first === "help" || first === "--help" || first === "-h") {
-		console.log(HELP);
+		console.log(formatHelp(HELP));
 		return 0;
 	}
 	if (first === "spike") {
@@ -100,7 +100,7 @@ async function main(argv: string[]): Promise<number> {
 	const name = first === undefined ? "ls" : (ALIASES[first] ?? first);
 	const load = COMMANDS[name];
 	if (!load) {
-		console.error(`Unknown command: ${first}\n\n${HELP}`);
+		console.error(`${sym.fail()} Unknown command: ${c.bold(first ?? "")}\n\n${formatHelp(HELP)}`);
 		return 2;
 	}
 	const { Context } = await import("./cli/context.ts");
@@ -116,10 +116,10 @@ async function main(argv: string[]): Promise<number> {
 		return await inSpan(`plug ${name}`, { root: true, attributes: { [PB.command]: name } }, () => command(ctx, commandArgs));
 	} catch (error) {
 		if (error instanceof UsageError || error instanceof ConfigError) {
-			console.error(error.message);
+			console.error(error.message.startsWith("Usage:") ? formatHelp(error.message) : `${sym.fail()} ${error.message}`);
 			return 2;
 		}
-		console.error(`plug ${name}: ${error instanceof Error ? error.message : String(error)}`);
+		console.error(`${sym.fail()} ${c.dim(`plug ${name}:`)} ${c.red(error instanceof Error ? error.message : String(error))}`);
 		if (process.env.PLUG_DEBUG && error instanceof Error) console.error(error.stack);
 		return 1;
 	} finally {

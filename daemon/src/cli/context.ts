@@ -18,12 +18,14 @@ import { UpstreamPool } from "../upstream/pool.ts";
  */
 export class Context {
 	private loaded: LoadedConfig | undefined;
+	private loading: Promise<LoadedConfig> | undefined;
 	private dbValue: Database | undefined;
 	private catalogValue: Catalog | undefined;
 	private eraCacheValue: EraCache | undefined;
 	private poolValue: UpstreamPool | undefined;
+	private poolPromise: Promise<UpstreamPool> | undefined;
 	private logValue: ExecutionLog | undefined;
-	private runnerValue: CodeRunner | undefined;
+	private runnerPromise: Promise<CodeRunner> | undefined;
 	private snapshot: Promise<EnvSnapshot> | undefined;
 	readonly resolver = new SecretResolver(process.env, async () => ({ ...(await this.stdioEnv()).env }));
 	readonly healthLog: { server: string; health: Health }[] = [];
@@ -35,9 +37,21 @@ export class Context {
 		private readonly failureBackoffMs = 0,
 	) {}
 
-	async config(): Promise<LoadedConfig> {
-		this.loaded ??= await requireConfig(this.path);
-		return this.loaded;
+	/**
+	 * The lazy getters below keep the promise, not the value: commands ask for them concurrently
+	 * (doctor and the daemon refresh every server at once), and each caller must get the same object.
+	 * A second pool would hold connections that close() never closes.
+	 */
+	config(): Promise<LoadedConfig> {
+		if (this.loaded) return Promise.resolve(this.loaded);
+		this.loading ??= requireConfig(this.path).then(
+			(loaded) => (this.loaded ??= loaded),
+			(error) => {
+				this.loading = undefined;
+				throw error;
+			},
+		);
+		return this.loading;
 	}
 
 	/** The config already loaded by `config()`; for synchronous readers in long-lived processes. */
@@ -49,6 +63,7 @@ export class Context {
 	/** Use a newly loaded config (after an edit or a file change); drop catalogs of removed servers. */
 	reloadConfig(loaded?: LoadedConfig): void {
 		this.loaded = loaded;
+		this.loading = undefined;
 		if (!loaded) return;
 		this.poolValue?.update(loaded.config);
 		for (const { server } of this.catalog.servers()) if (!loaded.config.servers[server]) this.catalog.removeServer(server);
@@ -79,18 +94,16 @@ export class Context {
 	 * `ask` decisions prompt in the terminal (plug call, plug run); `plug mcp` passes false, since its
 	 * stdin carries the protocol.
 	 */
-	async runner(interactive = false): Promise<CodeRunner> {
-		if (this.runnerValue) return this.runnerValue;
-		const pool = await this.pool();
-		this.runnerValue = new CodeRunner({
+	runner(interactive = false): Promise<CodeRunner> {
+		this.runnerPromise ??= this.pool().then((pool) => new CodeRunner({
 			catalog: this.catalog,
 			pool,
 			config: () => this.currentConfig(),
 			log: this.log,
 			shapes: new ShapeStore(this.db),
 			...(interactive && process.stdin.isTTY ? { approver: terminalApprover } : {}),
-		});
-		return this.runnerValue;
+		}));
+		return this.runnerPromise;
 	}
 
 	/** The login-shell environment for stdio servers; captured on first need if missing. */
@@ -105,10 +118,8 @@ export class Context {
 		return this.snapshot;
 	}
 
-	async pool(): Promise<UpstreamPool> {
-		if (this.poolValue) return this.poolValue;
-		const { config } = await this.config();
-		this.poolValue = new UpstreamPool(config, {
+	pool(): Promise<UpstreamPool> {
+		this.poolPromise ??= this.config().then(({ config }) => (this.poolValue = new UpstreamPool(config, {
 			eraCache: this.eraCache,
 			resolver: this.resolver,
 			stdioEnv: async () => (await this.stdioEnv()).env,
@@ -118,12 +129,12 @@ export class Context {
 				if (this.healthLog.length > 200) this.healthLog.splice(0, this.healthLog.length - 200);
 			},
 			failureBackoffMs: this.failureBackoffMs,
-		});
-		return this.poolValue;
+		})));
+		return this.poolPromise;
 	}
 
 	async close(): Promise<void> {
-		await this.poolValue?.closeAll();
+		await (await this.poolPromise?.catch(() => undefined))?.closeAll();
 		this.dbValue?.close();
 	}
 }

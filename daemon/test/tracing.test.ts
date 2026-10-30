@@ -135,6 +135,26 @@ describe("tracing", () => {
 		}
 	}, 30_000);
 
+	it("closes every connection a command opened concurrently, so the process exits", async () => {
+		// Regression: concurrent ctx.pool() calls each built a pool; close() only closed the last one,
+		// and the leaked stdio servers kept `plug doctor` alive.
+		for (const name of ["echo2", "echo3"]) expect((await plug("add", name, "--", process.execPath, fixture, "legacy")).code).toBe(0);
+		try {
+			const started = Date.now();
+			const proc = Bun.spawn([process.execPath, main, "doctor", "--json"], { cwd: daemonDir, env, stdout: "pipe", stderr: "pipe" });
+			const timer = setTimeout(() => proc.kill(), 15_000);
+			await proc.exited;
+			clearTimeout(timer);
+			expect(proc.signalCode).toBeNull();
+			expect(Date.now() - started).toBeLessThan(15_000);
+			const [doctor] = query<{ pid: number }>("select pid from spans where name = 'plug doctor' order by start_us desc limit 1");
+			const closed = query<{ server: string }>("select distinct server from logs where pid = ? and event_name = 'plugboard.upstream.closed' order by server", String(doctor?.pid));
+			expect(closed.map((c) => c.server)).toEqual(["echo", "echo2", "echo3"]);
+		} finally {
+			for (const name of ["echo2", "echo3"]) await plug("rm", name);
+		}
+	}, 40_000);
+
 	it("continues the agent's trace through the bridge and the daemon to the upstream server", async () => {
 		const daemon = Bun.spawn([process.execPath, main, "daemon", "run"], { cwd: daemonDir, env, stdout: "ignore", stderr: "pipe" });
 		try {

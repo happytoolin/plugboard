@@ -73,7 +73,10 @@ export async function bridgeStdio(daemon: DaemonHandle): Promise<number> {
 		const envelopeVersion = message.params?._meta && (message.params._meta as Record<string, unknown>)[META_KEYS.protocolVersion];
 		if (message.method === "initialize") {
 			const info = (message.params?.clientInfo as { name?: unknown } | undefined)?.name;
-			if (typeof info === "string") clientName = info;
+			if (typeof info === "string") {
+				clientName = info;
+				span.setAttribute(PB.client, info);
+			}
 		}
 		const headers: Record<string, string> = { accept: "application/json, text/event-stream" };
 		injectContext(headers);

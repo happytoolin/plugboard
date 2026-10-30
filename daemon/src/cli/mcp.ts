@@ -3,6 +3,7 @@ import { createPlugboardServer } from "../server/mcp.ts";
 import { flag, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { ago, emit, table } from "./output.ts";
+import { c, duration, hashColor, hint, plural, shortId, sym, terminalWidth, truncate } from "./style.ts";
 import { bridgeStdio } from "./bridge.ts";
 import { findDaemon } from "./daemon-client.ts";
 import { refreshServer } from "./servers.ts";
@@ -47,28 +48,43 @@ export async function runCommand(ctx: Context, argv: string[]): Promise<number> 
 	return outcome.ok ? 0 : 1;
 }
 
-/** `plug log [-n 20]`: recent scripts and calls. */
+/** `plug log [-n 20]`: recent scripts and calls, newest first. */
 export async function logCommand(ctx: Context, argv: string[]): Promise<number> {
 	const args = parseArgs(argv, { values: ["limit"], aliases: { n: "limit" } });
 	const records = ctx.log.recent(Number(flag(args, "limit") ?? 20));
 	emit(
 		ctx,
-		() =>
-			records.length
-				? table(
-						records.map((r) => [
-							ago(r.startedAt),
-							r.kind,
-							r.client,
-							r.ok ? "ok" : `failed${r.error ? `: ${r.error.slice(0, 40)}` : ""}`,
-							`${r.durationMs}ms`,
-							`${r.calls.length} call${r.calls.length === 1 ? "" : "s"}`,
-							r.traceId?.slice(0, 8) ?? "",
-							r.code.replace(/\s+/g, " ").slice(0, 60),
-						]),
-						["WHEN", "KIND", "CLIENT", "RESULT", "TIME", "CALLS", "TRACE", "CODE"],
-					)
-				: "Nothing has run yet.",
+		() => {
+			if (records.length === 0) return `Nothing has run yet. ${hint("plug run <file.js>, or ask an agent to use Plugboard")}`;
+			const columns = terminalWidth();
+			// Line one: what, when, how long, trace. Then the script's first line, and the error if any.
+			const heads = table(
+				records.map((r) => {
+					const failedCalls = r.calls.filter((call) => !call.ok).length;
+					return [
+						r.ok ? sym.ok() : sym.fail(),
+						c.dim(ago(r.startedAt)),
+						hashColor(r.client)(r.client),
+						c.dim(r.kind),
+						duration(r.durationMs * 1000),
+						`${c.dim(plural(r.calls.length, "call"))}${failedCalls ? c.red(`, ${failedCalls} failed`) : ""}`,
+						r.traceId ? shortId(r.traceId) : c.dim("no trace"),
+					];
+				}),
+				undefined,
+				{ right: [4] },
+			).split("\n");
+			const lines: string[] = [];
+			records.forEach((r, i) => {
+				lines.push(heads[i] as string);
+				const code = r.code.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("// @options"))[0] ?? "";
+				const body = `   ${c.dim(code)}`;
+				lines.push(columns ? truncate(body, columns) : body);
+				if (!r.ok && r.error) lines.push(`   ${c.red(columns ? truncate(r.error.replace(/\s+/g, " "), columns - 3) : r.error)}`);
+			});
+			const traced = records.find((r) => r.traceId);
+			return `${lines.join("\n")}${traced ? `\n\n${hint(`plug trace show ${traced.traceId?.slice(0, 8)}   for one run, step by step`)}` : ""}`;
+		},
 		records,
 	);
 	return 0;

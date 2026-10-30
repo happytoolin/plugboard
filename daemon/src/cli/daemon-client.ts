@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { loadConfig } from "../config/file.ts";
 import { proofMatches, readToken } from "../server/token.ts";
+import { injectContext } from "../trace/telemetry.ts";
 
 /** A running daemon, found through its health endpoint and the token file. */
 export interface DaemonHandle {
@@ -38,7 +39,8 @@ export async function findDaemon(configPath?: string, timeoutMs = 400): Promise<
 	return {
 		base,
 		fetch: (path, init = {}) =>
-			fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...init.headers } }),
+			// traceparent: the daemon's spans for this request join the calling command's trace.
+			fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...injectContext(), ...init.headers } }),
 		async reloadToken() {
 			const fresh = await readToken();
 			if (!fresh || fresh === token) return false;
