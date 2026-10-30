@@ -1,0 +1,403 @@
+import { randomBytes } from "node:crypto";
+import { type CodemodeResult, type CodemodeTool, parseCodemodeSource, renderDeclarations, renderToolSample } from "@earendil-works/pi-codemode";
+import type { CallToolResult } from "@plugboard/mcp";
+import type { Catalog } from "../catalog/catalog.ts";
+import type { CatalogTool } from "../catalog/types.ts";
+import type { PlugConfig } from "../config/types.ts";
+import { type Approver, decide, PolicyBlockedError } from "../policy/policy.ts";
+import type { UpstreamPool } from "../upstream/pool.ts";
+import type { ExecutionLog } from "./log.ts";
+import { createSandbox } from "./sandbox.ts";
+import type { ShapeStore } from "./shape.ts";
+
+const MEMORY_LIMIT = 128 * 1024 * 1024;
+const MAX_CONCURRENT = 4;
+const WALL_CAP_MS = 10 * 60_000;
+const REF_TTL_MS = 10 * 60_000;
+const MAX_REFS = 20;
+const CHARS_PER_TOKEN = 4;
+
+export interface RunnerDeps {
+	catalog: Catalog;
+	pool: UpstreamPool;
+	config: () => PlugConfig;
+	log: ExecutionLog;
+	shapes: ShapeStore;
+	/** Asks the human about `ask` decisions. Without one, `ask` blocks (until approvals, M5). */
+	approver?: Approver;
+}
+
+export interface ExecuteOptions {
+	/** The calling agent, from MCP client info, or "cli". */
+	client: string;
+	signal?: AbortSignal;
+	/** A `result_ref` from an earlier truncated output, available to the script as `input`. */
+	inputRef?: string;
+}
+
+export interface ExecuteOutcome {
+	ok: boolean;
+	text: string;
+	images: { data: string; mimeType: string }[];
+	executionId: string;
+	resultRef?: string;
+}
+
+/** The plan's result order (§6): isError throws, then structuredContent, then JSON text, then text. */
+export function unwrapResult(result: CallToolResult, tool: string): unknown {
+	const text = result.content
+		.filter((block): block is { type: "text"; text: string } => block.type === "text")
+		.map((block) => block.text)
+		.join("\n");
+	if (result.isError) throw new Error(text || `${tool} failed`);
+	if (result.structuredContent !== undefined) return result.structuredContent;
+	const trimmed = text.trim();
+	if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+		try {
+			return JSON.parse(trimmed);
+		} catch {}
+	}
+	return text;
+}
+
+/** A compute budget that stops counting while tool calls (or approvals, later) are pending. */
+class ActiveDeadline {
+	private remaining: number;
+	private inFlight = 0;
+	private armedAt = 0;
+	private timer: ReturnType<typeof setTimeout> | undefined;
+	expired = false;
+
+	constructor(
+		budgetMs: number,
+		private readonly onExpire: () => void,
+	) {
+		this.remaining = budgetMs;
+		this.arm();
+	}
+
+	callStarted(): void {
+		if (this.inFlight++ === 0) {
+			clearTimeout(this.timer);
+			this.remaining -= Date.now() - this.armedAt;
+		}
+	}
+
+	callEnded(): void {
+		if (--this.inFlight === 0 && !this.expired) this.arm();
+	}
+
+	stop(): void {
+		clearTimeout(this.timer);
+	}
+
+	private arm(): void {
+		this.armedAt = Date.now();
+		this.timer = setTimeout(() => {
+			this.expired = true;
+			this.onExpire();
+		}, Math.max(0, this.remaining));
+	}
+}
+
+class Slots {
+	private active = 0;
+	private waiting: (() => void)[] = [];
+
+	constructor(private readonly size: number) {}
+
+	async run<T>(task: () => Promise<T>): Promise<T> {
+		if (this.active >= this.size) await new Promise<void>((resolve) => this.waiting.push(resolve));
+		this.active++;
+		try {
+			return await task();
+		} finally {
+			this.active--;
+			this.waiting.shift()?.();
+		}
+	}
+}
+
+function firstLine(text: string | undefined, max = 120): string {
+	const line = (text ?? "").trim().split("\n")[0] ?? "";
+	return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+function signature(tool: CatalogTool): string {
+	const properties = (tool.inputSchema.properties ?? {}) as Record<string, unknown>;
+	const required = new Set(Array.isArray(tool.inputSchema.required) ? (tool.inputSchema.required as string[]) : []);
+	return `${tool.id}(${Object.keys(properties).map((name) => (required.has(name) ? name : `${name}?`)).join(", ")})`;
+}
+
+export class CodeRunner {
+	private slots = new Slots(MAX_CONCURRENT);
+	private refs = new Map<string, { value: unknown; expiresAt: number }>();
+	/** `store()`/`load()` values per client, for the life of this process. */
+	private stores = new Map<string, Record<string, unknown>>();
+
+	constructor(private readonly deps: RunnerDeps) {}
+
+	/** Tools of enabled servers, as the sandbox and the `search`/`describe` tools see them. */
+	visibleTools(): CatalogTool[] {
+		const { servers } = this.deps.config();
+		return this.deps.catalog.tools().filter((tool) => servers[tool.server]?.enabled);
+	}
+
+	private toolById(id: string): CatalogTool | undefined {
+		const tool = this.deps.catalog.get(id);
+		return tool && this.deps.config().servers[tool.server]?.enabled ? tool : undefined;
+	}
+
+	/**
+	 * Call one upstream tool, after the policy check. Records the result's shape for tools without an
+	 * output schema. Every path that reaches an upstream tool goes through here.
+	 */
+	async invoke(tool: CatalogTool, args: unknown, signal?: AbortSignal): Promise<CallToolResult> {
+		const decision = decide(this.deps.config(), tool);
+		if (decision.level === "deny") {
+			throw new PolicyBlockedError(tool.id, decision, `To allow it: plug policy set ${tool.id} allow`);
+		}
+		if (decision.level === "ask") {
+			const approved = this.deps.approver ? await this.deps.approver(tool, args, decision) : false;
+			if (!approved) {
+				throw new PolicyBlockedError(
+					tool.id,
+					decision,
+					this.deps.approver ? "The user declined." : `It needs approval, and no approval channel is set up yet. To allow it: plug policy set ${tool.id} allow`,
+				);
+			}
+		}
+		const connection = this.deps.pool.get(tool.server);
+		if (!connection) throw new Error(`Server ${tool.server} is not configured`);
+		const result = await connection.callTool(tool.name, (args ?? {}) as Record<string, unknown>, signal ? { signal } : {});
+		if (!result.isError && !tool.outputSchema) {
+			try {
+				this.deps.shapes.record(tool.id, tool.hash, unwrapResult(result, tool.id));
+			} catch {}
+		}
+		return result;
+	}
+
+	/** The `search` tool's text: matching tools, plus full declarations of the best three. */
+	search(query: string, options: { server?: string; limit?: number } = {}): string {
+		const notes = this.deps.config().servers;
+		if (!query.trim()) {
+			const lines = Object.entries(notes)
+				.filter(([, s]) => s.enabled)
+				.map(([name, s]) => `- ${name}: ${this.deps.catalog.tools(name).length} tools${s.note ? `. ${s.note}` : ""}`);
+			return lines.length ? `Servers:\n${lines.join("\n")}\n\nSearch with a query, e.g. search({ query: "list issues" }).` : "No servers are configured.";
+		}
+		const hits = this.deps.catalog
+			.search(query, { ...(options.server ? { server: options.server } : {}), limit: options.limit ?? 8 })
+			.filter((hit) => notes[hit.server]?.enabled);
+		if (hits.length === 0) return `No tools match "${query}". Try other words, or search with an empty query to list servers.`;
+		const lines = hits.map((hit) => `- ${signature(hit)}: ${firstLine(hit.description)}`);
+		const top = hits.slice(0, 3).map((hit) => this.sandboxTool(hit));
+		return `${lines.join("\n")}\n\nDeclarations of the top ${top.length}:\n\`\`\`ts\n${renderDeclarations({ tools: top })}\n\`\`\``;
+	}
+
+	/** The `describe` tool's text: declarations, observed result shapes, and server notes. */
+	describe(ids: readonly string[]): string {
+		const sections: string[] = [];
+		for (const id of ids) {
+			const tool = this.toolById(id);
+			if (!tool) {
+				const guess = this.deps.catalog.search(id.replaceAll("__", " "), { limit: 3 }).map((t) => t.id);
+				sections.push(`// Unknown tool ${id}.${guess.length ? ` Did you mean: ${guess.join(", ")}?` : ""}`);
+				continue;
+			}
+			const note = this.deps.config().servers[tool.server]?.note;
+			const shape = tool.outputSchema ? undefined : this.deps.shapes.get(tool.id, tool.hash);
+			sections.push(
+				[
+					note ? `// Server ${tool.server}: ${note}` : undefined,
+					renderToolSample(this.sandboxTool(tool)),
+					shape ? `// Observed result shape (no declared schema): ${shape}` : tool.outputSchema ? undefined : "// No declared result schema yet; the script receives parsed JSON or text.",
+				]
+					.filter(Boolean)
+					.join("\n"),
+			);
+		}
+		return `\`\`\`ts\n${sections.join("\n\n")}\n\`\`\``;
+	}
+
+	private sandboxTool(tool: CatalogTool): CodemodeTool {
+		return {
+			name: tool.id,
+			...(tool.description ? { description: tool.description } : {}),
+			inputSchema: tool.inputSchema,
+			...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
+			execute: async () => undefined,
+		};
+	}
+
+	async execute(source: string, options: ExecuteOptions): Promise<ExecuteOutcome> {
+		return this.slots.run(() => this.executeNow(source, options));
+	}
+
+	private async executeNow(source: string, options: ExecuteOptions): Promise<ExecuteOutcome> {
+		const executionId = `x_${randomBytes(6).toString("hex")}`;
+		const startedAt = Date.now();
+		const limits = this.deps.config().codemode;
+		const calls: { id: string; ok: boolean; ms: number }[] = [];
+		const finish = (outcome: Omit<ExecuteOutcome, "executionId">, error?: string): ExecuteOutcome => {
+			this.deps.log.add({
+				id: executionId,
+				kind: "execute",
+				client: options.client,
+				code: source,
+				ok: outcome.ok,
+				...(error ? { error } : {}),
+				calls,
+				startedAt,
+				durationMs: Date.now() - startedAt,
+				outputPreview: outcome.text,
+			});
+			return { ...outcome, executionId };
+		};
+
+		let code: string;
+		let budgetMs = limits.timeoutMs;
+		let maxTokens = limits.maxOutputTokens;
+		try {
+			const parsed = parseCodemodeSource(source);
+			code = parsed.code;
+			budgetMs = parsed.options.timeoutMs ?? budgetMs;
+			maxTokens = parsed.options.maxOutputTokens ?? maxTokens;
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			return finish({ ok: false, text: `Invalid script: ${message}`, images: [] }, message);
+		}
+		if (options.inputRef) {
+			const ref = this.refs.get(options.inputRef);
+			if (!ref || ref.expiresAt < Date.now()) return finish({ ok: false, text: `Unknown or expired input_ref ${options.inputRef}`, images: [] }, "bad input_ref");
+			// Same line, so line numbers in stack traces still match the script.
+			code = `const input = ${JSON.stringify(ref.value)}; ${code}`;
+		}
+
+		const controller = new AbortController();
+		const abort = () => controller.abort();
+		options.signal?.addEventListener("abort", abort, { once: true });
+		const deadline = new ActiveDeadline(budgetMs, abort);
+		const wall = setTimeout(abort, WALL_CAP_MS);
+		let callCount = 0;
+
+		const tools: CodemodeTool[] = this.visibleTools().map((tool) => ({
+			...this.sandboxTool(tool),
+			execute: async (args, { signal }) => {
+				if (++callCount > limits.maxCalls) throw new Error(`Call limit reached (${limits.maxCalls} per script)`);
+				deadline.callStarted();
+				const started = performance.now();
+				try {
+					const value = unwrapResult(await this.invoke(tool, args, signal), tool.id);
+					calls.push({ id: tool.id, ok: true, ms: Math.round(performance.now() - started) });
+					return value;
+				} catch (error) {
+					calls.push({ id: tool.id, ok: false, ms: Math.round(performance.now() - started) });
+					throw error;
+				} finally {
+					deadline.callEnded();
+				}
+			},
+		}));
+		const globals: CodemodeTool[] = [
+			{
+				name: "searchTools",
+				description: "Find tools by keywords. Returns [{ id, description, signature }].",
+				spread: true,
+				signature: "(query: string, options?: { server?: string; limit?: number }): Promise<{ id: string; description: string; signature: string }[]>",
+				execute: async (args) => {
+					const [query, opts] = args as [string, { server?: string; limit?: number } | undefined];
+					return this.deps.catalog
+						.search(String(query ?? ""), { ...(opts?.server ? { server: opts.server } : {}), limit: Math.min(opts?.limit ?? 8, 25) })
+						.filter((hit) => this.deps.config().servers[hit.server]?.enabled)
+						.map((hit) => ({ id: hit.id, description: firstLine(hit.description, 200), signature: signature(hit) }));
+				},
+			},
+			{
+				name: "describeTool",
+				description: "TypeScript declaration of one tool, with its observed result shape.",
+				signature: "(id: string): Promise<string>",
+				execute: async (id) => this.describe([String(id)]),
+			},
+		];
+
+		const client = options.client;
+		const store = this.stores.get(client) ?? {};
+		const started = performance.now();
+		let result: CodemodeResult;
+		const sandbox = createSandbox({ tools, globals, timeoutMs: Number.POSITIVE_INFINITY, memoryLimitBytes: MEMORY_LIMIT });
+		try {
+			result = await sandbox.execute(code, { signal: controller.signal, store });
+		} finally {
+			deadline.stop();
+			clearTimeout(wall);
+			options.signal?.removeEventListener("abort", abort);
+			await sandbox.close();
+		}
+		if (result.ok) {
+			const next = { ...store, ...result.storeWrites.set };
+			for (const key of result.storeWrites.delete) delete next[key];
+			this.stores.set(client, next);
+		}
+
+		const seconds = ((performance.now() - started) / 1000).toFixed(1);
+		const callSummary = calls.length ? ` · ${calls.length} call${calls.length === 1 ? "" : "s"} (${summarizeCalls(calls)})` : "";
+		const body: string[] = [];
+		const consoleLines: string[] = [];
+		const images: { data: string; mimeType: string }[] = [];
+		for (const item of result.output) {
+			if (item.type === "image") images.push({ data: item.data, mimeType: item.mimeType });
+			else if (item.console) consoleLines.push(item.text);
+			else body.push(item.text);
+		}
+		if (consoleLines.length) body.push(`<console_output>\n${consoleLines.join("\n")}\n</console_output>`);
+		let header: string;
+		let error: string | undefined;
+		if (result.ok) {
+			header = `Script completed in ${seconds}s${callSummary}`;
+			if (result.value !== undefined) body.push(typeof result.value === "string" ? result.value : JSON.stringify(result.value, null, 2));
+		} else if (deadline.expired) {
+			error = "timeout";
+			header = `Script timed out after ${Math.round(budgetMs / 1000)}s of run time (tool calls not counted)${callSummary}`;
+		} else if (result.error.kind === "aborted" || options.signal?.aborted) {
+			error = "cancelled";
+			header = `Script cancelled after ${seconds}s${callSummary}`;
+		} else {
+			error = result.error.message;
+			header = `Script failed after ${seconds}s${callSummary}`;
+			body.push(result.error.stack ?? `${result.error.name ?? "Error"}: ${result.error.message}`);
+		}
+
+		const full = body.join("\n\n");
+		const { text, resultRef } = this.budget(full, maxTokens, result.ok ? result.value : undefined);
+		return finish({ ok: result.ok, text: text ? `${header}\n\n${text}` : header, images, ...(resultRef ? { resultRef } : {}) }, error);
+	}
+
+	/** Keep head and tail within the token budget; keep the full value under a result_ref. */
+	private budget(text: string, maxTokens: number, value: unknown): { text: string; resultRef?: string } {
+		const maxChars = maxTokens * CHARS_PER_TOKEN;
+		if (text.length <= maxChars) return { text };
+		const ref = `r_${randomBytes(6).toString("hex")}`;
+		this.refs.set(ref, { value: value !== undefined ? value : text, expiresAt: Date.now() + REF_TTL_MS });
+		for (const [key, entry] of this.refs) if (entry.expiresAt < Date.now() || this.refs.size > MAX_REFS) this.refs.delete(key);
+		const head = Math.floor(maxChars * 0.6);
+		const tail = Math.floor(maxChars * 0.3);
+		const dropped = Math.round((text.length - head - tail) / CHARS_PER_TOKEN);
+		const marker = `\n\n… ${dropped} tokens truncated. The full ${value !== undefined ? "return value" : "output"} is kept for 10 minutes: run another script with input_ref "${ref}" and read it as \`input\` …\n\n`;
+		return { text: `${text.slice(0, head)}${marker}${text.slice(-tail)}`, resultRef: ref };
+	}
+}
+
+function summarizeCalls(calls: { id: string; ok: boolean; ms: number }[]): string {
+	const counts = new Map<string, { n: number; failed: number }>();
+	for (const call of calls) {
+		const entry = counts.get(call.id) ?? { n: 0, failed: 0 };
+		entry.n++;
+		if (!call.ok) entry.failed++;
+		counts.set(call.id, entry);
+	}
+	return [...counts]
+		.map(([id, { n, failed }]) => `${id}${n > 1 ? ` ×${n}` : ""}${failed ? ` (${failed} failed)` : ""}`)
+		.join(", ");
+}

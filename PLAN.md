@@ -10,6 +10,20 @@ Status: v2, 2026-10-30. Decisions confirmed.
   - 81 tests pass, including fixes from an independent review.
   - Live: Linear negotiates 2026-07-28; AWS, DeepWiki and Chrome DevTools fall back to 2025.
   - Legacy SSE wasn't needed: none of your servers use it.
+- **M2 done** (core and CLI):
+  - Config read and written with comments kept.
+  - Upstream pool: lazy connections, an era cache, idle stop, backoff.
+  - Catalog with full-text search.
+  - Commands: `plug add/rm/ls/auth/secret/refresh/tools/call/doctor`.
+- **M3 done** (code mode):
+  - The `execute` runner on pi-codemode: in-script search and describe, a run-time budget that pauses while tools run, output budgets with `input_ref`, observed result shapes, and an executions log.
+  - `plug mcp`: stdio, both protocol eras, four tools.
+  - `plug run` and `plug log`.
+- **Pulled forward from M5:** policy enforcement (`readOnly`, rules, `auto` defaults), `plug policy`, and a y/N prompt in the terminal. The elicitation and app approval channels are still to do.
+- **Your config:** 11 servers in `~/.config/plugboard/config.jsonc`.
+  - Linear, AWS and Chrome DevTools work today.
+  - The others need `plug auth <name>`.
+  - Laminar needs `plug secret set laminar-dev` and `laminar-prod`.
 
 ### Decisions (confirmed 2026-10-30)
 

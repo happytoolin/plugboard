@@ -1,0 +1,142 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseArgs, pairs } from "../src/cli/args.ts";
+import { ConfigError, loadConfig, parseConfig, removeServer, setPolicyRule, setServer } from "../src/config/file.ts";
+import { parseDuration, validateConfig } from "../src/config/validate.ts";
+import { SecretResolver } from "../src/secrets/resolve.ts";
+import { openStateDb } from "../src/state/db.ts";
+import { EraCache } from "../src/upstream/era-cache.ts";
+
+let dir: string;
+beforeEach(async () => {
+	dir = await mkdtemp(join(tmpdir(), "plug-config-"));
+});
+afterEach(async () => {
+	await rm(dir, { recursive: true, force: true });
+});
+
+describe("validateConfig", () => {
+	it("accepts pasted mcpServers entries and fills defaults", () => {
+		const { config, errors, warnings } = validateConfig({
+			mcpServers: {
+				linear: { type: "http", url: "https://mcp.linear.app/mcp" },
+				fs: { command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"], disabled: true },
+			},
+		});
+		expect(errors).toEqual([]);
+		expect(warnings).toEqual([]);
+		expect(config.servers.linear).toMatchObject({ kind: "http", headers: {}, enabled: true, readOnly: false });
+		expect(config.servers.fs).toMatchObject({ kind: "stdio", enabled: false, idleTimeoutMs: 600_000 });
+		expect(config.port).toBe(4777);
+		expect(config.policy.default).toBe("auto");
+	});
+
+	it("reports problems with the server name and field", () => {
+		const { errors } = validateConfig({
+			servers: {
+				"1bad": { url: "https://x" },
+				both: { url: "https://x", command: "y" },
+				neither: {},
+				ftp: { url: "ftp://x" },
+				"a-b": { url: "https://a" },
+				a_b: { url: "https://b" },
+				idle: { command: "x", idleTimeout: "soon" },
+			},
+			policy: { rules: { "*": "maybe" } },
+			port: 80,
+		});
+		expect(errors.join("\n")).toMatch(/"1bad"/);
+		expect(errors.join("\n")).toMatch(/servers\.both needs exactly one/);
+		expect(errors.join("\n")).toMatch(/servers\.neither needs exactly one/);
+		expect(errors.join("\n")).toMatch(/servers\.ftp\.url/);
+		expect(errors.join("\n")).toMatch(/"a-b" and "a_b"/);
+		expect(errors.join("\n")).toMatch(/idleTimeout/);
+		expect(errors.join("\n")).toMatch(/policy\.rules/);
+		expect(errors.join("\n")).toMatch(/port/);
+	});
+
+	it("parses durations", () => {
+		expect(parseDuration("10m")).toBe(600_000);
+		expect(parseDuration("1.5s")).toBe(1_500);
+		expect(parseDuration(250)).toBe(250);
+		expect(parseDuration("later")).toBeUndefined();
+	});
+});
+
+describe("config file", () => {
+	it("keeps comments and the mcpServers key when editing", async () => {
+		const path = join(dir, "config.jsonc");
+		await Bun.write(path, `// my servers\n{\n\t"mcpServers": {\n\t\t// work tracker\n\t\t"linear": { "url": "https://mcp.linear.app/mcp" },\n\t},\n}\n`);
+		await setServer(path, "deepwiki", { url: "https://mcp.deepwiki.com/mcp", note: "public" });
+		await setPolicyRule(path, "*__delete_*", "ask");
+		let text = await Bun.file(path).text();
+		expect(text).toContain("// my servers");
+		expect(text).toContain("// work tracker");
+		expect(text).toContain('"deepwiki"');
+		expect(text).not.toContain('"servers"');
+		await removeServer(path, "linear");
+		text = await Bun.file(path).text();
+		expect(text).not.toContain('"linear"');
+		const loaded = await loadConfig(path);
+		expect(Object.keys(loaded.config.servers)).toEqual(["deepwiki"]);
+		expect(loaded.config.policy.rules).toEqual({ "*__delete_*": "ask" });
+		expect(((await stat(path)).mode & 0o777).toString(8)).toBe("600");
+	});
+
+	it("creates the file from a template and refuses edits that would not validate", async () => {
+		const path = join(dir, "new", "config.jsonc");
+		await setServer(path, "a", { url: "https://a.example/mcp" });
+		expect((await loadConfig(path)).config.servers.a).toBeDefined();
+		await expect(setServer(path, "b", { url: "nope" })).rejects.toBeInstanceOf(ConfigError);
+		expect((await loadConfig(path)).config.servers.b).toBeUndefined();
+	});
+
+	it("reports syntax errors with a position", () => {
+		const loaded = parseConfig('{ "servers": { "a": { "url": } } }');
+		expect(loaded.errors[0]).toMatch(/line 1, column/);
+	});
+});
+
+describe("args", () => {
+	it("parses flags, repeats, and the -- separator", () => {
+		const args = parseArgs(["linear", "--header", "A=1", "--header=B: 2", "--read-only", "-q", "issues", "--", "npx", "-y", "x"], {
+			values: ["header", "query"],
+			aliases: { q: "query" },
+		});
+		expect(args.positionals).toEqual(["linear"]);
+		expect(args.rest).toEqual(["npx", "-y", "x"]);
+		expect(args.booleans.has("read-only")).toBe(true);
+		expect(pairs(args, "header")).toEqual({ A: "1", B: "2" });
+		expect(args.flags.get("query")).toEqual(["issues"]);
+	});
+});
+
+describe("SecretResolver", () => {
+	it("resolves env and command references, caching command output", async () => {
+		const counter = join(dir, "count");
+		const resolver = new SecretResolver({ TOKEN: "t0k" }, { PATH: "/usr/bin:/bin" });
+		const command = `echo x >> ${counter}; echo secret-value`;
+		expect(await resolver.resolve("Bearer ${env:TOKEN}")).toBe("Bearer t0k");
+		expect(await resolver.resolve(`\${cmd:${command}}`)).toBe("secret-value");
+		expect(await resolver.resolve(`\${cmd:${command}}`)).toBe("secret-value");
+		expect((await Bun.file(counter).text()).trim().split("\n")).toHaveLength(1);
+		await expect(resolver.resolve("${env:MISSING}")).rejects.toThrow(/MISSING/);
+		await expect(resolver.resolve("${cmd:exit 3}")).rejects.toThrow(/exit 3/);
+		expect(await resolver.resolve("no references")).toBe("no references");
+	});
+});
+
+describe("EraCache", () => {
+	it("remembers the era per server and forgets it when the address changes", () => {
+		const cache = new EraCache(openStateDb(":memory:"));
+		const server = { kind: "http", url: "https://a/mcp", headers: {}, readOnly: false, enabled: true } as const;
+		expect(cache.mode("a", server)).toBe("auto");
+		cache.remember("a", server, "modern", "2026-07-28");
+		expect(cache.mode("a", server)).toEqual({ modern: "2026-07-28" });
+		expect(cache.mode("a", { ...server, url: "https://b/mcp" })).toBe("auto");
+		cache.remember("a", server, "legacy", "2025-11-25");
+		expect(cache.mode("a", server)).toBe("legacy");
+	});
+});

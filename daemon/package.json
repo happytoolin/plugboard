@@ -13,8 +13,10 @@
 	},
 	"dependencies": {
 		"@earendil-works/pi-codemode": "1.4.0",
-		"@plugboard/mcp": "workspace:*",
 		"@modelcontextprotocol/client": "2.4.0",
+		"@modelcontextprotocol/server": "2.4.0",
+		"@plugboard/mcp": "workspace:*",
+		"jsonc-parser": "3.3.1",
 		"quickjs-wasi": "3.6.2"
 	}
 }

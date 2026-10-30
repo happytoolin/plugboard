@@ -1,0 +1,55 @@
+import { setPolicyRule } from "../config/file.ts";
+import { decide } from "../policy/policy.ts";
+import { parseArgs, UsageError } from "./args.ts";
+import type { Context } from "./context.ts";
+import { emit, table } from "./output.ts";
+
+const USAGE = `Usage:
+  plug policy                          list rules and the default
+  plug policy set <pattern> allow|ask|deny   e.g. plug policy set "vercel__*" ask
+  plug policy rm <pattern>
+  plug policy check <tool id>          what would happen if an agent called it`;
+
+export async function policyCommand(ctx: Context, argv: string[]): Promise<number> {
+	const [action, pattern, level] = parseArgs(argv).positionals;
+	const loaded = await ctx.config();
+	const { config, path } = loaded;
+	if (action === undefined || action === "ls" || action === "list") {
+		const rules = Object.entries(config.policy.rules);
+		const readOnly = Object.entries(config.servers).filter(([, s]) => s.readOnly).map(([name]) => name);
+		emit(
+			ctx,
+			() =>
+				[
+					`Default: ${config.policy.default}${config.policy.default === "auto" ? " (read-only tools allow, destructive tools ask, others allow)" : ""}`,
+					readOnly.length ? `Read-only servers: ${readOnly.join(", ")}` : undefined,
+					rules.length ? table(rules.map(([p, l]) => [p, l]), ["RULE", "LEVEL"]) : "No rules.",
+				]
+					.filter(Boolean)
+					.join("\n"),
+			{ default: config.policy.default, rules: config.policy.rules, readOnly },
+		);
+		return 0;
+	}
+	if (action === "set") {
+		if (!pattern || !level || !["allow", "ask", "deny"].includes(level)) throw new UsageError(USAGE);
+		ctx.reloadConfig(await setPolicyRule(path, pattern, level));
+		emit(ctx, `${pattern}: ${level}`, { pattern, level });
+		return 0;
+	}
+	if (action === "rm" || action === "remove") {
+		if (!pattern) throw new UsageError(USAGE);
+		if (!(pattern in config.policy.rules)) throw new UsageError(`No rule "${pattern}"`);
+		ctx.reloadConfig(await setPolicyRule(path, pattern, undefined));
+		emit(ctx, `Removed rule ${pattern}.`, { removed: pattern });
+		return 0;
+	}
+	if (action === "check") {
+		const tool = pattern ? ctx.catalog.get(pattern) : undefined;
+		if (!tool) throw new UsageError(`No tool "${pattern ?? ""}" in the catalog. List tools with: plug tools`);
+		const decision = decide(config, tool);
+		emit(ctx, `${tool.id}: ${decision.level} (${decision.reason})`, { tool: tool.id, ...decision });
+		return 0;
+	}
+	throw new UsageError(USAGE);
+}
