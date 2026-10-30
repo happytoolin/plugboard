@@ -1,0 +1,1063 @@
+import { classifyProbe, type NegotiationMode } from "./negotiation.ts";
+import type { CallToolResult } from "./protocol/content.ts";
+import { type ElicitationHandler, isElicitRequestParams } from "./protocol/elicitation.ts";
+import { type HeaderParam, headerParams, paramHeaders, standardHeaders } from "./protocol/headers.ts";
+import {
+	isJsonRpcId,
+	isJsonRpcNotification,
+	isJsonRpcRequest,
+	isJsonRpcResponse,
+	isObject,
+	JSON_RPC_ERROR_CODES,
+	type JsonRpcId,
+	type JsonRpcMessage,
+	type JsonRpcRequest,
+	type JsonRpcResponse,
+	McpAbortError,
+	McpConnectionClosedError,
+	McpError,
+	McpTimeoutError,
+	toError,
+} from "./protocol/jsonrpc.ts";
+import {
+	type CacheHints,
+	type DiscoverResult,
+	type InputRequest,
+	isInputRequired,
+	META_KEYS,
+	MODERN_ERROR_CODES,
+	MODERN_PROTOCOL_VERSION,
+	type ProtocolEra,
+	requestEnvelope,
+	type SubscriptionFilters,
+	serverInfoFromMeta,
+	withEnvelope,
+} from "./protocol/modern.ts";
+import {
+	type ClientCapabilities,
+	type Implementation,
+	type InitializeResult,
+	LATEST_PROTOCOL_VERSION,
+	type ListResourcesResult,
+	type ListResourceTemplatesResult,
+	type ProgressNotification,
+	type ReadResourceResult,
+	type Resource,
+	type ResourceTemplate,
+	type Root,
+	type ServerCapabilities,
+	SUPPORTED_PROTOCOL_VERSIONS,
+	type SupportedProtocolVersion,
+	type Tool,
+	type ToolAnnotations,
+} from "./protocol/types.ts";
+import type { McpTransport } from "./transports/transport.ts";
+
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+// Generous: a stdio server started through `npx` may still be downloading. A silent legacy server costs
+// this once, since callers cache the era.
+const DEFAULT_PROBE_TIMEOUT_MS = 30_000;
+const DEFAULT_MAX_INPUT_ROUNDS = 16;
+const MAX_LIST_PAGES = 1_000;
+
+/** Requests a lost response stream may re-issue without repeating side effects. */
+const REPEATABLE_METHODS: ReadonlySet<string> = new Set([
+	"server/discover",
+	"tools/list",
+	"prompts/list",
+	"prompts/get",
+	"resources/list",
+	"resources/templates/list",
+	"resources/read",
+	"completion/complete",
+]);
+
+/** Cache entries each change notification invalidates. */
+const INVALIDATES: Record<string, readonly string[]> = {
+	"notifications/tools/list_changed": ["tools/list"],
+	"notifications/prompts/list_changed": ["prompts/list"],
+	"notifications/resources/list_changed": ["resources/list", "resources/templates/list"],
+};
+
+type ClientState = "idle" | "connecting" | "connected" | "closed";
+type NotificationListener = (params: unknown) => void;
+type ErrorListener = (error: Error) => void;
+type CloseListener = () => void;
+type RequestHandler = (params: unknown, context: { signal: AbortSignal }) => unknown | Promise<unknown>;
+
+export interface McpClientOptions extends Implementation {
+	capabilities?: ClientCapabilities;
+	protocolVersion?: SupportedProtocolVersion;
+	requestTimeoutMs?: number;
+	roots?: readonly Root[] | (() => readonly Root[] | Promise<readonly Root[]>);
+	/**
+	 * Protocol era negotiation (Plugboard fork). `legacy` (default): the 2025 `initialize` handshake only.
+	 * `auto`: probe with `server/discover` (2026-07-28) and fall back to `initialize`. `{ modern }`: a
+	 * modern version known to work; no fallback.
+	 */
+	negotiation?: NegotiationMode;
+	/** How long the `server/discover` probe waits. Default: 30000. */
+	probeTimeoutMs?: number;
+	/**
+	 * Answers elicitation: 2025 `elicitation/create` requests and 2026 `input_required` results alike.
+	 * Setting it declares the `elicitation` capability for `elicitationModes`.
+	 */
+	onElicitation?: ElicitationHandler;
+	/** Default: `["form"]`. */
+	elicitationModes?: readonly ("form" | "url")[];
+	/** Most `input_required` rounds one request may take. Default: 16. */
+	maxInputRounds?: number;
+	/** Non-fatal problems, such as tools left out of `tools/list` for invalid `x-mcp-header` annotations. */
+	onWarning?: (message: string) => void;
+}
+
+export interface McpRequestOptions {
+	signal?: AbortSignal;
+	timeoutMs?: number;
+	onProgress?: (progress: ProgressNotification) => void;
+}
+
+/**
+ * What `connect()` learned about the server. Legacy: the full `initialize` result, as upstream returns
+ * it. Modern: the `server/discover` result, where `serverInfo` is optional. Narrow on `era`.
+ */
+export type McpConnectResult =
+	| (InitializeResult & { era: "legacy" })
+	| {
+			era: "modern";
+			protocolVersion: string;
+			capabilities: ServerCapabilities;
+			serverInfo?: Implementation;
+			instructions?: string;
+	  };
+
+interface PendingRequest {
+	method: string;
+	resolve: (value: unknown) => void;
+	reject: (reason: unknown) => void;
+	timeoutMs: number;
+	timer: ReturnType<typeof setTimeout> | undefined;
+	signal: AbortSignal | undefined;
+	onAbort: () => void;
+	/** Aborted when the request settles, so the transport does not dispatch (or retry) it afterwards. */
+	sendController: AbortController;
+	cancellable: boolean;
+	/** The `server/discover` probe: a late reply after a timeout is expected and ignored. */
+	probe: boolean;
+	onProgress: ((progress: ProgressNotification) => void) | undefined;
+	progressToken: JsonRpcId | undefined;
+}
+
+interface InternalRequestOptions {
+	headers?: Record<string, string>;
+	probe?: boolean;
+	/** Called with the JSON-RPC id before the request is sent. */
+	onId?: (id: JsonRpcId) => void;
+}
+
+/** A `subscriptions/listen` stream (modern) or the server's own change notifications (legacy). */
+export interface McpSubscription {
+	/** The filters the server honours: its acknowledgement (modern), or what its capabilities promise (legacy). */
+	acknowledged: Promise<SubscriptionFilters>;
+	/** Settles when the server ends the stream (resolves) or it breaks or is cancelled (rejects). Legacy: never settles. */
+	done: Promise<void>;
+	close(): void;
+}
+
+function validateInitializeResult(value: unknown): InitializeResult {
+	if (
+		!isObject(value) ||
+		typeof value.protocolVersion !== "string" ||
+		!isObject(value.capabilities) ||
+		!isObject(value.serverInfo) ||
+		typeof value.serverInfo.name !== "string" ||
+		typeof value.serverInfo.version !== "string" ||
+		(value.instructions !== undefined && typeof value.instructions !== "string")
+	) {
+		throw new McpError(JSON_RPC_ERROR_CODES.invalidRequest, "Invalid MCP initialize result");
+	}
+	return value as unknown as InitializeResult;
+}
+
+function invalid(message: string): McpError {
+	return new McpError(JSON_RPC_ERROR_CODES.invalidRequest, message);
+}
+
+/** One page of a paginated list: the items under `key`, each checked by `isItem`. */
+function validateListPage(
+	method: string,
+	key: string,
+	value: unknown,
+	isItem: (item: Record<string, unknown>) => boolean,
+): { items: Record<string, unknown>[]; nextCursor?: string } {
+	const items = isObject(value) ? value[key] : undefined;
+	if (!isObject(value) || !Array.isArray(items)) throw invalid(`Invalid MCP ${method} result`);
+	for (const item of items) {
+		if (!isObject(item) || !isItem(item)) throw invalid(`Invalid entry in MCP ${method} result`);
+	}
+	// Some servers end pagination with `null` or `""` instead of omitting the cursor.
+	const nextCursor = value.nextCursor === null || value.nextCursor === "" ? undefined : value.nextCursor;
+	if (nextCursor !== undefined && typeof nextCursor !== "string") throw invalid(`Invalid MCP ${method} cursor`);
+	return { items, ...(nextCursor === undefined ? {} : { nextCursor }) };
+}
+
+const isTool = (tool: Record<string, unknown>) => typeof tool.name === "string" && isObject(tool.inputSchema);
+// `name` is required by the spec, but some servers omit it; the URI stands in.
+const isResource = (resource: Record<string, unknown>) =>
+	typeof resource.uri === "string" && (resource.name === undefined || typeof resource.name === "string");
+const isResourceTemplate = (template: Record<string, unknown>) =>
+	typeof template.uriTemplate === "string" && (template.name === undefined || typeof template.name === "string");
+
+function toResource(item: Record<string, unknown>): Resource {
+	return { ...item, name: item.name ?? item.uri } as Resource;
+}
+
+function toResourceTemplate(item: Record<string, unknown>): ResourceTemplate {
+	return { ...item, name: item.name ?? item.uriTemplate } as ResourceTemplate;
+}
+
+function pageCursor(page: { nextCursor?: string }): { nextCursor?: string } {
+	return page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor };
+}
+
+function validateReadResourceResult(value: unknown): ReadResourceResult {
+	if (!isObject(value) || !Array.isArray(value.contents)) throw invalid("Invalid MCP resources/read result");
+	for (const contents of value.contents) {
+		if (
+			!isObject(contents) ||
+			typeof contents.uri !== "string" ||
+			(typeof contents.text !== "string" && typeof contents.blob !== "string")
+		) {
+			throw invalid("Invalid contents in MCP resources/read result");
+		}
+	}
+	return value as unknown as ReadResourceResult;
+}
+
+/**
+ * `content` is required by the spec, but servers that only return `structuredContent` omit it (the SDK defaults it too).
+ * `structuredContent` may be any JSON value, as MCP 2026-07-28 allows.
+ */
+function validateCallToolResult(value: unknown): CallToolResult {
+	if (!isObject(value) || (value.content !== undefined && !Array.isArray(value.content))) {
+		throw new McpError(JSON_RPC_ERROR_CODES.invalidRequest, "Invalid MCP tools/call result");
+	}
+	return (value.content === undefined ? { ...value, content: [] } : value) as unknown as CallToolResult;
+}
+
+function waitMs(ms: number, signal: AbortSignal | undefined): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) return reject(new McpAbortError());
+		const timer = setTimeout(resolve, ms);
+		signal?.addEventListener(
+			"abort",
+			() => {
+				clearTimeout(timer);
+				reject(new McpAbortError());
+			},
+			{ once: true },
+		);
+	});
+}
+
+export class McpClient {
+	readonly options: Readonly<McpClientOptions>;
+	private state: ClientState = "idle";
+	private transport: McpTransport | undefined;
+	private nextRequestId = 1;
+	private serverInfoValue: Implementation | undefined;
+	private serverCapabilitiesValue: ServerCapabilities | undefined;
+	private instructionsValue: string | undefined;
+	private protocolVersionValue: string | undefined;
+	private eraValue: ProtocolEra | undefined;
+	private discoverValue: DiscoverResult | undefined;
+	/** Modern era: the `_meta` envelope every request carries. */
+	private envelope: Record<string, unknown> | undefined;
+	/** Modern era over HTTP: `x-mcp-header` annotations of each listed tool. */
+	private toolHeaders = new Map<string, HeaderParam[]>();
+	/** Annotations of each listed tool, to decide whether a lost call may be re-issued. */
+	private toolAnnotations = new Map<string, ToolAnnotations>();
+	/** Ids of timed-out probes, whose late replies are dropped quietly. */
+	private abandonedProbes = new Set<JsonRpcId>();
+	/** Latest cache hints per method (first page of lists), modern era. */
+	private cacheHintsValue = new Map<string, CacheHints>();
+	private pending = new Map<JsonRpcId, PendingRequest>();
+	private progressRequests = new Map<JsonRpcId, JsonRpcId>();
+	private incoming = new Map<JsonRpcId, AbortController>();
+	private requestHandlers = new Map<string, RequestHandler>();
+	private notificationListeners = new Map<string, Set<NotificationListener>>();
+	private errorListeners = new Set<ErrorListener>();
+	private closeListeners = new Set<CloseListener>();
+	private disposers: (() => void)[] = [];
+
+	constructor(options: McpClientOptions) {
+		this.options = Object.freeze({ ...options });
+		this.requestHandlers.set("ping", () => ({}));
+		const roots = options.roots;
+		if (roots) {
+			this.requestHandlers.set("roots/list", async () => ({
+				roots: [...(typeof roots === "function" ? await roots() : roots)],
+			}));
+		}
+		const onElicitation = options.onElicitation;
+		if (onElicitation) {
+			// 2025 era: the server asks with a request. 2026 era: see `answerInput`.
+			this.requestHandlers.set("elicitation/create", async (params, { signal }) => {
+				if (!isElicitRequestParams(params)) throw new McpError(JSON_RPC_ERROR_CODES.invalidParams, "Invalid elicitation request");
+				return onElicitation(params, { signal, era: "legacy" });
+			});
+		}
+	}
+
+	get connectionState(): ClientState {
+		return this.state;
+	}
+
+	get serverInfo(): Implementation | undefined {
+		return this.serverInfoValue;
+	}
+
+	get serverCapabilities(): ServerCapabilities | undefined {
+		return this.serverCapabilitiesValue;
+	}
+
+	get instructions(): string | undefined {
+		return this.instructionsValue;
+	}
+
+	get protocolVersion(): string | undefined {
+		return this.protocolVersionValue;
+	}
+
+	/** `modern` (2026-07-28 and later) or `legacy` (2025-11-25 and earlier), once connected. */
+	get era(): ProtocolEra | undefined {
+		return this.eraValue;
+	}
+
+	/** The `server/discover` result, in the modern era. */
+	get discoverResult(): DiscoverResult | undefined {
+		return this.discoverValue;
+	}
+
+	/**
+	 * `ttlMs` and `cacheScope` of the latest result of `method` (the first page, for lists). A result is
+	 * fresh while `Date.now() < receivedAt + ttlMs`; no hint means stale at once. `private` results must
+	 * not be shared across authorization contexts.
+	 */
+	cacheHints(method: string): CacheHints | undefined {
+		return this.cacheHintsValue.get(method);
+	}
+
+	/**
+	 * Change notifications (`notifications/tools/list_changed` and the like) for `onNotification`
+	 * listeners. Modern: opens a `subscriptions/listen` stream. Legacy: servers push these on their own
+	 * when their capabilities say `listChanged`, so nothing is sent.
+	 */
+	listen(filters: SubscriptionFilters, options: { signal?: AbortSignal } = {}): McpSubscription {
+		if (this.eraValue !== "modern") {
+			const capabilities = this.serverCapabilitiesValue ?? {};
+			const promised: SubscriptionFilters = {
+				...(filters.toolsListChanged && capabilities.tools?.listChanged ? { toolsListChanged: true } : {}),
+				...(filters.promptsListChanged && capabilities.prompts?.listChanged ? { promptsListChanged: true } : {}),
+				...(filters.resourcesListChanged && capabilities.resources?.listChanged ? { resourcesListChanged: true } : {}),
+			};
+			return { acknowledged: Promise.resolve(promised), done: new Promise(() => {}), close: () => {} };
+		}
+		const controller = new AbortController();
+		const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+		let subscriptionId: JsonRpcId | undefined;
+		let acknowledge!: (filters: SubscriptionFilters) => void;
+		let fail!: (error: unknown) => void;
+		const acknowledged = new Promise<SubscriptionFilters>((resolve, reject) => {
+			acknowledge = resolve;
+			fail = reject;
+		});
+		let stopped = false;
+		const dispose = this.onNotification("notifications/subscriptions/acknowledged", (params) => {
+			const meta = isObject(params) ? params._meta : undefined;
+			if (!isObject(meta) || meta[META_KEYS.subscriptionId] !== subscriptionId) return;
+			stopListening();
+			acknowledge((isObject(params) && isObject(params.notifications) ? params.notifications : {}) as SubscriptionFilters);
+		});
+		const stopListening = () => {
+			if (stopped) return;
+			stopped = true;
+			dispose();
+		};
+		const done = this.requestInternal(
+			"subscriptions/listen",
+			{ notifications: filters },
+			{ signal, timeoutMs: 0 },
+			false,
+			{ onId: (id) => (subscriptionId = id) },
+		).then(
+			() => {
+				stopListening();
+				fail(new Error("MCP subscription ended before it was acknowledged"));
+			},
+			(error) => {
+				stopListening();
+				fail(error);
+				throw error;
+			},
+		);
+		acknowledged.catch(() => {});
+		done.catch(() => {});
+		return { acknowledged, done, close: () => controller.abort() };
+	}
+
+	async connect(transport: McpTransport): Promise<McpConnectResult> {
+		if (this.state !== "idle") throw new Error(`Cannot connect MCP client in ${this.state} state`);
+		this.state = "connecting";
+		this.transport = transport;
+		this.disposers = [
+			transport.onMessage((message) => this.handleMessage(message)),
+			// Transport errors are reported only. Pending requests fail when the transport closes.
+			transport.onError((error) => this.emitError(error)),
+			transport.onClose(() => this.handleTransportClose()),
+		];
+
+		try {
+			await transport.start();
+			const capabilities = this.clientCapabilities();
+			const mode = this.options.negotiation ?? "legacy";
+			if (mode !== "legacy") {
+				const modern = await this.negotiate(transport, mode, capabilities);
+				if (modern) return modern;
+			}
+			const result = validateInitializeResult(
+				await this.requestInternal(
+					"initialize",
+					{
+						protocolVersion: this.options.protocolVersion ?? LATEST_PROTOCOL_VERSION,
+						capabilities,
+						clientInfo: this.clientInfo(),
+					},
+					{},
+					true,
+				),
+			);
+			if (!(SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(result.protocolVersion)) {
+				throw new Error(`MCP server selected unsupported protocol version ${result.protocolVersion}`);
+			}
+			this.eraValue = "legacy";
+			this.protocolVersionValue = result.protocolVersion;
+			this.serverInfoValue = result.serverInfo;
+			this.serverCapabilitiesValue = result.capabilities;
+			this.instructionsValue = result.instructions;
+			transport.setProtocolVersion?.(result.protocolVersion);
+			transport.setEra?.("legacy", result.protocolVersion);
+			await this.notifyInternal("notifications/initialized", undefined, true);
+			this.state = "connected";
+			// `era` last, so a server's own `era` key cannot override it.
+			return { ...result, era: "legacy" };
+		} catch (error) {
+			await this.close().catch(() => {});
+			throw error;
+		}
+	}
+
+	/**
+	 * Probe with `server/discover`. Resolves with the connection when the server is modern, or undefined
+	 * to fall back to `initialize` on the same transport. Throws on auth, outage, or a stdio server that
+	 * exited during the probe (`McpProbeClosedError`).
+	 */
+	private async negotiate(
+		transport: McpTransport,
+		mode: Exclude<NegotiationMode, "legacy">,
+		capabilities: ClientCapabilities,
+	): Promise<McpConnectResult | undefined> {
+		let version = typeof mode === "object" ? mode.modern : MODERN_PROTOCOL_VERSION;
+		let retried = false;
+		for (;;) {
+			const envelope = requestEnvelope(version, this.clientInfo(), capabilities);
+			let outcome: { result: unknown } | { error: unknown };
+			try {
+				const result = await this.requestInternal(
+					"server/discover",
+					{ _meta: envelope },
+					{ timeoutMs: this.options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS },
+					true,
+					{ headers: standardHeaders(version, "server/discover", undefined), probe: true },
+				);
+				outcome = { result };
+			} catch (error) {
+				outcome = { error };
+			}
+			const verdict = classifyProbe(outcome, {
+				transportKind: transport.kind ?? "other",
+				requestedVersion: version,
+				retried,
+				fallback: mode === "auto",
+			});
+			switch (verdict.kind) {
+				case "retry":
+					version = verdict.version;
+					retried = true;
+					continue;
+				case "legacy":
+					return undefined;
+				case "error":
+					throw verdict.error;
+				case "modern": {
+					const { discover } = verdict;
+					this.eraValue = "modern";
+					this.protocolVersionValue = verdict.version;
+					this.discoverValue = discover;
+					this.envelope = requestEnvelope(verdict.version, this.clientInfo(), capabilities);
+					this.serverInfoValue = serverInfoFromMeta(discover._meta);
+					this.serverCapabilitiesValue = discover.capabilities;
+					this.instructionsValue = discover.instructions;
+					transport.setEra?.("modern", verdict.version);
+					this.state = "connected";
+					return {
+						era: "modern",
+						protocolVersion: verdict.version,
+						capabilities: discover.capabilities,
+						...(this.serverInfoValue ? { serverInfo: this.serverInfoValue } : {}),
+						...(discover.instructions === undefined ? {} : { instructions: discover.instructions }),
+					};
+				}
+			}
+		}
+	}
+
+	request<Result = unknown>(
+		method: string,
+		params?: Record<string, unknown>,
+		options: McpRequestOptions = {},
+	): Promise<Result> {
+		return this.requestInternal(method, params, options, false) as Promise<Result>;
+	}
+
+	notify(method: string, params?: Record<string, unknown>): Promise<void> {
+		return this.notifyInternal(method, params, false);
+	}
+
+	setRequestHandler(method: string, handler: RequestHandler): () => void {
+		this.requestHandlers.set(method, handler);
+		return () => {
+			if (this.requestHandlers.get(method) === handler) this.requestHandlers.delete(method);
+		};
+	}
+
+	onNotification(method: string, listener: NotificationListener): () => void {
+		const listeners = this.notificationListeners.get(method) ?? new Set<NotificationListener>();
+		this.notificationListeners.set(method, listeners);
+		listeners.add(listener);
+		return () => {
+			listeners.delete(listener);
+			// Only drop the set this disposer belongs to: a later listener may have started a new one.
+			if (listeners.size === 0 && this.notificationListeners.get(method) === listeners) {
+				this.notificationListeners.delete(method);
+			}
+		};
+	}
+
+	onError(listener: ErrorListener): () => void {
+		this.errorListeners.add(listener);
+		return () => this.errorListeners.delete(listener);
+	}
+
+	/** Called once when the connection closes, whether the transport dropped or `close()` was called. */
+	onClose(listener: CloseListener): () => void {
+		this.closeListeners.add(listener);
+		return () => this.closeListeners.delete(listener);
+	}
+
+	/** Legacy era only: modern servers have no `ping` (each request stands alone). */
+	async ping(options: McpRequestOptions = {}): Promise<void> {
+		if (this.eraValue === "modern") {
+			await this.request("server/discover", undefined, options);
+			return;
+		}
+		await this.request("ping", undefined, options);
+	}
+
+	async listTools(options: McpRequestOptions = {}): Promise<Tool[]> {
+		const tools = (await this.listAll("tools/list", "tools", isTool, options)) as unknown as Tool[];
+		this.toolAnnotations = new Map(tools.flatMap((tool) => (tool.annotations ? [[tool.name, tool.annotations]] : [])));
+		if (this.eraValue !== "modern" || this.transport?.kind !== "http") return tools;
+		// Modern Streamable HTTP: tools with invalid `x-mcp-header` annotations MUST be left out.
+		this.toolHeaders.clear();
+		return tools.filter((tool) => {
+			const parsed = headerParams(tool.inputSchema);
+			if ("error" in parsed) {
+				this.options.onWarning?.(`Ignoring MCP tool ${tool.name}: ${parsed.error}`);
+				return false;
+			}
+			if (parsed.params.length > 0) this.toolHeaders.set(tool.name, parsed.params);
+			return true;
+		});
+	}
+
+	/** Every resource, following `nextCursor` through all pages. */
+	async listResources(options: McpRequestOptions = {}): Promise<Resource[]> {
+		return (await this.listAll("resources/list", "resources", isResource, options)).map(toResource);
+	}
+
+	/** One page of resources, starting at `cursor`. */
+	async listResourcesPage(cursor?: string, options: McpRequestOptions = {}): Promise<ListResourcesResult> {
+		const page = await this.listPage("resources/list", "resources", isResource, cursor, options);
+		return { resources: page.items.map(toResource), ...pageCursor(page) };
+	}
+
+	/** Every resource template, following `nextCursor` through all pages. */
+	async listResourceTemplates(options: McpRequestOptions = {}): Promise<ResourceTemplate[]> {
+		const templates = await this.listAll(
+			"resources/templates/list",
+			"resourceTemplates",
+			isResourceTemplate,
+			options,
+		);
+		return templates.map(toResourceTemplate);
+	}
+
+	/** One page of resource templates, starting at `cursor`. */
+	async listResourceTemplatesPage(
+		cursor?: string,
+		options: McpRequestOptions = {},
+	): Promise<ListResourceTemplatesResult> {
+		const page = await this.listPage(
+			"resources/templates/list",
+			"resourceTemplates",
+			isResourceTemplate,
+			cursor,
+			options,
+		);
+		return { resourceTemplates: page.items.map(toResourceTemplate), ...pageCursor(page) };
+	}
+
+	async readResource(uri: string, options: McpRequestOptions = {}): Promise<ReadResourceResult> {
+		return validateReadResourceResult(await this.requestWithInput("resources/read", { uri }, options));
+	}
+
+	private async listPage(
+		method: string,
+		key: string,
+		isItem: (item: Record<string, unknown>) => boolean,
+		cursor: string | undefined,
+		options: McpRequestOptions,
+	): Promise<{ items: Record<string, unknown>[]; nextCursor?: string }> {
+		const result = await this.request(method, cursor === undefined ? undefined : { cursor }, options);
+		if (cursor === undefined) this.recordCacheHints(method, result);
+		return validateListPage(method, key, result, isItem);
+	}
+
+	private recordCacheHints(method: string, result: unknown): void {
+		if (!isObject(result)) return;
+		const ttlMs = typeof result.ttlMs === "number" ? result.ttlMs : undefined;
+		const cacheScope = result.cacheScope === "public" || result.cacheScope === "private" ? result.cacheScope : undefined;
+		if (ttlMs === undefined && cacheScope === undefined) return;
+		this.cacheHintsValue.set(method, {
+			...(ttlMs === undefined ? {} : { ttlMs }),
+			...(cacheScope === undefined ? {} : { cacheScope }),
+			receivedAt: Date.now(),
+		});
+	}
+
+	/** Every item of a paginated list method. */
+	private async listAll(
+		method: string,
+		key: string,
+		isItem: (item: Record<string, unknown>) => boolean,
+		options: McpRequestOptions,
+	): Promise<Record<string, unknown>[]> {
+		const items: Record<string, unknown>[] = [];
+		const cursors = new Set<string>();
+		let cursor: string | undefined;
+		for (let pageNumber = 0; pageNumber < MAX_LIST_PAGES; pageNumber++) {
+			const page = await this.listPage(method, key, isItem, cursor, options);
+			items.push(...page.items);
+			if (page.nextCursor === undefined) return items;
+			if (cursors.has(page.nextCursor))
+				throw new Error(`MCP ${method} returned duplicate cursor: ${page.nextCursor}`);
+			cursors.add(page.nextCursor);
+			cursor = page.nextCursor;
+		}
+		throw new Error(`MCP ${method} exceeded ${MAX_LIST_PAGES} pages`);
+	}
+
+	async callTool(
+		name: string,
+		args?: Record<string, unknown>,
+		options: McpRequestOptions = {},
+	): Promise<CallToolResult> {
+		const params = { name, ...(args === undefined ? {} : { arguments: args }) };
+		try {
+			return validateCallToolResult(await this.requestWithInput("tools/call", params, options));
+		} catch (error) {
+			// Modern HTTP: missing or stale `Mcp-Param-*` headers. Re-read the tool's schema and retry once.
+			if (!(error instanceof McpError) || error.code !== MODERN_ERROR_CODES.headerMismatch) throw error;
+			if (this.eraValue !== "modern" || this.transport?.kind !== "http") throw error;
+			await this.listTools(options);
+			return validateCallToolResult(await this.requestWithInput("tools/call", params, options));
+		}
+	}
+
+	async close(): Promise<void> {
+		const transport = this.transport;
+		this.transport = undefined;
+		this.disposeTransportListeners();
+		this.markClosed(new McpConnectionClosedError());
+		await transport?.close();
+	}
+
+	/**
+	 * A request that may answer `input_required` (2026-07-28 MRTR): fulfil the server's input requests,
+	 * then retry with a new id, the answers, and the unchanged `requestState`, until the server completes.
+	 */
+	private async requestWithInput(
+		method: string,
+		params: Record<string, unknown>,
+		options: McpRequestOptions,
+	): Promise<unknown> {
+		const maxRounds = this.options.maxInputRounds ?? DEFAULT_MAX_INPUT_ROUNDS;
+		let current = params;
+		for (let round = 0; ; round++) {
+			const result = await this.requestInternal(method, current, options, false);
+			if (!isInputRequired(result)) return result;
+			if (round >= maxRounds) {
+				throw new McpError(JSON_RPC_ERROR_CODES.internalError, `MCP ${method} still needed input after ${maxRounds} rounds`);
+			}
+			const requests = result.inputRequests;
+			const inputResponses: Record<string, unknown> = {};
+			if (requests && Object.keys(requests).length > 0) {
+				// One at a time: each one may put a prompt in front of the user.
+				for (const [key, request] of Object.entries(requests)) {
+					inputResponses[key] = await this.answerInput(request, options.signal);
+				}
+			} else {
+				// `requestState` only (for example load shedding): retry, with a growing pause.
+				await waitMs(Math.min(250 * (round + 1), 2_000), options.signal);
+			}
+			current = {
+				...params,
+				...(requests ? { inputResponses } : {}),
+				...(result.requestState === undefined ? {} : { requestState: result.requestState }),
+			};
+		}
+	}
+
+	private async answerInput(request: InputRequest, signal: AbortSignal | undefined): Promise<unknown> {
+		const context = { signal: signal ?? new AbortController().signal };
+		const onElicitation = this.options.onElicitation;
+		if (request.method === "elicitation/create" && onElicitation) {
+			if (!isElicitRequestParams(request.params)) {
+				throw new McpError(JSON_RPC_ERROR_CODES.invalidParams, "Invalid elicitation input request");
+			}
+			return onElicitation(request.params, { ...context, era: "modern" });
+		}
+		// Whatever answers the 2025 server request answers the 2026 input request too (roots, sampling,
+		// or an `elicitation/create` handler set with `setRequestHandler`).
+		const handler = this.requestHandlers.get(request.method);
+		if (handler) return handler(request.params, context);
+		throw new McpError(JSON_RPC_ERROR_CODES.methodNotFound, `Cannot fulfil MCP input request ${request.method}`);
+	}
+
+	private clientInfo(): Implementation {
+		return {
+			name: this.options.name,
+			version: this.options.version,
+			...(this.options.title === undefined ? {} : { title: this.options.title }),
+		};
+	}
+
+	private clientCapabilities(): ClientCapabilities {
+		const capabilities: ClientCapabilities = { ...this.options.capabilities };
+		if (this.options.roots && capabilities.roots === undefined) capabilities.roots = {};
+		if (this.options.onElicitation && capabilities.elicitation === undefined) {
+			const modes = this.options.elicitationModes ?? ["form"];
+			capabilities.elicitation = Object.fromEntries(modes.map((mode) => [mode, {}]));
+		}
+		return capabilities;
+	}
+
+	/** Modern era: request metadata headers for the HTTP transport. */
+	private modernHeaders(method: string, params: Record<string, unknown> | undefined): Record<string, string> | undefined {
+		const version = this.protocolVersionValue;
+		if (this.eraValue !== "modern" || !version) return undefined;
+		const headers = standardHeaders(version, method, params);
+		if (method === "tools/call" && typeof params?.name === "string") {
+			const annotated = this.toolHeaders.get(params.name);
+			if (annotated) Object.assign(headers, paramHeaders(annotated, params.arguments));
+		}
+		return headers;
+	}
+
+	/**
+	 * In the modern era a broken response stream loses the request, and the spec says to re-issue it with
+	 * a new id. That is done once, for requests that are safe to repeat. A `tools/call` is repeated only
+	 * when the tool is annotated read-only or idempotent; otherwise the error reaches the caller, because
+	 * the call may already have had side effects.
+	 */
+	private async requestInternal(
+		method: string,
+		params: Record<string, unknown> | undefined,
+		options: McpRequestOptions,
+		allowConnecting: boolean,
+		internal: InternalRequestOptions = {},
+	): Promise<unknown> {
+		try {
+			return await this.requestOnce(method, params, options, allowConnecting, internal);
+		} catch (error) {
+			const broken = error instanceof McpError && isObject(error.data) && error.data.streamBroken === true;
+			if (!broken || this.eraValue !== "modern" || !this.safeToRepeat(method, params)) throw error;
+			return this.requestOnce(method, params, options, allowConnecting, internal);
+		}
+	}
+
+	/**
+	 * An allowlist: reads, lists, and tool calls annotated read-only or idempotent. Everything else
+	 * (unannotated tool calls, custom and extension methods, `subscriptions/listen`, whose owner decides
+	 * whether to listen again) reaches the caller as an error.
+	 */
+	private safeToRepeat(method: string, params: Record<string, unknown> | undefined): boolean {
+		if (REPEATABLE_METHODS.has(method)) return true;
+		if (method !== "tools/call") return false;
+		const annotations = typeof params?.name === "string" ? this.toolAnnotations.get(params.name) : undefined;
+		return annotations?.readOnlyHint === true || annotations?.idempotentHint === true;
+	}
+
+	private async requestOnce(
+		method: string,
+		params: Record<string, unknown> | undefined,
+		options: McpRequestOptions,
+		allowConnecting: boolean,
+		internal: InternalRequestOptions,
+	): Promise<unknown> {
+		const transport = this.requireTransport(allowConnecting);
+		if (options.signal?.aborted) throw new McpAbortError();
+		const id = this.nextRequestId++;
+		internal.onId?.(id);
+		const progressToken = options.onProgress ? id : undefined;
+		let requestParams =
+			progressToken === undefined
+				? params
+				: { ...params, _meta: { ...(isObject(params?._meta) ? params._meta : {}), progressToken } };
+		// Modern era: every request carries the protocol version, client info, and capabilities.
+		if (this.envelope && this.eraValue === "modern") requestParams = withEnvelope(requestParams, this.envelope);
+		const headers = internal.headers ?? this.modernHeaders(method, requestParams);
+		const message: JsonRpcRequest = {
+			jsonrpc: "2.0",
+			id,
+			method,
+			...(requestParams === undefined ? {} : { params: requestParams }),
+		};
+		// The spec forbids cancelling `initialize`; the probe is not cancelled either, since a legacy
+		// server that ignored it has no session to cancel it in.
+		const cancellable = method !== "initialize" && !internal.probe;
+		return new Promise<unknown>((resolve, reject) => {
+			const entry: PendingRequest = {
+				method,
+				resolve,
+				reject,
+				timeoutMs: options.timeoutMs ?? this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+				timer: undefined,
+				signal: options.signal,
+				onAbort: () =>
+					this.cancelPending(id, new McpAbortError(), cancellable, String(options.signal?.reason ?? "Aborted")),
+				sendController: new AbortController(),
+				cancellable,
+				probe: internal.probe === true,
+				onProgress: options.onProgress,
+				progressToken,
+			};
+			this.pending.set(id, entry);
+			if (progressToken !== undefined) this.progressRequests.set(progressToken, id);
+			options.signal?.addEventListener("abort", entry.onAbort, { once: true });
+			this.armTimeout(id, entry);
+			transport
+				.send(message, { signal: entry.sendController.signal, ...(headers ? { headers } : {}) })
+				.catch((error) => this.cancelPending(id, error, false));
+		});
+	}
+
+	private async notifyInternal(
+		method: string,
+		params: Record<string, unknown> | undefined,
+		allowConnecting: boolean,
+	): Promise<void> {
+		await this.requireTransport(allowConnecting).send({
+			jsonrpc: "2.0",
+			method,
+			...(params === undefined ? {} : { params }),
+		});
+	}
+
+	private requireTransport(allowConnecting: boolean): McpTransport {
+		if (this.transport && (this.state === "connected" || (allowConnecting && this.state === "connecting"))) {
+			return this.transport;
+		}
+		throw new McpConnectionClosedError(`MCP client is ${this.state}`);
+	}
+
+	private handleMessage(message: JsonRpcMessage): void {
+		if (isJsonRpcResponse(message)) {
+			this.handleResponse(message);
+			return;
+		}
+		if (isJsonRpcRequest(message)) {
+			void this.handleRequest(message);
+			return;
+		}
+		if (isJsonRpcNotification(message)) {
+			this.handleNotification(message.method, message.params);
+			return;
+		}
+		this.emitError(new McpError(JSON_RPC_ERROR_CODES.invalidRequest, "Received invalid JSON-RPC message"));
+	}
+
+	private handleResponse(message: JsonRpcResponse): void {
+		const entry = this.pending.get(message.id);
+		if (!entry) {
+			if (this.abandonedProbes.delete(message.id)) return;
+			this.emitError(new Error(`Received response for unknown MCP request ${String(message.id)}`));
+			return;
+		}
+		this.removePending(message.id, entry);
+		if ("error" in message) entry.reject(new McpError(message.error.code, message.error.message, message.error.data));
+		else entry.resolve(message.result);
+	}
+
+	private async handleRequest(message: JsonRpcRequest): Promise<void> {
+		const transport = this.transport;
+		if (!transport) return;
+		const handler = this.requestHandlers.get(message.method);
+		if (!handler) {
+			await transport
+				.send({
+					jsonrpc: "2.0",
+					id: message.id,
+					error: { code: JSON_RPC_ERROR_CODES.methodNotFound, message: `Method not found: ${message.method}` },
+				})
+				.catch((error) => this.emitError(error));
+			return;
+		}
+		const controller = new AbortController();
+		this.incoming.set(message.id, controller);
+		try {
+			const result = await handler(message.params, { signal: controller.signal });
+			await transport.send({ jsonrpc: "2.0", id: message.id, result: result ?? {} });
+		} catch (error) {
+			const responseError =
+				error instanceof McpError
+					? { code: error.code, message: error.message, data: error.data }
+					: { code: JSON_RPC_ERROR_CODES.internalError, message: toError(error).message };
+			await transport
+				.send({ jsonrpc: "2.0", id: message.id, error: responseError })
+				.catch((sendError) => this.emitError(sendError));
+		} finally {
+			this.incoming.delete(message.id);
+		}
+	}
+
+	private handleNotification(method: string, params: unknown): void {
+		if (method === "notifications/progress") this.handleProgress(params);
+		else if (method === "notifications/cancelled") this.handleCancelled(params);
+		// A change notification invalidates the cached list (2026-07-28 caching).
+		for (const listMethod of INVALIDATES[method] ?? []) this.cacheHintsValue.delete(listMethod);
+		for (const listener of this.notificationListeners.get(method) ?? []) {
+			try {
+				listener(params);
+			} catch (error) {
+				this.emitError(error);
+			}
+		}
+	}
+
+	private handleProgress(params: unknown): void {
+		if (!isObject(params) || !isJsonRpcId(params.progressToken) || typeof params.progress !== "number") return;
+		const requestId = this.progressRequests.get(params.progressToken);
+		const entry = requestId === undefined ? undefined : this.pending.get(requestId);
+		if (requestId === undefined || !entry) return;
+		this.armTimeout(requestId, entry);
+		try {
+			entry.onProgress?.(params as unknown as ProgressNotification);
+		} catch (error) {
+			this.emitError(error);
+		}
+	}
+
+	private handleCancelled(params: unknown): void {
+		if (!isObject(params) || !isJsonRpcId(params.requestId)) return;
+		this.incoming.get(params.requestId)?.abort(params.reason);
+		// Modern stdio: the server ends a subscription by cancelling its `subscriptions/listen` request.
+		const entry = this.pending.get(params.requestId);
+		if (entry?.method === "subscriptions/listen") {
+			this.removePending(params.requestId, entry);
+			const reason = typeof params.reason === "string" ? `: ${params.reason}` : "";
+			entry.reject(new McpError(JSON_RPC_ERROR_CODES.internalError, `MCP server ended the subscription${reason}`, { serverCancelled: true }));
+		}
+	}
+
+	private armTimeout(id: JsonRpcId, entry: PendingRequest): void {
+		if (entry.timer) clearTimeout(entry.timer);
+		if (!Number.isFinite(entry.timeoutMs) || entry.timeoutMs <= 0) return;
+		entry.timer = setTimeout(() => {
+			if (entry.probe) this.abandonedProbes.add(id);
+			this.cancelPending(id, new McpTimeoutError(entry.timeoutMs), entry.cancellable, "Request timed out");
+		}, entry.timeoutMs);
+	}
+
+	private cancelPending(id: JsonRpcId, error: unknown, notifyServer: boolean, reason?: string): void {
+		const entry = this.pending.get(id);
+		if (!entry) return;
+		this.removePending(id, entry);
+		entry.reject(error);
+		if (notifyServer && this.transport) {
+			void this.transport
+				.send({
+					jsonrpc: "2.0",
+					method: "notifications/cancelled",
+					params: { requestId: id, ...(reason ? { reason } : {}) },
+				})
+				.catch((sendError) => this.emitError(sendError));
+		}
+	}
+
+	private removePending(id: JsonRpcId, entry: PendingRequest): void {
+		this.pending.delete(id);
+		if (entry.timer) clearTimeout(entry.timer);
+		if (entry.progressToken !== undefined) this.progressRequests.delete(entry.progressToken);
+		entry.signal?.removeEventListener("abort", entry.onAbort);
+		entry.sendController.abort();
+	}
+
+	private rejectPending(error: unknown): void {
+		for (const [id, entry] of this.pending) {
+			this.removePending(id, entry);
+			entry.reject(error);
+		}
+	}
+
+	private handleTransportClose(): void {
+		this.markClosed(new McpConnectionClosedError());
+	}
+
+	/** Idempotent: rejects in-flight requests, aborts server requests we are serving, and flips the state. */
+	private markClosed(error: Error): void {
+		const wasClosed = this.state === "closed";
+		this.state = "closed";
+		this.rejectPending(error);
+		for (const controller of this.incoming.values()) controller.abort(error);
+		this.incoming.clear();
+		if (wasClosed) return;
+		for (const listener of [...this.closeListeners]) {
+			try {
+				listener();
+			} catch (listenerError) {
+				this.emitError(listenerError);
+			}
+		}
+	}
+
+	private emitError(error: unknown): void {
+		const normalized = toError(error);
+		for (const listener of this.errorListeners) listener(normalized);
+	}
+
+	private disposeTransportListeners(): void {
+		for (const dispose of this.disposers.splice(0)) dispose();
+	}
+}

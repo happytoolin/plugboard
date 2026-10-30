@@ -1,0 +1,16 @@
+{
+	"name": "plugboard",
+	"private": true,
+	"type": "module",
+	"workspaces": ["daemon", "packages/*"],
+	"scripts": {
+		"build": "bun run --cwd daemon build",
+		"dev": "bun run --cwd daemon dev",
+		"test": "bun test",
+		"typecheck": "bun run --cwd daemon typecheck"
+	},
+	"devDependencies": {
+		"@types/bun": "1.3.13",
+		"typescript": "7.0.2"
+	}
+}

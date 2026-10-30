@@ -1,0 +1,13 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.DS_Store
+
+# Local spike output and secrets never belong in the repo.
+spikes/**/out/
+*.local.json
+.env
+.env.*
+
+# Attachments that landed in the folder before the repo existed.
+*.mp4
