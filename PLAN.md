@@ -38,7 +38,12 @@ Status: v2, 2026-10-30. Decisions confirmed.
   - SwiftUI, Swift 6, macOS 15+, no dependencies. A Swift package plus `build.sh`, no Xcode project.
   - Servers (icons from MCP serverInfo or the website, status, Sign In / Set Secret, Add, Import), Activity (runs → steps → arguments and results, from `/api/traces`), Agents (connect buttons). A native menu bar menu with server icons. Settings: Show in Dock (off means menu bar only), Show in menu bar, Open at login. App icon drawn at build time.
   - Sign-in pages served by the daemon: a start page (destination host, scopes in words, Continue / Cancel), a finishing page, and a result page that links back with `plugboard://`.
-  - Not yet: approvals, a tools browser, a bundled `plug`, SMAppService for the daemon, live updates over SSE (it polls every 5 s).
+  - Server pages: On and Read-only switches, note, Add Another Account (same URL, new name, its own sign-in), Remove, and every tool with an on/off switch and its own approval level. Discover: popular and searched entries from the official MCP Registry, with logos and an official seal, added with only the inputs they require.
+  - Not yet: approvals, a bundled `plug`, SMAppService for the daemon, live updates over SSE (it polls every 5 s).
+- **Control and sources (CLI):**
+  - `plug enable|disable`, `plug edit` (note, read-only), `plug tools off|on` (off tools are invisible to agents, not just blocked), `plug policy default`.
+  - `plug import` reads Claude Code, Cursor, Claude Desktop, Pi, Windsurf, VS Code, and Codex configs (read-only) and moves their keys to the vault.
+  - `plug discover [query]` and `plug discover add <registry name>`: the official MCP Registry (`registry.modelcontextprotocol.io/v0.1`). "Official" means the publisher's domain is the service's own, not a proxy or a shared host.
 - **Your config:** 11 servers in `~/.config/plugboard/config.jsonc`.
   - Linear, AWS and Chrome DevTools work today.
   - The others need `plug auth <name>`.

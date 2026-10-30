@@ -70,7 +70,7 @@ struct DiscoverView: View {
 				if loading && entries.isEmpty {
 					ProgressView("Asking the registry…").frame(maxWidth: .infinity).padding(.top, 40)
 				}
-				LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 14)], spacing: 14) {
+				LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 14)], spacing: 14) {
 					ForEach(entries.filter { !officialOnly || $0.official }) { entry in
 						DiscoverCard(entry: entry) { adding = entry }
 					}
@@ -153,26 +153,28 @@ private struct DiscoverCard: View {
 	}
 }
 
-/// The registry's icon for the entry when it has one, else the same monogram as a server's.
+/// The entry's icon (its own, else its website's), or the same monogram as a server's meanwhile.
 private struct RegistryIcon: View {
+	@Environment(Store.self) private var store
 	let entry: DiscoverEntry
 	let size: CGFloat
 
+	private var key: String { entry.icon.flatMap { $0.hasPrefix("https") ? $0 : nil } ?? entry.websiteUrl ?? entry.install.url ?? "" }
+
 	var body: some View {
-		if let icon = entry.icon, let url = URL(string: icon), url.scheme == "https" {
-			AsyncImage(url: url) { image in
-				image.resizable().aspectRatio(contentMode: .fit).padding(size * 0.12).background(.white)
-			} placeholder: {
-				ServerIcon(name: entry.title, size: size)
-			}
-			.frame(width: size, height: size)
-			.clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+		if let image = store.siteIcons[key] {
+			Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit).padding(size * 0.12).background(.white)
+				.frame(width: size, height: size)
+				.clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
 		} else if let icon = entry.icon, icon.hasPrefix("data:"), let data = dataURI(icon), let image = NSImage(data: data) {
 			Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).padding(size * 0.12).background(.white)
 				.frame(width: size, height: size)
 				.clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
 		} else {
 			ServerIcon(name: entry.title, kind: entry.install.kind == "remote" ? "http" : "stdio", size: size)
+				.task(id: key) {
+					await store.loadSiteIcon(icon: entry.icon.flatMap { $0.hasPrefix("https") ? $0 : nil }, site: entry.websiteUrl ?? entry.install.url)
+				}
 		}
 	}
 

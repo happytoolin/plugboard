@@ -137,6 +137,12 @@ describe("app API", () => {
 		expect((await fetch(`${base}/api/tools?server=nope`, { headers: auth() })).status).toBe(404);
 	});
 
+	it("only looks up site icons over https", async () => {
+		expect((await fetch(`${base}/api/site-icon?url=${encodeURIComponent("http://127.0.0.1:9/")}`, { headers: auth() })).status).toBe(404);
+		expect((await fetch(`${base}/api/site-icon?url=not-a-url`, { headers: auth() })).status).toBe(404);
+		expect((await fetch(`${base}/api/site-icon?url=https://example.com`)).status).toBe(401);
+	});
+
 	it("answers 404 for traces it does not have", async () => {
 		expect((await fetch(`${base}/api/traces/abcdef12`, { headers: auth() })).status).toBe(404);
 	});

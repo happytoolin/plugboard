@@ -42,6 +42,21 @@ export function serverIcon(name: string, server: ServerConfig, serverInfoIcons?:
 	return task;
 }
 
+/**
+ * The icon of any https site, for servers not added yet (Discover): the same website lookup and
+ * disk cache, keyed by host.
+ */
+export function siteIcon(url: string): Promise<ServerIcon | undefined> {
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return Promise.resolve(undefined);
+	}
+	if (parsed.protocol !== "https:") return Promise.resolve(undefined);
+	return serverIcon(`site-${parsed.hostname}`, { kind: "http", url: parsed.href, headers: {}, readOnly: false, enabled: true, disabledTools: [] });
+}
+
 /** The cached icon as a data: URI, without fetching (for pages that must not wait). */
 export async function cachedIconDataUri(name: string): Promise<string | undefined> {
 	const cached = await readCache(name);

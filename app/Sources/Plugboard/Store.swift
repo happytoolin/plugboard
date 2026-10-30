@@ -37,6 +37,9 @@ final class Store {
 	private(set) var agentCommand: [String] = []
 	/// Server icons from the daemon, by server name.
 	private(set) var icons: [String: NSImage] = [:]
+	/// Icons for registry entries, by the URL they were loaded from.
+	private(set) var siteIcons: [String: NSImage] = [:]
+	private var siteIconsAsked: Set<String> = []
 	/// Loaded traces, by trace id.
 	private(set) var traces: [String: Trace] = [:]
 	/// Each server's tools, loaded when its page opens.
@@ -104,6 +107,22 @@ final class Store {
 		guard let client, let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return }
 		if let data = try? await client.data("api/icons/\(encoded)"), let image = NSImage(data: data) {
 			icons[name] = image
+		}
+	}
+
+	/// A registry entry's icon: its own icon URL when it has one, else its site's icon via the daemon.
+	func loadSiteIcon(icon: String?, site: String?) async {
+		let key = icon ?? site ?? ""
+		guard !key.isEmpty, !siteIconsAsked.contains(key) else { return }
+		siteIconsAsked.insert(key)
+		if let icon, let url = URL(string: icon), url.scheme == "https",
+		   let (data, response) = try? await URLSession.shared.data(from: url),
+		   (response as? HTTPURLResponse)?.statusCode == 200, data.count < 1_000_000, let image = NSImage(data: data) {
+			siteIcons[key] = image
+			return
+		}
+		if let site, let client, let data = try? await client.data("api/site-icon", query: [URLQueryItem(name: "url", value: site)]), let image = NSImage(data: data) {
+			siteIcons[key] = image
 		}
 	}
 

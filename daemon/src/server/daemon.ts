@@ -17,7 +17,7 @@ import { beginSignIn, completeSignIn, type SignIn } from "../upstream/sign-in.ts
 import { decide, toolOffBy } from "../policy/policy.ts";
 import { serverStatus, serverStatuses } from "../upstream/status.ts";
 import { loadTrace, openTraces, resolveTrace, TraceNotFoundError, traceJson } from "../trace/query.ts";
-import { serverIcon, cachedIconDataUri } from "./icons.ts";
+import { cachedIconDataUri, serverIcon, siteIcon } from "./icons.ts";
 import { createPlugboardServer } from "./mcp.ts";
 import { cancelledPage, failurePage, finishingPage, startPage, successPage } from "./pages.ts";
 import { bearerMatches, ensureToken, healthProof } from "./token.ts";
@@ -211,6 +211,11 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 					};
 				}),
 			);
+		}
+		if (url.pathname === "/api/site-icon" && request.method === "GET") {
+			const icon = await siteIcon(url.searchParams.get("url") ?? "");
+			if (!icon) return json({ error: "no icon" }, 404);
+			return new Response(icon.data, { headers: { "content-type": icon.type, "cache-control": "private, max-age=3600" } });
 		}
 		const iconMatch = /^\/api\/icons\/([^/]+)$/.exec(url.pathname);
 		if (iconMatch && request.method === "GET") {
