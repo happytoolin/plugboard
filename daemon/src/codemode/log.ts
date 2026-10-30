@@ -15,6 +15,8 @@ export interface ExecutionRecord {
 	durationMs: number;
 	/** The first 2 KB of what the model saw. */
 	outputPreview: string;
+	/** OpenTelemetry trace id: `plug trace show <id>`. */
+	traceId?: string;
 }
 
 const KEEP_DAYS = 14;
@@ -28,19 +30,20 @@ export class ExecutionLog {
 				duration_ms integer not null, output_preview text not null
 			)`,
 			"create index executions_started on executions (started_at desc)",
+			"alter table executions add column trace_id text",
 		]);
 	}
 
 	add(record: ExecutionRecord): void {
 		this.db.run(
-			"insert into executions (id, kind, client, code, ok, error, calls, started_at, duration_ms, output_preview) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			[record.id, record.kind, record.client, record.code, record.ok ? 1 : 0, record.error ?? null, JSON.stringify(record.calls), record.startedAt, record.durationMs, record.outputPreview.slice(0, 2048)],
+			"insert into executions (id, kind, client, code, ok, error, calls, started_at, duration_ms, output_preview, trace_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			[record.id, record.kind, record.client, record.code, record.ok ? 1 : 0, record.error ?? null, JSON.stringify(record.calls), record.startedAt, record.durationMs, record.outputPreview.slice(0, 2048), record.traceId ?? null],
 		);
 		this.db.run("delete from executions where started_at < ?", [Date.now() - KEEP_DAYS * 86_400_000]);
 	}
 
 	recent(limit = 20): ExecutionRecord[] {
-		type Row = { id: string; kind: "execute" | "call"; client: string; code: string; ok: number; error: string | null; calls: string; started_at: number; duration_ms: number; output_preview: string };
+		type Row = { id: string; kind: "execute" | "call"; client: string; code: string; ok: number; error: string | null; calls: string; started_at: number; duration_ms: number; output_preview: string; trace_id: string | null };
 		return this.db
 			.query<Row, [number]>("select * from executions order by started_at desc limit ?")
 			.all(limit)
@@ -55,6 +58,7 @@ export class ExecutionLog {
 				startedAt: row.started_at,
 				durationMs: row.duration_ms,
 				outputPreview: row.output_preview,
+				...(row.trace_id ? { traceId: row.trace_id } : {}),
 			}));
 	}
 }

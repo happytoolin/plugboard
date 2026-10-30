@@ -41,6 +41,8 @@ export interface PlugConfig {
 	codemode: { timeoutMs: number; maxCalls: number; maxOutputTokens: number };
 	approvals: { channel: "auto" | "client" | "app" | "cli"; timeoutMs: number };
 	port: number;
+	/** OpenTelemetry traces: recorded in traces.db, optionally exported over OTLP. */
+	trace: { enabled: boolean; payloads: "none" | "preview" | "full"; retentionDays: number; otlpEndpoint?: string };
 }
 
 export const DEFAULTS = {
@@ -49,4 +51,5 @@ export const DEFAULTS = {
 	codemode: { timeoutMs: 60_000, maxCalls: 100, maxOutputTokens: 10_000 },
 	approvals: { channel: "auto", timeoutMs: 120_000 },
 	policy: { default: "auto" },
+	trace: { enabled: true, payloads: "preview", retentionDays: 7 },
 } as const;

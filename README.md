@@ -26,6 +26,36 @@ plug connect claude-code             # or: codex, cursor, pi, claude-desktop
 `install-local` replaces the binary by renaming a new file over it. Copying onto the installed
 binary in place makes macOS kill every later run of it (its code signature is cached per file).
 
+## Debugging with traces
+
+Every Plugboard process records OpenTelemetry spans and events in
+`~/Library/Application Support/Plugboard/traces.db`. Nothing leaves your Mac unless you set an
+OTLP endpoint.
+
+```sh
+plug trace                       # recent traces (--server linear, --errors, --slow 2s, --since 1h)
+plug trace show <id>             # one trace as a tree: trace id, span id, or execution id from plug log
+plug trace events -f             # follow health changes, approvals, reloads, sign-ins
+plug trace stats                 # calls, errors, p50 and p95 per tool
+plug trace inflight              # spans still open, and spans whose process died
+plug trace timeline --since 2m   # every process, in time order (for races)
+plug trace sql "select name, duration_us from spans order by start_us desc limit 5"
+```
+
+Config (`~/.config/plugboard/config.jsonc`):
+
+```jsonc
+"trace": {
+  "enabled": true,
+  "payloads": "preview",                    // none | preview (2 KB, masked) | full (64 KB, masked)
+  "retentionDays": 7,
+  "otlpEndpoint": "http://localhost:4318"   // optional: also send to Jaeger, Grafana, Honeycomb
+}
+```
+
+The standard `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, and `OTEL_SDK_DISABLED` variables
+work too. Agents that send `_meta.traceparent` get Plugboard's spans inside their own trace.
+
 ## Develop
 
 ```sh

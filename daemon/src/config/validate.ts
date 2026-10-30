@@ -12,7 +12,7 @@ export interface ValidationResult {
  */
 const SERVER_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,47}$/;
 const LEVELS: readonly string[] = ["allow", "ask", "deny"];
-const TOP_LEVEL = new Set(["$schema", "servers", "mcpServers", "policy", "codemode", "approvals", "port"]);
+const TOP_LEVEL = new Set(["$schema", "servers", "mcpServers", "policy", "codemode", "approvals", "port", "trace"]);
 /** Keys other clients put in `mcpServers` entries that mean nothing here. */
 const IGNORED_SERVER_KEYS = new Set(["type", "transport", "timeout", "autoApprove", "alwaysAllow", "description", "trust"]);
 
@@ -170,6 +170,19 @@ export function validateConfig(raw: unknown): ValidationResult {
 	const approvals = isRecord(root.approvals) ? root.approvals : {};
 	const channel = approvals.channel ?? DEFAULTS.approvals.channel;
 	if (!["auto", "client", "app", "cli"].includes(String(channel))) errors.push('approvals.channel must be "auto", "client", "app", or "cli"');
+	const traceRaw = isRecord(root.trace) ? root.trace : {};
+	if (root.trace !== undefined && !isRecord(root.trace)) errors.push("trace must be an object");
+	const payloads = traceRaw.payloads ?? DEFAULTS.trace.payloads;
+	if (!["none", "preview", "full"].includes(String(payloads))) errors.push('trace.payloads must be "none", "preview", or "full"');
+	if (traceRaw.enabled !== undefined && typeof traceRaw.enabled !== "boolean") errors.push("trace.enabled must be true or false");
+	let otlpEndpoint: string | undefined;
+	if (traceRaw.otlpEndpoint !== undefined) {
+		try {
+			otlpEndpoint = new URL(String(traceRaw.otlpEndpoint)).toString();
+		} catch {
+			errors.push("trace.otlpEndpoint must be a URL, e.g. http://localhost:4318");
+		}
+	}
 	const port = root.port ?? DEFAULTS.port;
 	if (typeof port !== "number" || !Number.isInteger(port) || port < 1024 || port > 65535) errors.push("port must be an integer from 1024 to 65535");
 
@@ -187,6 +200,12 @@ export function validateConfig(raw: unknown): ValidationResult {
 				timeoutMs: positiveInt(approvals.timeoutMs, DEFAULTS.approvals.timeoutMs, "approvals.timeoutMs", errors),
 			},
 			port: typeof port === "number" ? port : DEFAULTS.port,
+			trace: {
+				enabled: traceRaw.enabled !== false,
+				payloads: (["none", "preview", "full"].includes(String(payloads)) ? payloads : "preview") as PlugConfig["trace"]["payloads"],
+				retentionDays: positiveInt(traceRaw.retentionDays, DEFAULTS.trace.retentionDays, "trace.retentionDays", errors),
+				...(otlpEndpoint ? { otlpEndpoint } : {}),
+			},
 		},
 		errors,
 		warnings,

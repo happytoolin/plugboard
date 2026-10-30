@@ -5,7 +5,20 @@ import type { Catalog } from "../catalog/catalog.ts";
 import { toolSignature as signature } from "../catalog/signature.ts";
 import type { CatalogTool } from "../catalog/types.ts";
 import type { PlugConfig } from "../config/types.ts";
+import { context, type Span, SpanKind, SpanStatusCode } from "@opentelemetry/api";
 import { type Approver, decide, PolicyBlockedError } from "../policy/policy.ts";
+import { jsonBytes, payloadPreview } from "../trace/redact.ts";
+import {
+	ATTR_ERROR_TYPE,
+	ATTR_GEN_AI_OPERATION_NAME,
+	ATTR_GEN_AI_TOOL_CALL_ARGUMENTS,
+	ATTR_GEN_AI_TOOL_CALL_RESULT,
+	ATTR_GEN_AI_TOOL_NAME,
+	ATTR_MCP_METHOD_NAME,
+	GEN_AI_OPERATION_EXECUTE_TOOL,
+	PB,
+} from "../trace/semconv.ts";
+import { emitEvent, inSpan, payloadMode } from "../trace/telemetry.ts";
 import type { UpstreamPool } from "../upstream/pool.ts";
 import type { ExecutionLog } from "./log.ts";
 import { createSandbox } from "./sandbox.ts";
@@ -123,6 +136,14 @@ class Slots {
 		private readonly maxWaiting: number,
 	) {}
 
+	get activeCount(): number {
+		return this.active;
+	}
+
+	get waitingCount(): number {
+		return this.waiting.length;
+	}
+
 	async run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
 		if (signal?.aborted) throw new CancelledWhileQueued();
 		if (this.active >= this.size) {
@@ -162,6 +183,9 @@ function firstLine(text: string | undefined, max = 120): string {
 
 export class CodeRunner {
 	private slots = new Slots(MAX_CONCURRENT, MAX_QUEUED);
+	/** Upstream calls in flight, per server and in total: recorded on each call's span for race debugging. */
+	private inflight = new Map<string, number>();
+	private inflightTotal = 0;
 	private refs = new Map<string, { value: unknown; expiresAt: number }>();
 	/** `store()`/`load()` values per client, for the life of this process. */
 	private stores = new Map<string, Record<string, unknown>>();
@@ -184,12 +208,46 @@ export class CodeRunner {
 	 * output schema. Every path that reaches an upstream tool goes through here.
 	 */
 	async invoke(tool: CatalogTool, args: unknown, signal?: AbortSignal): Promise<CallToolResult> {
+		const serverInflight = (this.inflight.get(tool.server) ?? 0) + 1;
+		this.inflight.set(tool.server, serverInflight);
+		this.inflightTotal++;
+		const argsPreview = payloadPreview(args, payloadMode());
+		try {
+			return await inSpan(
+				`tools/call ${tool.name}`,
+				{
+					kind: SpanKind.CLIENT,
+					attributes: {
+						[ATTR_MCP_METHOD_NAME]: "tools/call",
+						[ATTR_GEN_AI_OPERATION_NAME]: GEN_AI_OPERATION_EXECUTE_TOOL,
+						[ATTR_GEN_AI_TOOL_NAME]: tool.name,
+						[PB.server]: tool.server,
+						[PB.toolId]: tool.id,
+						[PB.inflightServer]: serverInflight,
+						[PB.inflightTotal]: this.inflightTotal,
+						[PB.argsBytes]: jsonBytes(args),
+						...(argsPreview ? { [ATTR_GEN_AI_TOOL_CALL_ARGUMENTS]: argsPreview } : {}),
+					},
+				},
+				(span) => this.invokeNow(tool, args, signal, span),
+			);
+		} finally {
+			this.inflight.set(tool.server, (this.inflight.get(tool.server) ?? 1) - 1);
+			this.inflightTotal--;
+		}
+	}
+
+	private async invokeNow(tool: CatalogTool, args: unknown, signal: AbortSignal | undefined, span: Span): Promise<CallToolResult> {
 		const decision = decide(this.deps.config(), tool);
+		span.setAttributes({ [PB.policyLevel]: decision.level, [PB.policyReason]: decision.reason });
 		if (decision.level === "deny") {
 			throw new PolicyBlockedError(tool.id, decision, `To allow it: plug policy set ${tool.id} allow`);
 		}
 		if (decision.level === "ask") {
+			const asked = performance.now();
 			const approved = this.deps.approver ? await this.deps.approver(tool, args, decision) : false;
+			span.setAttributes({ [PB.approved]: approved, [PB.approvalMs]: Math.round(performance.now() - asked) });
+			emitEvent("plugboard.approval", { [PB.toolId]: tool.id, [PB.server]: tool.server, [PB.approved]: approved, [PB.policyReason]: decision.reason });
 			if (!approved) {
 				throw new PolicyBlockedError(
 					tool.id,
@@ -201,6 +259,13 @@ export class CodeRunner {
 		const connection = this.deps.pool.get(tool.server);
 		if (!connection) throw new Error(`Server ${tool.server} is not configured`);
 		const result = await connection.callTool(tool.name, (args ?? {}) as Record<string, unknown>, signal ? { signal } : {});
+		const resultPreview = payloadPreview(result.structuredContent ?? result.content, payloadMode());
+		span.setAttributes({ [PB.isError]: result.isError === true, [PB.resultBytes]: jsonBytes(result), ...(resultPreview ? { [ATTR_GEN_AI_TOOL_CALL_RESULT]: resultPreview } : {}) });
+		// MCP conventions: a tool result with isError is a failed call, error.type "tool_error".
+		if (result.isError) {
+			span.setStatus({ code: SpanStatusCode.ERROR, message: "tool returned isError" });
+			span.setAttribute(ATTR_ERROR_TYPE, "tool_error");
+		}
 		if (!result.isError && !tool.outputSchema) {
 			try {
 				this.deps.shapes.record(tool.id, tool.hash, unwrapResult(result, tool.id));
@@ -263,21 +328,45 @@ export class CodeRunner {
 	}
 
 	async execute(source: string, options: ExecuteOptions): Promise<ExecuteOutcome> {
-		try {
-			return await this.slots.run(() => this.executeNow(source, options), options.signal);
-		} catch (error) {
-			if (!(error instanceof CancelledWhileQueued)) throw error;
-			return { ok: false, text: "Script cancelled before it started", images: [], executionId: "" };
-		}
+		const queuedAt = performance.now();
+		const code = payloadPreview(source, payloadMode());
+		const attributes = { [PB.client]: options.client, [PB.queueDepth]: this.slots.waitingCount, [PB.slotsActive]: this.slots.activeCount, ...(code ? { [PB.code]: code } : {}) };
+		return inSpan("codemode execute", { attributes }, async (span) => {
+			try {
+				return await this.slots.run(() => {
+					span.setAttribute(PB.queueMs, Math.round(performance.now() - queuedAt));
+					return this.executeNow(source, options, span);
+				}, options.signal);
+			} catch (error) {
+				if (!(error instanceof CancelledWhileQueued)) throw error;
+				span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+				span.setAttribute(ATTR_ERROR_TYPE, "cancelled");
+				return { ok: false, text: "Script cancelled before it started", images: [], executionId: "" };
+			}
+		});
 	}
 
-	private async executeNow(source: string, options: ExecuteOptions): Promise<ExecuteOutcome> {
+	private async executeNow(source: string, options: ExecuteOptions, span: Span): Promise<ExecuteOutcome> {
 		const executionId = `x_${randomBytes(6).toString("hex")}`;
+		span.setAttribute(PB.executionId, executionId);
+		// Tool calls arrive from the sandbox worker; parent them on this span explicitly.
+		const scriptContext = context.active();
 		const startedAt = Date.now();
 		const limits = this.deps.config().codemode;
 		const calls: { id: string; ok: boolean; ms: number }[] = [];
 		const finish = (outcome: Omit<ExecuteOutcome, "executionId">, error?: string): ExecuteOutcome => {
+			span.setAttributes({
+				[PB.calls]: calls.length,
+				[PB.outputChars]: outcome.text.length,
+				[PB.truncated]: outcome.resultRef !== undefined,
+				...(outcome.resultRef ? { [PB.resultRef]: outcome.resultRef } : {}),
+			});
+			if (!outcome.ok) {
+				span.setStatus({ code: SpanStatusCode.ERROR, message: error ?? "script failed" });
+				span.setAttribute(ATTR_ERROR_TYPE, error === "timeout" || error === "cancelled" ? error : "script_error");
+			}
 			this.deps.log.add({
+				traceId: span.spanContext().traceId,
 				id: executionId,
 				kind: "execute",
 				client: options.client,
@@ -326,7 +415,7 @@ export class CodeRunner {
 				deadline.callStarted();
 				const started = performance.now();
 				try {
-					const value = unwrapResult(await this.invoke(tool, args, signal), tool.id);
+					const value = unwrapResult(await context.with(scriptContext, () => this.invoke(tool, args, signal)), tool.id);
 					calls.push({ id: tool.id, ok: true, ms: Math.round(performance.now() - started) });
 					return value;
 				} catch (error) {

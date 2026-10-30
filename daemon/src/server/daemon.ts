@@ -6,7 +6,10 @@ import {
 	localhostAllowedOrigins,
 	originValidationResponse,
 } from "@modelcontextprotocol/server";
+import { ROOT_CONTEXT, SpanKind, SpanStatusCode } from "@opentelemetry/api";
 import pkg from "../../package.json" with { type: "json" };
+import { ATTR_HTTP_REQUEST_METHOD, ATTR_HTTP_RESPONSE_STATUS_CODE, ATTR_MCP_METHOD_NAME, ATTR_URL_PATH, PB } from "../trace/semconv.ts";
+import { emitEvent, extractContext, inSpan } from "../trace/telemetry.ts";
 import { Context } from "../cli/context.ts";
 import { refreshServer } from "../cli/servers.ts";
 import { loadConfig, watchConfig } from "../config/file.ts";
@@ -83,7 +86,10 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			if (entry && Date.now() - entry.fetchedAt < ttl) continue;
 			if (stopped) return;
 			const outcome = await refreshServer(ctx, name);
-			if (!outcome.ok) console.error(`[refresh] ${name}: ${outcome.error}`);
+			if (!outcome.ok) {
+				console.error(`[refresh] ${name}: ${outcome.error}`);
+				emitEvent("plugboard.catalog.refresh_failed", { [PB.server]: name, message: outcome.error ?? "" }, "warn");
+			}
 		}
 	};
 
@@ -133,6 +139,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 					}
 				}
 				flows.set(id, { id, signIn, status: "pending", createdAt: Date.now() });
+				emitEvent("plugboard.auth.started", { [PB.server]: signIn.server, flow: id });
 				return json({ flowId: id, authorizationUrl: signIn.authorizationUrl.href });
 			} catch (error) {
 				return json({ error: error instanceof Error ? error.message : String(error) }, 400);
@@ -156,6 +163,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 		if (providerError || !code) {
 			flow.status = "error";
 			flow.error = url.searchParams.get("error_description") ?? providerError ?? "no authorization code";
+			emitEvent("plugboard.auth.failed", { [PB.server]: flow.signIn.server, flow: flow.id, message: flow.error }, "warn");
 			return page("Sign-in failed", escape(flow.error));
 		}
 		try {
@@ -164,6 +172,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			const outcome = await completeSignIn(ctx, flow.signIn, { code, ...(iss ? { iss } : {}) });
 			flow.status = "done";
 			if (outcome.tools !== undefined) flow.tools = outcome.tools;
+			emitEvent("plugboard.auth.completed", { [PB.server]: flow.signIn.server, flow: flow.id, [PB.toolCount]: outcome.tools ?? 0 });
 			return page(`Signed in to ${escape(flow.signIn.server)}`, "You can close this tab and go back to the terminal.");
 		} catch (error) {
 			flow.status = "error";
@@ -188,11 +197,25 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			}
 			if (url.pathname === "/oauth/callback") return callback(url);
 			if (!bearerMatches(request.headers.get("authorization"), token)) {
+				emitEvent("plugboard.http.unauthorized", { [ATTR_URL_PATH]: url.pathname }, "warn");
 				return json({ error: "Missing or wrong bearer token (see ~/Library/Application Support/Plugboard/token)" }, 401);
 			}
-			if (url.pathname === "/mcp") return mcp.fetch(request);
-			if (url.pathname.startsWith("/api/")) return api(request, url);
-			return json({ error: "not found" }, 404);
+			// One server span per request, continuing the caller's trace (the bridge sends traceparent).
+			const mcpMethod = request.headers.get("mcp-method");
+			return inSpan(
+				`${request.method} ${url.pathname}`,
+				{
+					kind: SpanKind.SERVER,
+					parent: extractContext(request.headers, ROOT_CONTEXT),
+					attributes: { [ATTR_HTTP_REQUEST_METHOD]: request.method, [ATTR_URL_PATH]: url.pathname, ...(mcpMethod ? { [ATTR_MCP_METHOD_NAME]: mcpMethod } : {}) },
+				},
+				async (span) => {
+					const response = url.pathname === "/mcp" ? await mcp.fetch(request) : url.pathname.startsWith("/api/") ? await api(request, url) : json({ error: "not found" }, 404);
+					span.setAttribute(ATTR_HTTP_RESPONSE_STATUS_CODE, response.status);
+					if (response.status >= 500) span.setStatus({ code: SpanStatusCode.ERROR, message: `HTTP ${response.status}` });
+					return response;
+				},
+			);
 		},
 	});
 
@@ -200,21 +223,25 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 		const next = await loadConfig(ctx.path);
 		if (next.errors.length) {
 			console.error(`[config] not applied, the file has errors:\n  ${next.errors.join("\n  ")}`);
+			emitEvent("plugboard.config.rejected", { errors: next.errors.join("; ") }, "error");
 			return;
 		}
 		ctx.reloadConfig(next);
 		console.error(`[config] reloaded: ${Object.keys(next.config.servers).length} servers`);
+		emitEvent("plugboard.config.reloaded", { servers: Object.keys(next.config.servers).length });
 		void refreshStale();
 	});
 	const timer = setInterval(() => void refreshStale(), REFRESH_EVERY_MS);
 	const firstRefresh = setTimeout(() => void refreshStale(), 1_000);
 	console.error(`[plug] daemon ${pkg.version} listening on http://127.0.0.1:${server.port} (pid ${process.pid})`);
+	emitEvent("plugboard.daemon.started", { port: server.port ?? port, version: pkg.version });
 
 	return {
 		port: server.port ?? port,
 		token,
 		async stop() {
 			stopped = true;
+			emitEvent("plugboard.daemon.stopping", {});
 			clearInterval(timer);
 			clearTimeout(firstRefresh);
 			stopWatching();

@@ -1,5 +1,20 @@
 import { Server, type ServerContext } from "@modelcontextprotocol/server";
+import { context, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import pkg from "../../package.json" with { type: "json" };
+import {
+	ATTR_ERROR_TYPE,
+	ATTR_GEN_AI_OPERATION_NAME,
+	ATTR_GEN_AI_TOOL_NAME,
+	ATTR_JSONRPC_REQUEST_ID,
+	ATTR_MCP_METHOD_NAME,
+	ATTR_MCP_PROTOCOL_VERSION,
+	ATTR_NETWORK_TRANSPORT,
+	GEN_AI_OPERATION_EXECUTE_TOOL,
+	NETWORK_TRANSPORT_PIPE,
+	NETWORK_TRANSPORT_TCP,
+	PB,
+} from "../trace/semconv.ts";
+import { extractContext, inSpan } from "../trace/telemetry.ts";
 import type { Catalog } from "../catalog/catalog.ts";
 import type { CodeRunner } from "../codemode/runner.ts";
 import type { ExecutionLog } from "../codemode/log.ts";
@@ -127,9 +142,33 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 		{ capabilities: { tools: {} }, instructions: serverInstructions(deps.config(), deps.catalog) },
 	);
 
-	server.setRequestHandler("tools/list", async () => ({ tools: TOOL_DEFINITIONS.map((tool) => ({ ...tool })) as never }));
+	/**
+	 * MCP server spans (OpenTelemetry MCP conventions). Over HTTP the daemon's request span is already
+	 * active and carries the caller's traceparent; on stdio, a client's `_meta.traceparent` starts the trace.
+	 */
+	const spanFor = (ctx: ServerContext, method: string, tool?: string) => {
+		const envelope = ctx.mcpReq.envelope as Record<string, unknown> | undefined;
+		const parent = trace.getActiveSpan() ? context.active() : extractContext(ctx.mcpReq._meta as Record<string, unknown> | undefined);
+		const version = envelope?.["io.modelcontextprotocol/protocolVersion"];
+		return {
+			kind: SpanKind.SERVER,
+			parent,
+			attributes: {
+				[ATTR_MCP_METHOD_NAME]: method,
+				[ATTR_JSONRPC_REQUEST_ID]: String(ctx.mcpReq.id),
+				[ATTR_NETWORK_TRANSPORT]: ctx.http?.req ? NETWORK_TRANSPORT_TCP : NETWORK_TRANSPORT_PIPE,
+				[PB.client]: clientName(server, ctx),
+				...(typeof version === "string" ? { [ATTR_MCP_PROTOCOL_VERSION]: version } : {}),
+				...(tool ? { [ATTR_GEN_AI_TOOL_NAME]: tool, [ATTR_GEN_AI_OPERATION_NAME]: GEN_AI_OPERATION_EXECUTE_TOOL } : {}),
+			},
+		};
+	};
 
-	server.setRequestHandler("tools/call", async (request, ctx) => {
+	server.setRequestHandler("tools/list", (_request, ctx) =>
+		inSpan("tools/list", spanFor(ctx, "tools/list"), async () => ({ tools: TOOL_DEFINITIONS.map((tool) => ({ ...tool })) as never })),
+	);
+
+	const handleToolCall = async (request: { params: { name: string; arguments?: Record<string, unknown> } }, ctx: ServerContext) => {
 		const { name } = request.params;
 		const args = (request.params.arguments ?? {}) as Record<string, unknown>;
 		const signal = ctx.mcpReq.signal;
@@ -165,7 +204,19 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 		} catch (error) {
 			return textResult(error instanceof Error ? error.message : String(error), true);
 		}
-	});
+	};
+
+	server.setRequestHandler("tools/call", (request, ctx) =>
+		inSpan(`tools/call ${request.params.name}`, spanFor(ctx, "tools/call", request.params.name), async (span) => {
+			const result = await handleToolCall(request as never, ctx);
+			// MCP conventions: an isError result is a failed call with error.type "tool_error".
+			if (result.isError) {
+				span.setStatus({ code: SpanStatusCode.ERROR, message: "tool returned isError" });
+				span.setAttribute(ATTR_ERROR_TYPE, "tool_error");
+			}
+			return result as never;
+		}),
+	);
 
 	return server;
 }

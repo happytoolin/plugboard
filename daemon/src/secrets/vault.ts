@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { chmod, mkdir, open, rename, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { stateDir } from "../paths.ts";
+import { emitEvent } from "../trace/telemetry.ts";
 import { readSecret, writeSecret } from "./keychain.ts";
 
 /**
@@ -75,7 +76,9 @@ export class Vault {
 	private async withLock<T>(task: () => Promise<T>): Promise<T> {
 		const lock = `${this.file}.lock`;
 		await mkdir(join(this.file, ".."), { recursive: true, mode: 0o700 });
-		const deadline = Date.now() + LOCK_WAIT_MS;
+		const started = Date.now();
+		const deadline = started + LOCK_WAIT_MS;
+		let staleRemoved = false;
 		for (;;) {
 			try {
 				const handle = await open(lock, "wx", 0o600);
@@ -85,11 +88,18 @@ export class Vault {
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 				const age = await stat(lock).then((s) => Date.now() - s.mtimeMs, () => 0);
-				if (age > STALE_LOCK_MS) await unlink(lock).catch(() => undefined);
-				else if (Date.now() > deadline) throw new Error(`The vault is locked by another process (${lock})`);
-				else await Bun.sleep(25);
+				if (age > STALE_LOCK_MS) {
+					staleRemoved = true;
+					await unlink(lock).catch(() => undefined);
+				} else if (Date.now() > deadline) {
+					emitEvent("plugboard.vault.lock_timeout", { waited_ms: Date.now() - started }, "error");
+					throw new Error(`The vault is locked by another process (${lock})`);
+				} else await Bun.sleep(25);
 			}
 		}
+		// Contention between processes is what this lock exists for; make it visible when it happens.
+		const waited = Date.now() - started;
+		if (waited > 50 || staleRemoved) emitEvent("plugboard.vault.lock_wait", { waited_ms: waited, stale_lock_removed: staleRemoved }, "warn");
 		try {
 			return await task();
 		} finally {

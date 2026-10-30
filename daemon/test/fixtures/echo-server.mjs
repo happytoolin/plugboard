@@ -1,5 +1,7 @@
 // stdio MCP fixture for daemon tests. argv[2]: "legacy" (initialize) or "modern" (server/discover).
 // Tools: echo_echo (text; its name repeats the server name on purpose), add (structured result), fail (isError).
+// ECHO_META_LOG=path: append each tools/call _meta as a JSON line (trace propagation tests).
+import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const era = process.argv[2] ?? "legacy";
@@ -21,6 +23,7 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
 	const message = JSON.parse(line);
 	if (!("id" in message)) continue;
 	const { id, method, params } = message;
+	if (method === "tools/call" && process.env.ECHO_META_LOG) appendFileSync(process.env.ECHO_META_LOG, `${JSON.stringify(params._meta ?? {})}\n`);
 	const reply = (result) => send({ jsonrpc: "2.0", id, result: complete(result) });
 	if (method === "server/discover" && era === "modern") {
 		reply({ supportedVersions: ["2026-07-28"], capabilities: { tools: {} }, _meta: { "io.modelcontextprotocol/serverInfo": { name: "echo", version: "1" } } });

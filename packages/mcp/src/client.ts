@@ -115,6 +115,11 @@ export interface McpRequestOptions {
 	signal?: AbortSignal;
 	timeoutMs?: number;
 	onProgress?: (progress: ProgressNotification) => void;
+	/**
+	 * Extra `_meta` entries for this request, such as OpenTelemetry `traceparent` / `tracestate` /
+	 * `baggage` (reserved unprefixed by 2026-07-28). Plugboard fork addition.
+	 */
+	meta?: Record<string, unknown>;
 }
 
 /**
@@ -831,10 +836,11 @@ export class McpClient {
 		const id = this.nextRequestId++;
 		internal.onId?.(id);
 		const progressToken = options.onProgress ? id : undefined;
+		const extraMeta = { ...options.meta, ...(progressToken === undefined ? {} : { progressToken }) };
 		let requestParams =
-			progressToken === undefined
+			Object.keys(extraMeta).length === 0
 				? params
-				: { ...params, _meta: { ...(isObject(params?._meta) ? params._meta : {}), progressToken } };
+				: { ...params, _meta: { ...(isObject(params?._meta) ? params._meta : {}), ...extraMeta } };
 		// Modern era: every request carries the protocol version, client info, and capabilities.
 		if (this.envelope && this.eraValue === "modern") requestParams = withEnvelope(requestParams, this.envelope);
 		const headers = internal.headers ?? this.modernHeaders(method, requestParams);

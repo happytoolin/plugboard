@@ -28,6 +28,12 @@ Status: v2, 2026-10-30. Decisions confirmed.
   - `plug mcp` relays to the daemon when it runs, so client configs hold no token.
   - `plug connect` for Claude Code, Codex, Cursor, Pi and Claude Desktop, with backups and `--undo`.
   - Not done: `plug import`. Your clients only list Executor, so there is nothing to import yet.
+- **Tracing done** (OpenTelemetry, pulled forward for debugging):
+  - Every process (daemon, `plug mcp`, CLI commands) records standard OTel spans and log events in `traces.db` (SQLite, OTLP data model, 7 days).
+  - Spans are written when they start and when they end, so hangs show as open spans and crashes as spans whose process is gone.
+  - W3C trace context flows from the agent (`_meta.traceparent`) through the bridge and daemon (HTTP `traceparent`) to upstream servers (`_meta.traceparent`, SEP-414).
+  - Attribute names follow the OTel MCP and GenAI conventions. Argument and result previews are masked and capped (`trace.payloads`: none, preview, full).
+  - `plug trace ls|show|events|stats|inflight|timeline|sql|clear`. Optional OTLP export to Jaeger or Grafana (`trace.otlpEndpoint`).
 - **Your config:** 11 servers in `~/.config/plugboard/config.jsonc`.
   - Linear, AWS and Chrome DevTools work today.
   - The others need `plug auth <name>`.
@@ -38,7 +44,7 @@ Status: v2, 2026-10-30. Decisions confirmed.
 | Topic | Decision |
 |---|---|
 | Name | **Plugboard**, CLI `plug`. |
-| Audience | Personal tool first, open source later. So: MIT license and a clean repo from day one, no telemetry. Notarization, DMG, and Homebrew wait until the public release. |
+| Audience | Personal tool first, open source later. So: MIT license and a clean repo from day one, no telemetry sent anywhere (traces stay in a local file unless you set an OTLP endpoint). Notarization, DMG, and Homebrew wait until the public release. |
 | Sources | MCP servers only. |
 | Import | Only from MCP clients (Claude Code, Cursor, Codex, Pi, Claude Desktop, VS Code, Windsurf, OpenCode). No Executor import. |
 | MCP client | Fork Pi's `@earendil-works/pi-mcp` into `packages/mcp` and update it to the 2026-07-28 spec, keeping 2025-11-25 working ([§7a](#7a-the-pi-mcp-fork)). |

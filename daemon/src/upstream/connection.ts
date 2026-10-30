@@ -11,7 +11,11 @@ import {
 	type Tool,
 } from "@plugboard/mcp";
 import { adaptOAuthProvider, McpOAuthAuthorizationRequiredError, McpOAuthProvider } from "@plugboard/mcp/oauth";
+import { randomBytes } from "node:crypto";
+import { SpanKind } from "@opentelemetry/api";
 import pkg from "../../package.json" with { type: "json" };
+import { ATTR_MCP_METHOD_NAME, ATTR_MCP_PROTOCOL_VERSION, ATTR_NETWORK_TRANSPORT, NETWORK_TRANSPORT_PIPE, NETWORK_TRANSPORT_TCP, PB } from "../trace/semconv.ts";
+import { activeSpan, emitEvent, injectContext, inSpan } from "../trace/telemetry.ts";
 import type { HttpServerConfig, ServerConfig, StdioServerConfig } from "../config/types.ts";
 import { vaultOAuthStore } from "../secrets/oauth-store.ts";
 import type { SecretResolver } from "../secrets/resolve.ts";
@@ -77,6 +81,8 @@ export class UpstreamConnection {
 	private idleTimer: ReturnType<typeof setTimeout> | undefined;
 	private transport: McpTransport | undefined;
 	private healthValue: Health;
+	/** Changes on every (re)connect, so traces show which connection served a call. */
+	private connectionIdValue: string | undefined;
 
 	constructor(
 		readonly name: string,
@@ -93,6 +99,10 @@ export class UpstreamConnection {
 	/** Recent stderr of a stdio server, for diagnosing startup failures. */
 	get stderr(): string {
 		return this.transport instanceof StdioTransport ? this.transport.stderr : "";
+	}
+
+	get connectionId(): string | undefined {
+		return this.connectionIdValue;
 	}
 
 	get instructions(): string | undefined {
@@ -115,27 +125,34 @@ export class UpstreamConnection {
 	}
 
 	async listTools(options: { ignoreBackoff?: boolean } = {}): Promise<{ tools: Tool[]; ttlMs?: number }> {
-		const client = await this.client(options);
-		const tools = await client.listTools();
-		this.touch();
-		const ttlMs = client.cacheHints("tools/list")?.ttlMs;
-		return { tools, ...(ttlMs === undefined ? {} : { ttlMs }) };
+		return inSpan("tools/list", { kind: SpanKind.CLIENT, attributes: { [ATTR_MCP_METHOD_NAME]: "tools/list", [PB.server]: this.name } }, async (span) => {
+			const client = await this.client(options);
+			span.setAttribute(PB.connectionId, this.connectionIdValue ?? "");
+			const tools = await client.listTools({ meta: injectContext() });
+			this.touch();
+			const ttlMs = client.cacheHints("tools/list")?.ttlMs;
+			span.setAttribute(PB.toolCount, tools.length);
+			return { tools, ...(ttlMs === undefined ? {} : { ttlMs }) };
+		});
 	}
 
 	/** Never retried: a call that failed midway may already have had side effects. */
 	async callTool(name: string, args: Record<string, unknown>, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<CallToolResult> {
 		const client = await this.client();
 		this.touch();
+		activeSpan()?.setAttributes({ [PB.connectionId]: this.connectionIdValue ?? "", [PB.era]: client.era ?? "", [ATTR_MCP_PROTOCOL_VERSION]: client.protocolVersion ?? "" });
 		try {
-			return await client.callTool(name, args, options);
+			// The caller span (the runner's tools/call) continues on the upstream server: _meta.traceparent.
+			return await client.callTool(name, args, { ...options, meta: injectContext() });
 		} finally {
 			this.touch();
 		}
 	}
 
-	async close(): Promise<void> {
+	async close(reason = "closed"): Promise<void> {
 		clearTimeout(this.idleTimer);
 		const client = this.clientValue;
+		if (client) emitEvent("plugboard.upstream.closed", { [PB.server]: this.name, [PB.connectionId]: this.connectionIdValue ?? "", reason });
 		this.clientValue = undefined;
 		this.transport = undefined;
 		await client?.close().catch(() => undefined);
@@ -149,31 +166,67 @@ export class UpstreamConnection {
 	}
 
 	private setHealth(health: Omit<Health, "since">): void {
+		const from = this.healthValue?.state;
 		this.healthValue = { ...health, since: Date.now() };
 		this.deps.onHealth?.(this.name, this.healthValue);
+		if (from === health.state) return;
+		emitEvent(
+			"plugboard.upstream.health",
+			{
+				[PB.server]: this.name,
+				[PB.healthFrom]: from ?? "",
+				[PB.healthTo]: health.state,
+				...(health.message ? { message: health.message } : {}),
+				// stderr stays local: traces never reach the model.
+				...(health.detail ? { detail: health.detail } : {}),
+			},
+			health.state === "error" || health.state === "needs-auth" ? "warn" : "info",
+		);
 	}
 
 	/** Stdio servers stop after `idleTimeoutMs` without calls; remote ones hold nothing worth freeing. */
 	private touch(): void {
 		if (this.config.kind !== "stdio") return;
 		clearTimeout(this.idleTimer);
-		this.idleTimer = setTimeout(() => void this.close(), this.config.idleTimeoutMs);
+		this.idleTimer = setTimeout(() => void this.close("idle"), this.config.idleTimeoutMs);
 		this.idleTimer.unref?.();
 	}
 
-	private async connect(): Promise<McpClient> {
-		this.setHealth({ state: "connecting" });
+	private connect(): Promise<McpClient> {
 		const cached = this.deps.eraCache.mode(this.name, this.config);
+		return inSpan(
+			`connect ${this.name}`,
+			{
+				kind: SpanKind.CLIENT,
+				attributes: {
+					[PB.server]: this.name,
+					[PB.negotiation]: typeof cached === "object" ? `modern ${cached.modern}` : cached,
+					[ATTR_NETWORK_TRANSPORT]: this.config.kind === "stdio" ? NETWORK_TRANSPORT_PIPE : NETWORK_TRANSPORT_TCP,
+				},
+			},
+			(span) => this.connectNow(cached, span),
+		);
+	}
+
+	private async connectNow(cached: NegotiationMode, span: import("@opentelemetry/api").Span): Promise<McpClient> {
+		this.setHealth({ state: "connecting" });
 		try {
 			const client = await this.connectWith(cached).catch(async (error) => {
 				if (isAuthError(error) || cached === "auto") throw error;
 				// The cached era no longer works: forget it and probe again.
 				this.deps.eraCache.forget(this.name);
+				span.addEvent("era cache stale; probing again", { [PB.negotiation]: "auto" });
 				return this.connectWith("auto");
 			});
 			this.clientValue = client;
+			const connectionId = randomBytes(4).toString("hex");
+			this.connectionIdValue = connectionId;
+			const stdio = this.transport instanceof StdioTransport ? this.transport : undefined;
+			span.setAttributes({ [PB.connectionId]: connectionId, [PB.era]: client.era ?? "legacy", [ATTR_MCP_PROTOCOL_VERSION]: client.protocolVersion ?? "", ...(stdio?.pid ? { [PB.stdioPid]: stdio.pid } : {}) });
 			client.onClose(() => {
 				if (this.clientValue !== client) return;
+				// Not closed by us: the server process exited or the connection dropped.
+				emitEvent("plugboard.upstream.dropped", { [PB.server]: this.name, [PB.connectionId]: connectionId, ...(stdio ? { [PB.stdioPid]: stdio.pid ?? 0, detail: stdio.stderr.trim().split("\n").slice(-5).join(" | ").slice(0, 1000) } : {}) }, "warn");
 				this.clientValue = undefined;
 				if (this.healthValue.state === "ok") this.setHealth({ state: "sleeping" });
 			});

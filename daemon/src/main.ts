@@ -21,6 +21,8 @@ Tools
   plug call <tool> ['{json}'|-]   call one tool (--timeout 30s)
   plug run <file.js | ->          run a code-mode script: await tools.<id>(args), text(), return
   plug log [-n 20]                recent scripts and calls
+  plug trace [ls|show|events|stats|inflight|timeline|sql]
+                                  OpenTelemetry traces of everything above, for debugging (plug trace help)
 
 Agents
   plug connect [client]           add Plugboard to Claude Code, Codex, Cursor, Pi, Claude Desktop (--undo)
@@ -55,6 +57,7 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
 	connect: async () => (await import("./cli/connect.ts")).connectCommand,
 	run: async () => (await import("./cli/mcp.ts")).runCommand,
 	log: async () => (await import("./cli/mcp.ts")).logCommand,
+	trace: async () => (await import("./cli/trace.ts")).traceCommand,
 };
 const ALIASES: Record<string, string> = { list: "ls", status: "ls", remove: "rm", search: "tools" };
 
@@ -102,8 +105,15 @@ async function main(argv: string[]): Promise<number> {
 	}
 	const { Context } = await import("./cli/context.ts");
 	const ctx = new Context(json, config);
+	const telemetry = await startTelemetry(name, args, ctx.path);
 	try {
-		return await (await load())(ctx, first === undefined ? [] : args);
+		const command = await load();
+		const commandArgs = first === undefined ? [] : args;
+		// Long-lived processes trace per request; everything else is one trace per command.
+		if (telemetry.role !== "cli") return await command(ctx, commandArgs);
+		const { inSpan } = await import("./trace/telemetry.ts");
+		const { PB } = await import("./trace/semconv.ts");
+		return await inSpan(`plug ${name}`, { root: true, attributes: { [PB.command]: name } }, () => command(ctx, commandArgs));
 	} catch (error) {
 		if (error instanceof UsageError || error instanceof ConfigError) {
 			console.error(error.message);
@@ -114,7 +124,22 @@ async function main(argv: string[]): Promise<number> {
 		return 1;
 	} finally {
 		await ctx.close();
+		await telemetry.shutdown();
 	}
+}
+
+/**
+ * OpenTelemetry for this process, set up from the config's `trace` section. The role tells processes
+ * apart in traces.db: the daemon, `plug mcp` (bridge or standalone), or a one-shot CLI command.
+ */
+async function startTelemetry(name: string, args: string[], configPath: string): Promise<{ role: string; shutdown: () => Promise<void> }> {
+	const role = name === "daemon" && args[0] === "run" ? "daemon" : name === "mcp" ? "mcp" : "cli";
+	const { loadConfig } = await import("./config/file.ts");
+	const { initTelemetry, shutdownTelemetry } = await import("./trace/telemetry.ts");
+	const { config } = await loadConfig(configPath);
+	// Reading traces should not add traces of its own.
+	initTelemetry({ role, ...config.trace, ...(name === "trace" ? { enabled: false } : {}) });
+	return { role, shutdown: shutdownTelemetry };
 }
 
 process.exitCode = await main(process.argv.slice(2));

@@ -3,6 +3,8 @@ import { removeServer, setServer } from "../config/file.ts";
 import { readAccessToken } from "../secrets/oauth-store.ts";
 import { secretAccount, secretNames } from "../secrets/resolve.ts";
 import { vault } from "../secrets/vault.ts";
+import { PB } from "../trace/semconv.ts";
+import { inSpan, recordError } from "../trace/telemetry.ts";
 import { UpstreamUnavailableError } from "../upstream/connection.ts";
 import { flag, pairs, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
@@ -27,7 +29,22 @@ export interface RefreshOutcome {
 }
 
 /** Connect, list tools, and store them in the catalog. */
-export async function refreshServer(ctx: Context, name: string): Promise<RefreshOutcome> {
+export function refreshServer(ctx: Context, name: string): Promise<RefreshOutcome> {
+	return inSpan("plugboard.catalog.refresh", { attributes: { [PB.server]: name } }, async (span) => {
+		const outcome = await refreshNow(ctx, name);
+		if (outcome.ok) {
+			span.setAttributes({
+				[PB.toolCount]: outcome.tools ?? 0,
+				[PB.toolsAdded]: outcome.added?.length ?? 0,
+				[PB.toolsRemoved]: outcome.removed?.length ?? 0,
+				[PB.toolsChanged]: outcome.changed?.length ?? 0,
+			});
+		} else recordError(span, new Error(outcome.error ?? "refresh failed"), "refresh_failed");
+		return outcome;
+	});
+}
+
+async function refreshNow(ctx: Context, name: string): Promise<RefreshOutcome> {
 	const connection = (await ctx.pool()).get(name);
 	if (!connection) return { server: name, ok: false, error: "no such server" };
 	if (!connection.config.enabled) return { server: name, ok: false, error: "disabled" };

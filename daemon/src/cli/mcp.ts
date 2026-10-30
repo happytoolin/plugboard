@@ -63,9 +63,10 @@ export async function logCommand(ctx: Context, argv: string[]): Promise<number> 
 							r.ok ? "ok" : `failed${r.error ? `: ${r.error.slice(0, 40)}` : ""}`,
 							`${r.durationMs}ms`,
 							`${r.calls.length} call${r.calls.length === 1 ? "" : "s"}`,
+							r.traceId?.slice(0, 8) ?? "",
 							r.code.replace(/\s+/g, " ").slice(0, 60),
 						]),
-						["WHEN", "KIND", "CLIENT", "RESULT", "TIME", "CALLS", "CODE"],
+						["WHEN", "KIND", "CLIENT", "RESULT", "TIME", "CALLS", "TRACE", "CODE"],
 					)
 				: "Nothing has run yet.",
 		records,
