@@ -25,6 +25,8 @@ plug connect claude-code             # or: codex, cursor, pi, claude-desktop
 plug import                          # list servers already set up in other clients; plug import --all adds them
 ```
 
+Find servers in the official MCP Registry with `plug discover [query]`, and add one with `plug discover add <registry name>`.
+
 `install-local` replaces the binary by renaming a new file over it. Copying onto the installed
 binary in place makes macOS kill every later run of it (its code signature is cached per file).
 

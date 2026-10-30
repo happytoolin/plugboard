@@ -12,6 +12,7 @@ Servers
   plug add <name> -- <cmd…>       add a local server     (--env K=V, --cwd, --idle 10m)
   plug add <name> --json '{…}'    add from a pasted mcpServers entry
   plug import [name…|--all]       add servers found in other clients' configs (--as NEW, --no-connect)
+  plug discover [query]           browse the MCP Registry; plug discover add <registry name> adds one
   plug rm <name>                  remove a server and its tokens
   plug enable|disable <name>      turn a server on or off (nothing is deleted)
   plug edit <name>                change its note or read-only (--note TEXT, --read-only, --writable)
@@ -66,6 +67,7 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
 	run: async () => (await import("./cli/mcp.ts")).runCommand,
 	log: async () => (await import("./cli/mcp.ts")).logCommand,
 	trace: async () => (await import("./cli/trace.ts")).traceCommand,
+	discover: async () => (await import("./cli/discover.ts")).discoverCommand,
 };
 const ALIASES: Record<string, string> = { list: "ls", status: "ls", remove: "rm", search: "tools" };
 

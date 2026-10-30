@@ -1,0 +1,262 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parse } from "jsonc-parser";
+
+/** `plug discover` end to end against a fake registry on localhost, with config and state in a temp dir. */
+const daemon = join(import.meta.dir, "..");
+const main = join(daemon, "src", "main.ts");
+
+const ok = { status: "active", isLatest: true, publishedAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" };
+const item = (server: Record<string, unknown>, meta: Record<string, unknown> = ok) => ({ server, _meta: { "io.modelcontextprotocol.registry/official": meta } });
+
+const CATALOG = [
+	item({
+		name: "app.linear/linear",
+		title: "Linear",
+		description: "Find and manage issues.",
+		version: "1.0.2",
+		websiteUrl: "https://linear.app",
+		icons: [
+			{ src: "http://insecure.example/icon.png", mimeType: "image/png", sizes: ["512x512"] },
+			{ src: "https://static.linear.app/icon-256.png", mimeType: "image/png", sizes: ["256x256"] },
+		],
+		remotes: [{ type: "streamable-http", url: "https://mcp.linear.app/mcp" }],
+	}),
+	// Smithery's gateway to Notion: a verified domain, but not Notion's.
+	item({
+		name: "ai.smithery/smithery-notion",
+		description: "Notion through Smithery.",
+		version: "1.0.0",
+		remotes: [{ type: "streamable-http", url: "https://server.smithery.ai/@smithery/notion/mcp", headers: [{ name: "Authorization", description: "Smithery key", isRequired: true, isSecret: true, value: "Bearer {smithery_api_key}" }] }],
+	}),
+	item({ name: "com.notion/mcp", description: "Notion's own server.", version: "2.0.0", remotes: [{ type: "streamable-http", url: "https://mcp.notion.com/mcp" }, { type: "sse", url: "https://mcp.notion.com/sse" }] }),
+	// A GitHub account, so never "official", even when it is the vendor's own account.
+	item({ name: "io.github.github/github-mcp-server", title: "GitHub", description: "GitHub's server.", version: "2.0.3", remotes: [{ type: "streamable-http", url: "https://api.githubcopilot.com/mcp/" }] }),
+	// Anyone can publish under their own subdomain of a shared host.
+	item({ name: "app.vercel.rogue/rogue", title: "Rogue", description: "Not Vercel.", version: "0.1.0", websiteUrl: "https://rogue.vercel.app", remotes: [{ type: "streamable-http", url: "https://rogue.vercel.app/mcp" }] }),
+	item({
+		name: "io.github.acme/widgets-mcp",
+		description: "Widgets, run locally.",
+		version: "1.2.3",
+		packages: [
+			{
+				registryType: "npm",
+				identifier: "@acme/widgets-mcp",
+				version: "1.2.3",
+				transport: { type: "stdio" },
+				environmentVariables: [
+					{ name: "WIDGET_KEY", description: "Your widget key", isRequired: true, isSecret: true },
+					{ name: "WIDGET_REGION", isRequired: false, isSecret: false, default: "eu" },
+				],
+			},
+		],
+	}),
+	item({ name: "com.old/retired", description: "Gone.", version: "0.0.1", remotes: [{ type: "streamable-http", url: "https://old.example.com/mcp" }] }, { ...ok, status: "deleted" }),
+	item({ name: "dev.zeta/zeta-one", description: "First page.", version: "1.0.0", remotes: [{ type: "streamable-http", url: "https://mcp.zeta.dev/one" }] }),
+	item({ name: "dev.zeta/zeta-two", description: "Second page.", version: "1.0.0", remotes: [{ type: "streamable-http", url: "https://mcp.zeta.dev/two" }] }),
+];
+const byName = (name: string) => CATALOG.find((entry) => entry.server.name === name);
+
+let registry: ReturnType<typeof Bun.serve>;
+let requests: string[] = [];
+let home: string;
+let config: string;
+
+function serve(request: Request): Response {
+	const url = new URL(request.url);
+	requests.push(`${url.pathname}${url.search}`);
+	if (request.headers.get("user-agent") !== "Plugboard") return new Response("who are you", { status: 403 });
+	if (url.pathname === "/v0.1/servers") {
+		const search = (url.searchParams.get("search") ?? "").toLowerCase();
+		const matches = CATALOG.filter((entry) => String(entry.server.name).toLowerCase().includes(search));
+		if (search === "zeta") {
+			const page2 = url.searchParams.get("cursor") === "next";
+			return Response.json({ servers: [matches[page2 ? 1 : 0]], metadata: { count: 1, ...(page2 ? {} : { nextCursor: "next" }) } });
+		}
+		return Response.json({ servers: matches, metadata: { count: matches.length } });
+	}
+	const latest = /^\/v0\.1\/servers\/(.+)\/versions\/latest$/.exec(url.pathname);
+	const found = latest ? byName(decodeURIComponent(latest[1] as string)) : undefined;
+	return found ? Response.json(found) : new Response("not found", { status: 404 });
+}
+
+async function plug(args: string[], extraEnv: Record<string, string> = {}): Promise<{ code: number; out: string; err: string }> {
+	const env = { ...(process.env as Record<string, string>), PLUG_HOME: home, PLUG_CONFIG: config, HOME: home, OTEL_SDK_DISABLED: "true", PLUG_REGISTRY_URL: `http://127.0.0.1:${registry.port}`, ...extraEnv };
+	const proc = Bun.spawn([process.execPath, main, ...args], { cwd: daemon, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+	const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+	return { code, out, err };
+}
+
+const entriesOf = (result: { out: string }) => (JSON.parse(result.out) as { entries: Record<string, any>[] }).entries;
+const readConfig = async () => parse(await Bun.file(config).text()) as { servers: Record<string, Record<string, any>> };
+const configText = () => Bun.file(config).text();
+
+beforeAll(async () => {
+	registry = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: serve });
+	home = await mkdtemp(join(tmpdir(), "plug-discover-"));
+	config = join(home, "config.jsonc");
+	await Bun.write(join(home, "env.json"), JSON.stringify({ capturedAt: new Date().toISOString(), shell: "test", env: { PATH: process.env.PATH, HOME: home } }));
+});
+
+afterAll(async () => {
+	registry.stop(true);
+	await rm(home, { recursive: true, force: true });
+});
+
+describe("plug discover", () => {
+	it("maps a search to entries", async () => {
+		requests = [];
+		const result = await plug(["discover", "linear", "--json"]);
+		expect(result.err).toBe("");
+		const body = JSON.parse(result.out);
+		expect(body.source).toBe("search");
+		expect(body.cachedAt).toBeUndefined();
+		expect(body.entries).toHaveLength(1);
+		expect(body.entries[0]).toEqual({
+			registryName: "app.linear/linear",
+			suggestedName: "linear",
+			title: "Linear",
+			description: "Find and manage issues.",
+			websiteUrl: "https://linear.app",
+			version: "1.0.2",
+			official: true,
+			publisher: "linear.app",
+			// The http icon is skipped.
+			icon: "https://static.linear.app/icon-256.png",
+			install: { kind: "remote", url: "https://mcp.linear.app/mcp", transport: "streamable-http", inputs: [] },
+		});
+		expect(requests[0]).toContain("search=linear");
+		expect(requests[0]).toContain("version=latest");
+	});
+
+	it("follows the registry's pages", async () => {
+		const names = entriesOf(await plug(["discover", "zeta", "--json"])).map((entry) => entry.registryName);
+		expect(names.sort()).toEqual(["dev.zeta/zeta-one", "dev.zeta/zeta-two"]);
+	});
+
+	it("calls only the owner of the service official", async () => {
+		const notion = entriesOf(await plug(["discover", "notion", "--json"]));
+		const official = notion.find((entry) => entry.registryName === "com.notion/mcp");
+		const proxy = notion.find((entry) => entry.registryName === "ai.smithery/smithery-notion");
+		expect(official).toMatchObject({ official: true, publisher: "notion.com", suggestedName: "notion", install: { kind: "remote", transport: "streamable-http", url: "https://mcp.notion.com/mcp" } });
+		expect(proxy).toMatchObject({ official: false, publisher: "smithery.ai" });
+		// The official entry is listed first.
+		expect(notion[0]?.registryName).toBe("com.notion/mcp");
+
+		const github = entriesOf(await plug(["discover", "github-mcp-server", "--json"]))[0];
+		expect(github).toMatchObject({ official: false, publisher: "github", suggestedName: "github", title: "GitHub" });
+
+		const rogue = entriesOf(await plug(["discover", "rogue", "--json"]))[0];
+		expect(rogue).toMatchObject({ official: false, publisher: "rogue.vercel.app" });
+	});
+
+	it("skips retired entries", async () => {
+		expect(entriesOf(await plug(["discover", "retired", "--json"]))).toEqual([]);
+	});
+
+	it("shows a table for people", async () => {
+		const result = await plug(["discover", "notion"]);
+		expect(result.code).toBe(0);
+		expect(result.out).toContain("NAME");
+		expect(result.out).toContain("✓ notion.com");
+		expect(result.out).toContain("plug discover add <registry name>");
+	});
+
+	it("caches the popular list for a day", async () => {
+		requests = [];
+		const first = JSON.parse((await plug(["discover", "--json"])).out);
+		expect(first.source).toBe("popular");
+		expect(first.entries.map((entry: { registryName: string }) => entry.registryName)).toEqual(["app.linear/linear", "io.github.github/github-mcp-server", "com.notion/mcp"]);
+		expect(first.cachedAt).toBeNumber();
+		const asked = requests.length;
+		expect(asked).toBeGreaterThan(0);
+
+		const second = JSON.parse((await plug(["discover", "--json"])).out);
+		expect(requests.length).toBe(asked);
+		expect(second.cachedAt).toBe(first.cachedAt);
+		expect(second.entries).toEqual(first.entries);
+
+		const refreshed = JSON.parse((await plug(["discover", "--json", "--refresh"])).out);
+		expect(requests.length).toBeGreaterThan(asked);
+		expect(refreshed.cachedAt).toBeGreaterThanOrEqual(first.cachedAt);
+		expect(await Bun.file(join(home, "registry", "popular.json")).exists()).toBe(true);
+	});
+
+	it("limits the list", async () => {
+		expect(entriesOf(await plug(["discover", "--json", "--limit", "2"]))).toHaveLength(2);
+		expect((await plug(["discover", "--limit", "0"])).code).toBe(2);
+	});
+
+	it("fails clearly when the registry cannot be reached", async () => {
+		const result = await plug(["discover", "--refresh"], { PLUG_REGISTRY_URL: "http://127.0.0.1:9" });
+		expect(result.code).toBe(1);
+		expect(result.err).toContain("Could not read the MCP Registry");
+	});
+
+	it("refuses plain http to a remote registry", async () => {
+		const result = await plug(["discover", "linear"], { PLUG_REGISTRY_URL: "http://registry.example.com" });
+		expect(result.code).toBe(2);
+		expect(result.err).toContain("https");
+	});
+});
+
+describe("plug discover add", () => {
+	it("adds a remote server by its URL, and marks it as added", async () => {
+		const result = await plug(["discover", "add", "app.linear/linear", "--no-connect", "--note", "from the registry", "--json"]);
+		expect(result.err).toBe("");
+		expect(JSON.parse(result.out)).toMatchObject({ added: "linear", entry: { url: "https://mcp.linear.app/mcp", note: "from the registry" } });
+		expect((await readConfig()).servers.linear).toMatchObject({ url: "https://mcp.linear.app/mcp", note: "from the registry" });
+
+		// The name is taken now, so the next one counts up.
+		expect(JSON.parse((await plug(["discover", "add", "app.linear/linear", "--no-connect", "--json"])).out).added).toBe("linear-2");
+		expect(entriesOf(await plug(["discover", "linear", "--json"]))[0]?.added).toEqual(["linear", "linear-2"]);
+		const named = JSON.parse((await plug(["discover", "add", "app.linear/linear", "--as", "work-linear", "--read-only", "--no-connect", "--json"])).out);
+		expect(named).toMatchObject({ added: "work-linear", entry: { readOnly: true } });
+	});
+
+	it("asks for a missing header, then keeps it in the vault", async () => {
+		const missing = await plug(["discover", "add", "ai.smithery/smithery-notion", "--no-connect", "--json"]);
+		expect(missing.code).toBe(2);
+		expect(JSON.parse(missing.out)).toEqual({
+			missing: [{ name: "Authorization", kind: "header", description: "Smithery key. Format: Bearer {smithery_api_key}", required: true, secret: true }],
+		});
+		expect((await plug(["discover", "add", "ai.smithery/smithery-notion", "--no-connect"])).err).toContain("--header 'Authorization=…'");
+
+		const given = await plug(["discover", "add", "ai.smithery/smithery-notion", "--header", "Authorization=Bearer sk-smithery-123", "--no-connect"]);
+		expect(given.code).toBe(0);
+		expect(await configText()).not.toContain("sk-smithery-123");
+		expect((await readConfig()).servers["smithery-notion"]?.headers).toEqual({ Authorization: "Bearer ${secret:smithery-notion-authorization}" });
+		expect((await plug(["secret", "ls"])).out).toContain("smithery-notion-authorization");
+	});
+
+	it("adds an npm package as an npx command", async () => {
+		const missing = await plug(["discover", "add", "io.github.acme/widgets-mcp", "--no-connect"]);
+		expect(missing.code).toBe(2);
+		expect(missing.err).toContain("WIDGET_KEY");
+		expect(missing.err).toContain("--env 'WIDGET_KEY=…'");
+		expect(JSON.parse((await plug(["discover", "add", "io.github.acme/widgets-mcp", "--no-connect", "--json"])).out)).toEqual({
+			missing: [{ name: "WIDGET_KEY", kind: "env", description: "Your widget key", required: true, secret: true }],
+		});
+		// Nothing was written for the failed attempts.
+		expect(Object.keys((await readConfig()).servers)).not.toContain("widgets");
+
+		const added = await plug(["discover", "add", "io.github.acme/widgets-mcp", "--env", "WIDGET_KEY=wk-live-456", "--no-connect"]);
+		expect(added.code).toBe(0);
+		expect(added.out).toContain("moved to the vault");
+		expect(await configText()).not.toContain("wk-live-456");
+		expect((await readConfig()).servers.widgets).toMatchObject({ command: "npx", args: ["-y", "@acme/widgets-mcp@1.2.3"], env: { WIDGET_KEY: "${secret:widgets-widget_key}" } });
+		expect((await plug(["secret", "ls"])).out).toContain("widgets-widget_key");
+		expect(entriesOf(await plug(["discover", "widgets", "--json"]))[0]?.added).toEqual(["widgets"]);
+	});
+
+	it("rejects the wrong kind of credential and unknown names", async () => {
+		const wrong = await plug(["discover", "add", "app.linear/linear", "--env", "A=b", "--no-connect"]);
+		expect(wrong.code).toBe(2);
+		expect(wrong.err).toContain("--header");
+		const unknown = await plug(["discover", "add", "com.nobody/nothing"]);
+		expect(unknown.code).toBe(2);
+		expect(unknown.err).toContain("No server named");
+	});
+});
