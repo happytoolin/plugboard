@@ -1,23 +1,29 @@
-import { authorizeMcp, McpOAuthProvider, OAuthCallbackServer } from "@plugboard/mcp/oauth";
-import { setServerField } from "../config/file.ts";
-import { vaultOAuthStore } from "../secrets/oauth-store.ts";
+import { OAuthCallbackServer } from "@plugboard/mcp/oauth";
 import { SECRET_NAME, secretAccount } from "../secrets/resolve.ts";
 import { vault } from "../secrets/vault.ts";
-import { oauthClientMetadata } from "../upstream/connection.ts";
+import { beginSignIn, completeSignIn } from "../upstream/sign-in.ts";
 import { flag, parseArgs, UsageError } from "./args.ts";
-import { type Context, oauthRedirectUrl } from "./context.ts";
+import type { Context } from "./context.ts";
+import { findDaemon } from "./daemon-client.ts";
 import { emit } from "./output.ts";
-import { refreshServer } from "./servers.ts";
+
+const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
+
+function openBrowser(url: string, open: boolean): void {
+	console.error(`\nSign in in your browser:\n${url}\n`);
+	if (open) Bun.spawn(["open", url], { stdout: "ignore", stderr: "ignore" });
+}
 
 /**
- * `plug auth <name>`: OAuth sign-in in the browser. The redirect lands on 127.0.0.1:<port>, the
- * daemon's port, so the URI registered with the server stays the same for every later refresh.
+ * `plug auth <name>`: OAuth sign-in in the browser. The redirect lands on 127.0.0.1:<port>: the
+ * daemon handles it when it runs, otherwise this command listens there itself. Either way the URI
+ * registered with the provider stays the same.
  */
 export async function authCommand(ctx: Context, argv: string[]): Promise<number> {
 	const args = parseArgs(argv, { values: ["client-id"] });
 	const [name] = args.positionals;
 	if (!name) throw new UsageError("Usage: plug auth <name> [--client-id ID] [--no-open] [--logout]");
-	const { config, path } = await ctx.config();
+	const { config } = await ctx.config();
 	const server = config.servers[name];
 	if (!server) throw new UsageError(`No server named "${name}"`);
 	if (server.kind !== "http") throw new UsageError(`${name} is a local server; it has no sign-in. Pass credentials with --env when adding it.`);
@@ -28,47 +34,49 @@ export async function authCommand(ctx: Context, argv: string[]): Promise<number>
 		return 0;
 	}
 
-	const clientIdFlag = flag(args, "client-id");
-	let callback: OAuthCallbackServer;
-	try {
-		callback = await OAuthCallbackServer.listen({ port: config.port, path: "/oauth/callback", timeoutMs: 300_000 });
-	} catch (error) {
-		throw new UsageError(`Cannot listen on 127.0.0.1:${config.port} for the sign-in redirect (${error instanceof Error ? error.message : error}). Is the daemon or another sign-in running?`);
-	}
-	try {
-		const clientId = clientIdFlag ?? (server.clientId ? await ctx.resolver.resolve(server.clientId) : undefined);
-		const provider = new McpOAuthProvider({
-			serverUrl: server.url,
-			redirectUrl: oauthRedirectUrl(config.port),
-			clientMetadata: oauthClientMetadata(),
-			...(clientId ? { clientId } : {}),
-			...(server.clientSecret ? { clientSecret: await ctx.resolver.resolve(server.clientSecret) } : {}),
-			store: vaultOAuthStore(name),
-			onRedirect: (url) => {
-				console.error(`\nSign in to ${name} in your browser:\n${url.href}\n`);
-				if (!args.booleans.has("no-open")) Bun.spawn(["open", url.href], { stdout: "ignore", stderr: "ignore" });
-			},
-		});
-		const first = await authorizeMcp(provider, { serverUrl: server.url, skipRefresh: true });
-		if (first === "REDIRECT") {
-			const { code, iss } = await callback.waitForCallback(await provider.state(), "/oauth/callback");
-			await authorizeMcp(provider, { serverUrl: server.url, authorizationCode: code, ...(iss ? { iss } : {}) });
+	const clientId = flag(args, "client-id");
+	const open = !args.booleans.has("no-open");
+	const daemon = await findDaemon(ctx.path);
+	let tools: number | undefined;
+	let failure: string | undefined;
+
+	if (daemon) {
+		const started = await daemon.fetch("/api/auth/start", { method: "POST", body: JSON.stringify({ server: name, ...(clientId ? { clientId } : {}) }) });
+		const body = (await started.json()) as { flowId?: string; authorizationUrl?: string; error?: string };
+		if (!started.ok || !body.flowId || !body.authorizationUrl) throw new UsageError(body.error ?? `Sign-in failed (HTTP ${started.status})`);
+		openBrowser(body.authorizationUrl, open);
+		const deadline = Date.now() + SIGN_IN_TIMEOUT_MS;
+		for (;;) {
+			if (Date.now() > deadline) throw new UsageError("Timed out waiting for the browser sign-in");
+			await Bun.sleep(1_000);
+			const flow = (await (await daemon.fetch(`/api/auth/flows/${body.flowId}`)).json()) as { status?: string; error?: string; tools?: number };
+			if (flow.status === "pending") continue;
+			if (flow.status !== "done") failure = flow.error ?? "sign-in failed";
+			tools = flow.tools;
+			break;
 		}
-	} finally {
-		await callback.close();
+	} else {
+		let callback: OAuthCallbackServer;
+		try {
+			callback = await OAuthCallbackServer.listen({ port: config.port, path: "/oauth/callback", timeoutMs: SIGN_IN_TIMEOUT_MS });
+		} catch (error) {
+			throw new UsageError(`Cannot listen on 127.0.0.1:${config.port} for the sign-in redirect (${error instanceof Error ? error.message : error}). Is another sign-in running?`);
+		}
+		try {
+			const signIn = await beginSignIn(ctx, name, clientId);
+			openBrowser(signIn.authorizationUrl.href, open);
+			const { code, iss } = await callback.waitForCallback(signIn.state, "/oauth/callback");
+			const outcome = await completeSignIn(ctx, signIn, { code, ...(iss ? { iss } : {}) });
+			tools = outcome.tools;
+			if (!outcome.ok) failure = `signed in, but loading tools failed: ${outcome.error}`;
+		} finally {
+			await callback.close();
+		}
 	}
 
-	let loaded = await ctx.config();
-	if (server.auth !== "oauth") loaded = await setServerField(path, name, "auth", "oauth");
-	if (clientIdFlag && clientIdFlag !== server.clientId) loaded = await setServerField(path, name, "clientId", clientIdFlag);
-	ctx.reloadConfig(loaded);
-	const outcome = await refreshServer(ctx, name);
-	emit(
-		ctx,
-		`Signed in to ${name}.${outcome.ok ? ` ${outcome.tools} tools loaded.` : ` Loading tools failed: ${outcome.error}`}`,
-		{ server: name, signedIn: true, refresh: outcome },
-	);
-	return outcome.ok ? 0 : 1;
+	if (failure) throw new UsageError(`${name}: ${failure}`);
+	emit(ctx, `Signed in to ${name}.${tools !== undefined ? ` ${tools} tools loaded.` : ""}`, { server: name, signedIn: true, tools });
+	return 0;
 }
 
 /** Read a line without echoing it (terminal), or all of stdin (pipe). */

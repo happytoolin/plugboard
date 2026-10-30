@@ -20,6 +20,14 @@ Status: v2, 2026-10-30. Decisions confirmed.
   - `plug mcp`: stdio, both protocol eras, four tools.
   - `plug run` and `plug log`.
 - **Pulled forward from M5:** policy enforcement (`readOnly`, rules, `auto` defaults), `plug policy`, and a y/N prompt in the terminal. The elicitation and app approval channels are still to do.
+- **M4 mostly done** (daemon):
+  - `plug daemon run|install|uninstall|start|stop|restart|status|logs`, using a LaunchAgent.
+  - HTTP `/mcp` serves both eras through the SDK handler, with a bearer token and loopback Host/Origin checks.
+  - The control API: `/api/status|refresh|log|auth`, plus the OAuth callback on the daemon's port.
+  - Background catalog refresh, and the config reloads when the file changes.
+  - `plug mcp` relays to the daemon when it runs, so client configs hold no token.
+  - `plug connect` for Claude Code, Codex, Cursor, Pi and Claude Desktop, with backups and `--undo`.
+  - Not done: `plug import`. Your clients only list Executor, so there is nothing to import yet.
 - **Your config:** 11 servers in `~/.config/plugboard/config.jsonc`.
   - Linear, AWS and Chrome DevTools work today.
   - The others need `plug auth <name>`.

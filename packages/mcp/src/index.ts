@@ -92,9 +92,12 @@ export {
 } from "./protocol/types.ts";
 export { StdioTransport, type StdioTransportOptions } from "./transports/stdio.ts";
 export {
+	type ConsumeSseOptions,
+	consumeSseStream,
 	McpAuthRequiredError,
 	McpHttpError,
 	McpSessionExpiredError,
+	type SseEvent,
 	StreamableHttpTransport,
 	type StreamableHttpTransportOptions,
 } from "./transports/streamable-http.ts";

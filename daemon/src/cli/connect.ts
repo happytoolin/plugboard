@@ -1,0 +1,144 @@
+import { chmod, copyFile, mkdir } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { applyEdits, modify, parse } from "jsonc-parser";
+import { selfCommand } from "../paths.ts";
+import { parseArgs, UsageError } from "./args.ts";
+import type { Context } from "./context.ts";
+import { emit, table } from "./output.ts";
+
+/**
+ * `plug connect <client>`: add Plugboard to an agent's MCP config, as the stdio command `plug mcp`.
+ * That command relays to the daemon when it runs, so the config never holds a token and works either
+ * way. Every change backs up the client's file first; `--undo` removes only the Plugboard entry.
+ */
+
+const NAME = "plugboard";
+
+type Client =
+	| { kind: "cli"; label: string; bin: string; add: (command: string[]) => string[]; remove: string[]; check: string[]; file: () => string }
+	| { kind: "json"; label: string; file: () => string };
+
+const home = () => homedir();
+
+const CLIENTS: Record<string, Client> = {
+	"claude-code": {
+		kind: "cli",
+		label: "Claude Code",
+		bin: process.env.PLUG_CLAUDE_BIN ?? "claude",
+		add: (command) => ["mcp", "add", "--scope", "user", NAME, "--", ...command],
+		remove: ["mcp", "remove", "--scope", "user", NAME],
+		check: ["mcp", "get", NAME],
+		file: () => join(home(), ".claude.json"),
+	},
+	codex: {
+		kind: "cli",
+		label: "Codex",
+		bin: process.env.PLUG_CODEX_BIN ?? "codex",
+		add: (command) => ["mcp", "add", NAME, "--", ...command],
+		remove: ["mcp", "remove", NAME],
+		check: ["mcp", "get", NAME],
+		file: () => join(home(), ".codex", "config.toml"),
+	},
+	cursor: { kind: "json", label: "Cursor", file: () => join(home(), ".cursor", "mcp.json") },
+	pi: { kind: "json", label: "Pi", file: () => join(home(), ".pi", "agent", "mcp.json") },
+	"claude-desktop": { kind: "json", label: "Claude Desktop", file: () => join(home(), "Library", "Application Support", "Claude", "claude_desktop_config.json") },
+};
+
+function serverCommand(): string[] {
+	return [...selfCommand(), "mcp"];
+}
+
+async function run(bin: string, args: string[]): Promise<{ code: number; out: string }> {
+	try {
+		const proc = Bun.spawn([bin, ...args], { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+		const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+		return { code, out: `${out}${err}`.trim() };
+	} catch (error) {
+		return { code: 127, out: error instanceof Error ? error.message : String(error) };
+	}
+}
+
+async function backup(ctx: Context, client: string, file: string): Promise<string | undefined> {
+	if (!(await Bun.file(file).exists())) return undefined;
+	const dir = join(dirname(ctx.path), "backups");
+	await mkdir(dir, { recursive: true, mode: 0o700 });
+	const target = join(dir, `${client}-${new Date().toISOString().replace(/[:.]/g, "-")}-${basename(file)}`);
+	await copyFile(file, target);
+	await chmod(target, 0o600);
+	return target;
+}
+
+async function jsonEntry(file: string): Promise<unknown> {
+	const handle = Bun.file(file);
+	if (!(await handle.exists())) return undefined;
+	const raw = parse(await handle.text(), [], { allowTrailingComma: true }) as { mcpServers?: Record<string, unknown> } | undefined;
+	return raw?.mcpServers?.[NAME];
+}
+
+async function editJson(file: string, value: unknown): Promise<void> {
+	const handle = Bun.file(file);
+	const text = (await handle.exists()) ? await handle.text() : "{}\n";
+	const edited = applyEdits(text, modify(text, ["mcpServers", NAME], value, { formattingOptions: { insertSpaces: true, tabSize: 2 } }));
+	await mkdir(dirname(file), { recursive: true });
+	await Bun.write(file, edited);
+}
+
+async function isConnected(client: Client): Promise<boolean> {
+	if (client.kind === "json") return (await jsonEntry(client.file())) !== undefined;
+	return (await run(client.bin, client.check)).code === 0;
+}
+
+export async function connectCommand(ctx: Context, argv: string[]): Promise<number> {
+	const args = parseArgs(argv);
+	const [name] = args.positionals;
+	const command = serverCommand();
+
+	if (!name) {
+		const rows = await Promise.all(
+			Object.entries(CLIENTS).map(async ([id, client]) => {
+				const present = client.kind === "cli" ? Boolean(Bun.which(client.bin)) : await Bun.file(client.file()).exists();
+				return { id, label: client.label, present, connected: present ? await isConnected(client) : false };
+			}),
+		);
+		emit(
+			ctx,
+			() =>
+				`${table(
+					rows.map((r) => [r.id, r.label, !r.present ? "not found" : r.connected ? "connected" : "not connected"]),
+					["CLIENT", "APP", "STATUS"],
+				)}\n\nConnect one: plug connect <client>   (undo: plug connect <client> --undo)\nOthers: add an MCP server that runs: ${command.join(" ")}`,
+			{ clients: rows, command },
+		);
+		return 0;
+	}
+
+	const client = CLIENTS[name];
+	if (!client) throw new UsageError(`Unknown client "${name}". Known: ${Object.keys(CLIENTS).join(", ")}`);
+	const undo = args.booleans.has("undo");
+	const saved = await backup(ctx, name, client.file());
+
+	if (client.kind === "json") {
+		await editJson(client.file(), undo ? undefined : { command: command[0], args: command.slice(1) });
+	} else {
+		if (!Bun.which(client.bin) && !client.bin.includes("/")) throw new UsageError(`${client.label} (${client.bin}) is not on PATH`);
+		if (undo) {
+			const result = await run(client.bin, client.remove);
+			if (result.code !== 0 && !/not found|no .*server/i.test(result.out)) throw new Error(`${client.bin} ${client.remove.join(" ")}: ${result.out}`);
+		} else {
+			// Replace an older entry so the command is current.
+			await run(client.bin, client.remove);
+			const result = await run(client.bin, client.add(command));
+			if (result.code !== 0) throw new Error(`${client.bin} mcp add failed: ${result.out}`);
+		}
+	}
+	const restart = client.kind === "json" || name === "claude-code" ? ` Restart ${client.label} (or start a new session) to load it.` : "";
+	emit(
+		ctx,
+		undo
+			? `Removed Plugboard from ${client.label}.${saved ? ` Backup: ${saved}` : ""}`
+			: `Connected ${client.label} to Plugboard (${command.join(" ")}).${restart}${saved ? `\n  Backup of the previous config: ${saved}` : ""}`,
+		{ client: name, connected: !undo, command, backup: saved },
+	);
+	return 0;
+}

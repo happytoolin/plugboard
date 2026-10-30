@@ -3,14 +3,20 @@ import { createPlugboardServer } from "../server/mcp.ts";
 import { flag, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { ago, emit, table } from "./output.ts";
+import { bridgeStdio } from "./bridge.ts";
+import { findDaemon } from "./daemon-client.ts";
 import { refreshServer } from "./servers.ts";
 
 /**
- * `plug mcp`: serve Plugboard over stdio to one MCP client, both protocol eras. Until the daemon
- * (M4), each client session runs its own upstream connections. stdout carries the protocol, so
- * nothing else may print there.
+ * `plug mcp`: Plugboard over stdio for one MCP client, both protocol eras. With a daemon running it
+ * relays to the daemon, so all clients share one set of connections; otherwise it serves in this
+ * process. stdout carries the protocol, so nothing else may print there.
  */
-export async function mcpCommand(ctx: Context): Promise<number> {
+export async function mcpCommand(ctx: Context, argv: string[] = []): Promise<number> {
+	if (!parseArgs(argv).booleans.has("standalone")) {
+		const daemon = await findDaemon(ctx.path);
+		if (daemon) return bridgeStdio(daemon);
+	}
 	const loaded = await ctx.config();
 	const runner = await ctx.runner(false);
 	// Load tool lists the catalog does not have yet, without holding up the client.
@@ -20,7 +26,7 @@ export async function mcpCommand(ctx: Context): Promise<number> {
 			if (!outcome.ok) process.stderr.write(`plugboard: ${name}: ${outcome.error}\n`);
 		});
 	}
-	const handle = serveStdio(() => createPlugboardServer({ runner, catalog: ctx.catalog, log: ctx.log, config: () => loaded.config }));
+	const handle = serveStdio(() => createPlugboardServer({ runner, catalog: ctx.catalog, log: ctx.log, config: () => ctx.currentConfig() }));
 	// Serve until the client closes stdin, then shut upstream connections down.
 	await new Promise<void>((resolve) => process.stdin.once("end", resolve).once("close", resolve));
 	await handle.close();

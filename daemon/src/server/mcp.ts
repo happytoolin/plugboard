@@ -109,10 +109,16 @@ function textResult(text: string, isError = false): { content: Content[]; isErro
 	return { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) };
 }
 
+/**
+ * Which agent is calling: the modern per-request client info, the legacy `initialize` info, then
+ * (for stateless 2025 HTTP traffic) the name `plug mcp` relays, then the User-Agent.
+ */
 function clientName(server: Server, ctx: ServerContext): string {
 	const envelope = ctx.mcpReq.envelope as Record<string, unknown> | undefined;
 	const info = envelope?.["io.modelcontextprotocol/clientInfo"] as { name?: string } | undefined;
-	return info?.name ?? server.getClientVersion()?.name ?? "unknown";
+	const headers = ctx.http?.req?.headers;
+	const agent = headers?.get("user-agent")?.split(/[\s/]/)[0];
+	return info?.name ?? server.getClientVersion()?.name ?? headers?.get("x-plugboard-client") ?? agent ?? "unknown";
 }
 
 export function createPlugboardServer(deps: ServerDeps): Server {

@@ -23,7 +23,13 @@ Tools
   plug log [-n 20]                recent scripts and calls
 
 Agents
-  plug mcp                        MCP server over stdio (search, describe, execute, call)
+  plug connect [client]           add Plugboard to Claude Code, Codex, Cursor, Pi, Claude Desktop (--undo)
+  plug mcp                        MCP server over stdio; relays to the daemon when it runs (--standalone)
+
+Daemon (one set of connections for every agent; HTTP at 127.0.0.1:4777/mcp)
+  plug daemon install|uninstall   run it at login through launchd
+  plug daemon status|start|stop|restart|logs [-f]
+  plug daemon run                 run it in the foreground
 
 Other
   plug doctor [--fix-env]         check config, environment, vault, and every server
@@ -45,6 +51,8 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
 	doctor: async () => (await import("./cli/doctor.ts")).doctorCommand,
 	policy: async () => (await import("./cli/policy.ts")).policyCommand,
 	mcp: async () => (await import("./cli/mcp.ts")).mcpCommand,
+	daemon: async () => (await import("./cli/daemon.ts")).daemonCommand,
+	connect: async () => (await import("./cli/connect.ts")).connectCommand,
 	run: async () => (await import("./cli/mcp.ts")).runCommand,
 	log: async () => (await import("./cli/mcp.ts")).logCommand,
 };

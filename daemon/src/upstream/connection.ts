@@ -140,6 +140,12 @@ export class UpstreamConnection {
 		if (this.config.enabled && this.healthValue.state === "ok") this.setHealth({ state: "sleeping" });
 	}
 
+	/** Close and clear any failure, so the next use connects fresh (after a sign-in, say). */
+	async reset(): Promise<void> {
+		await this.close();
+		if (this.config.enabled) this.setHealth({ state: "sleeping" });
+	}
+
 	private setHealth(health: Omit<Health, "since">): void {
 		this.healthValue = { ...health, since: Date.now() };
 		this.deps.onHealth?.(this.name, this.healthValue);

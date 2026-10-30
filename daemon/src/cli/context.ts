@@ -31,6 +31,8 @@ export class Context {
 	constructor(
 		readonly json: boolean,
 		readonly path = configPath(),
+		/** The daemon backs off for 60 s after a failure; a one-shot CLI command tries again at once. */
+		private readonly failureBackoffMs = 0,
 	) {}
 
 	async config(): Promise<LoadedConfig> {
@@ -38,10 +40,18 @@ export class Context {
 		return this.loaded;
 	}
 
-	/** Forget the loaded config after an edit. */
+	/** The config already loaded by `config()`; for synchronous readers in long-lived processes. */
+	currentConfig(): LoadedConfig["config"] {
+		if (!this.loaded) throw new Error("Config not loaded yet");
+		return this.loaded.config;
+	}
+
+	/** Use a newly loaded config (after an edit or a file change); drop catalogs of removed servers. */
 	reloadConfig(loaded?: LoadedConfig): void {
 		this.loaded = loaded;
-		if (loaded) this.poolValue?.update(loaded.config);
+		if (!loaded) return;
+		this.poolValue?.update(loaded.config);
+		for (const { server } of this.catalog.servers()) if (!loaded.config.servers[server]) this.catalog.removeServer(server);
 	}
 
 	get db(): Database {
@@ -75,7 +85,7 @@ export class Context {
 		this.runnerValue = new CodeRunner({
 			catalog: this.catalog,
 			pool,
-			config: () => (this.loaded as LoadedConfig).config,
+			config: () => this.currentConfig(),
 			log: this.log,
 			shapes: new ShapeStore(this.db),
 			...(interactive && process.stdin.isTTY ? { approver: terminalApprover } : {}),
@@ -103,9 +113,11 @@ export class Context {
 			resolver: this.resolver,
 			stdioEnv: async () => (await this.stdioEnv()).env,
 			oauthRedirectUrl: oauthRedirectUrl(config.port),
-			onHealth: (server, health) => this.healthLog.push({ server, health }),
-			// A one-shot CLI command should try again when asked, not wait out a backoff.
-			failureBackoffMs: 0,
+			onHealth: (server, health) => {
+				this.healthLog.push({ server, health });
+				if (this.healthLog.length > 200) this.healthLog.splice(0, this.healthLog.length - 200);
+			},
+			failureBackoffMs: this.failureBackoffMs,
 		});
 		return this.poolValue;
 	}
