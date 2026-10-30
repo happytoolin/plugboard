@@ -8,7 +8,7 @@ import { type ServerStatus, serverStatuses } from "../upstream/status.ts";
 import type { ServerConfig } from "../config/types.ts";
 import { flag, pairs, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
-import { moveLiteralSecrets, moveUrlSecrets } from "./literal-secrets.ts";
+import { type MovedSecret, moveLiteralSecrets, moveUrlSecrets } from "./literal-secrets.ts";
 import { ago, emit, table } from "./output.ts";
 import { findDaemon } from "./daemon-client.ts";
 import { c, hint, plural, spinner, sym } from "./style.ts";
@@ -65,7 +65,7 @@ async function refreshNow(ctx: Context, name: string): Promise<RefreshOutcome> {
 	}
 }
 
-function describeRefresh(outcome: RefreshOutcome): string {
+export function describeRefresh(outcome: RefreshOutcome): string {
 	if (!outcome.ok) {
 		const fix = outcome.hint && !outcome.error?.includes(outcome.hint) ? `  ${c.dim(`${sym.arrow} ${outcome.hint}`)}` : "";
 		return `${sym.fail()} ${c.bold(outcome.server)}: ${c.red(outcome.error ?? "failed")}${fix}`;
@@ -78,6 +78,42 @@ function describeRefresh(outcome: RefreshOutcome): string {
 	return `${sym.ok()} ${c.bold(outcome.server)}: ${outcome.tools} tools${changes.length ? c.dim(` (${changes.join(", ")})`) : ""}`;
 }
 
+/**
+ * Move credentials in a server entry (header and env values, URL query strings) to the vault, in
+ * place, leaving `${secret:NAME}` behind. Returns what moved.
+ */
+export async function moveEntrySecrets(name: string, entry: Record<string, unknown>): Promise<MovedSecret[]> {
+	const moved: MovedSecret[] = [];
+	for (const field of ["headers", "env"] as const) {
+		const record = entry[field];
+		if (record && typeof record === "object" && Object.values(record).every((v) => typeof v === "string")) {
+			const result = await moveLiteralSecrets(name, record as Record<string, string>);
+			entry[field] = result.record;
+			moved.push(...result.moved);
+		}
+	}
+	if (typeof entry.url === "string") {
+		const result = await moveUrlSecrets(name, entry.url);
+		entry.url = result.url;
+		moved.push(...result.moved);
+	}
+	return moved;
+}
+
+/** Write a server to the config and, unless told not to, connect and load its tools. Shared by `plug add` and `plug import`. */
+export async function addServerEntry(
+	ctx: Context,
+	name: string,
+	entry: Record<string, unknown>,
+	options: { connect: boolean },
+): Promise<{ path: string; refresh?: RefreshOutcome }> {
+	const { path } = await ctx.config();
+	ctx.reloadConfig(await setServer(path, name, entry));
+	if (!options.connect) return { path };
+	const stop = ctx.json ? () => undefined : spinner(`Connecting to ${name}…`);
+	return { path, refresh: await refreshServer(ctx, name).finally(stop) };
+}
+
 export async function addCommand(ctx: Context, argv: string[]): Promise<number> {
 	const args = parseArgs(argv, { values: ["header", "auth", "client-id", "note", "env", "cwd", "idle", "json"] });
 	const [name, url, ...extra] = args.positionals;
@@ -86,7 +122,7 @@ export async function addCommand(ctx: Context, argv: string[]): Promise<number> 
 	if (config.servers[name]) throw new UsageError(`Server "${name}" already exists. Remove it first: plug rm ${name}`);
 
 	let entry: Record<string, unknown>;
-	const moved: { key: string; secret: string }[] = [];
+	const moved: MovedSecret[] = [];
 	const json = flag(args, "json");
 	if (json !== undefined) {
 		const parsed = JSON.parse(json === "-" ? await Bun.stdin.text() : json) as Record<string, unknown>;
@@ -94,19 +130,7 @@ export async function addCommand(ctx: Context, argv: string[]): Promise<number> 
 		const inner = (parsed.mcpServers ?? parsed.servers) as Record<string, Record<string, unknown>> | undefined;
 		entry = { ...(inner ? (Object.values(inner)[0] ?? {}) : parsed) };
 		// Pasted snippets often carry real keys; keep them out of the config like --header and --env do.
-		for (const field of ["headers", "env"] as const) {
-			const record = entry[field];
-			if (record && typeof record === "object" && Object.values(record).every((v) => typeof v === "string")) {
-				const result = await moveLiteralSecrets(name, record as Record<string, string>);
-				entry[field] = result.record;
-				moved.push(...result.moved);
-			}
-		}
-		if (typeof entry.url === "string") {
-			const result = await moveUrlSecrets(name, entry.url);
-			entry.url = result.url;
-			moved.push(...result.moved);
-		}
+		moved.push(...(await moveEntrySecrets(name, entry)));
 	} else if (url) {
 		const result = await moveUrlSecrets(name, url);
 		entry = { url: result.url };
@@ -144,16 +168,11 @@ export async function addCommand(ctx: Context, argv: string[]): Promise<number> 
 	if (note) entry.note = note;
 	if (args.booleans.has("read-only")) entry.readOnly = true;
 
-	ctx.reloadConfig(await setServer(path, name, entry));
-	const lines = [`${sym.ok()} Added ${c.bold(name)} ${c.dim(`to ${path}`)}`];
+	const added = await addServerEntry(ctx, name, entry, { connect: !args.booleans.has("no-connect") });
+	const lines = [`${sym.ok()} Added ${c.bold(name)} ${c.dim(`to ${added.path}`)}`];
 	for (const { key, secret } of moved) lines.push(`  ${c.dim(sym.bullet)} ${key}: moved to the vault as \${secret:${secret}}`);
-	let outcome: RefreshOutcome | undefined;
-	if (!args.booleans.has("no-connect")) {
-		const stop = ctx.json ? () => undefined : spinner(`Connecting to ${name}…`);
-		outcome = await refreshServer(ctx, name).finally(stop);
-		lines.push(`  ${describeRefresh(outcome)}`);
-	}
-	emit(ctx, lines.join("\n"), { added: name, path, entry, movedSecrets: moved, refresh: outcome });
+	if (added.refresh) lines.push(`  ${describeRefresh(added.refresh)}`);
+	emit(ctx, lines.join("\n"), { added: name, path: added.path, entry, movedSecrets: moved, refresh: added.refresh });
 	return 0;
 }
 

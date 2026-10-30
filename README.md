@@ -22,6 +22,7 @@ plug daemon install                  # run the daemon at login (launchd)
 plug add linear https://mcp.linear.app/mcp --auth oauth
 plug auth linear                     # sign in in the browser
 plug connect claude-code             # or: codex, cursor, pi, claude-desktop
+plug import                          # list servers already set up in other clients; plug import --all adds them
 ```
 
 `install-local` replaces the binary by renaming a new file over it. Copying onto the installed
