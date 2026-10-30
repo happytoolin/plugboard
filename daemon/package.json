@@ -9,7 +9,8 @@
 	"scripts": {
 		"dev": "bun src/main.ts",
 		"build": "bun scripts/build.ts",
-		"typecheck": "tsc --noEmit -p ."
+		"typecheck": "tsc --noEmit -p .",
+		"install-local": "bun scripts/install.ts"
 	},
 	"dependencies": {
 		"@earendil-works/pi-codemode": "1.4.0",

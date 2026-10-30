@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { type CodemodeResult, type CodemodeTool, parseCodemodeSource, renderDeclarations, renderToolSample } from "@earendil-works/pi-codemode";
 import type { CallToolResult } from "@plugboard/mcp";
 import type { Catalog } from "../catalog/catalog.ts";
+import { toolSignature as signature } from "../catalog/signature.ts";
 import type { CatalogTool } from "../catalog/types.ts";
 import type { PlugConfig } from "../config/types.ts";
 import { type Approver, decide, PolicyBlockedError } from "../policy/policy.ts";
@@ -158,11 +159,6 @@ function firstLine(text: string | undefined, max = 120): string {
 	return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
-function signature(tool: CatalogTool): string {
-	const properties = (tool.inputSchema.properties ?? {}) as Record<string, unknown>;
-	const required = new Set(Array.isArray(tool.inputSchema.required) ? (tool.inputSchema.required as string[]) : []);
-	return `${tool.id}(${Object.keys(properties).map((name) => (required.has(name) ? name : `${name}?`)).join(", ")})`;
-}
 
 export class CodeRunner {
 	private slots = new Slots(MAX_CONCURRENT, MAX_QUEUED);

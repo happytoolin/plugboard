@@ -12,12 +12,27 @@ Status: early. See [PLAN.md](PLAN.md) for the design and milestones.
 - `packages/`: forked libraries (the pi-mcp fork lands here in M1).
 - `spikes/`: throwaway experiments and their findings.
 
+## Install (macOS)
+
+```sh
+bun install
+cd daemon && bun run install-local   # builds, installs ~/.local/bin/plug, restarts the daemon if installed
+plug daemon install                  # run the daemon at login (launchd)
+plug add linear https://mcp.linear.app/mcp --auth oauth
+plug auth linear                     # sign in in the browser
+plug connect claude-code             # or: codex, cursor, pi, claude-desktop
+```
+
+`install-local` replaces the binary by renaming a new file over it. Copying onto the installed
+binary in place makes macOS kill every later run of it (its code signature is cached per file).
+
 ## Develop
 
 ```sh
 bun install
 bun run dev -- --help   # run the CLI from source
 bun run build           # compile daemon/dist/plug
+bun test                # from daemon/ (uses its own keychain item, never the real one)
 ```
 
 ## License

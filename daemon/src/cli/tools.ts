@@ -8,18 +8,7 @@ import type { Context } from "./context.ts";
 import { ago, emit, firstLine, table } from "./output.ts";
 import { refreshServer } from "./servers.ts";
 
-/**
- * `list_issues(team, query?, limit?, …)`: the id and its parameters, required ones first, optional
- * ones marked, cut after `maxParams` so wide schemas do not stretch the table.
- */
-export function signature(tool: CatalogTool, maxParams = 6): string {
-	const properties = (tool.inputSchema.properties ?? {}) as Record<string, unknown>;
-	const required = new Set(Array.isArray(tool.inputSchema.required) ? (tool.inputSchema.required as string[]) : []);
-	const names = Object.keys(properties).sort((a, b) => Number(required.has(b)) - Number(required.has(a)));
-	const params = names.slice(0, maxParams).map((name) => (required.has(name) ? name : `${name}?`));
-	if (names.length > maxParams) params.push("…");
-	return `${tool.id}(${params.join(", ")})`;
-}
+import { toolSignature as signature } from "../catalog/signature.ts";
 
 export async function toolsCommand(ctx: Context, argv: string[]): Promise<number> {
 	const args = parseArgs(argv, { values: ["query", "limit"], aliases: { q: "query", n: "limit" } });

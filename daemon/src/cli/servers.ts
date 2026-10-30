@@ -1,5 +1,7 @@
 import { parseDuration } from "../config/validate.ts";
 import { removeServer, setServer } from "../config/file.ts";
+import { readAccessToken } from "../secrets/oauth-store.ts";
+import { secretAccount, secretNames } from "../secrets/resolve.ts";
 import { vault } from "../secrets/vault.ts";
 import { UpstreamUnavailableError } from "../upstream/connection.ts";
 import { flag, pairs, parseArgs, UsageError } from "./args.ts";
@@ -167,8 +169,20 @@ export async function lsCommand(ctx: Context, argv: string[]): Promise<number> {
 		Object.entries(config.servers).map(async ([name, server]) => {
 			const info = catalog.get(name);
 			const era = ctx.eraCache.get(name);
-			const signedIn = server.kind === "http" && (await vault().get(`oauth:${name}`)) !== undefined;
-			const auth = server.kind === "stdio" ? "" : signedIn ? "oauth ✓" : server.auth === "oauth" ? "oauth: sign in" : "";
+			// Tokens, not just a stored client registration, mean signed in.
+			const signedIn = server.kind === "http" && (await readAccessToken(name)) !== undefined;
+			const values = server.kind === "http" ? Object.values(server.headers) : Object.values(server.env);
+			const missing: string[] = [];
+			for (const secret of values.flatMap(secretNames)) if ((await vault().get(secretAccount(secret))) === undefined) missing.push(secret);
+			const auth = missing.length
+				? `set secret ${missing.join(", ")}`
+				: server.kind === "stdio"
+					? ""
+					: signedIn
+						? "oauth ✓"
+						: server.auth === "oauth"
+							? "oauth: sign in"
+							: "";
 			return {
 				name,
 				kind: server.kind,
