@@ -1,5 +1,6 @@
 import type { Catalog } from "../catalog/catalog.ts";
 import type { ServerConfig } from "../config/types.ts";
+import { offPattern } from "../policy/policy.ts";
 import { vaultOAuthStore } from "../secrets/oauth-store.ts";
 import { secretAccount, secretNames } from "../secrets/resolve.ts";
 import { vault } from "../secrets/vault.ts";
@@ -30,7 +31,9 @@ export interface ServerStatus {
 	message?: string;
 	/** The command that fixes it, for the user. */
 	fix?: string;
+	/** Tools in the catalog, and how many of them the user turned off. */
 	tools: number;
+	toolsOff: number;
 	fetchedAt?: number;
 	readOnly: boolean;
 	note?: string;
@@ -65,9 +68,11 @@ export async function missingSecrets(server: ServerConfig): Promise<string[]> {
 
 export async function serverStatus(name: string, server: ServerConfig, catalog: Catalog, health?: Health, now = Date.now()): Promise<ServerStatus> {
 	const info = catalog.servers().find((s) => s.server === name);
+	const toolsOff = server.disabledTools.length ? catalog.tools(name).filter((tool) => offPattern(server.disabledTools, tool) !== undefined).length : 0;
 	const base = {
 		name,
 		tools: info?.toolCount ?? 0,
+		toolsOff,
 		...(info?.fetchedAt ? { fetchedAt: info.fetchedAt } : {}),
 		readOnly: server.readOnly,
 		...(server.note ? { note: server.note } : {}),
@@ -104,7 +109,7 @@ export function describeForAgents(statuses: ServerStatus[]): string {
 			const what = s.usable
 				? s.status === "not-loaded"
 					? "tool list not loaded yet; search again shortly"
-					: `${s.tools} tools`
+					: `${s.tools - s.toolsOff} tools${s.toolsOff ? ` (the user turned ${s.toolsOff} off)` : ""}`
 				: `UNAVAILABLE, ${s.message}${s.fix ? `. The user can fix it with: ${s.fix}` : ""}${s.tools ? ` (${s.tools} tools known, but calls will fail)` : ""}`;
 			const readOnly = s.readOnly ? ". Read-only: only tools the server marks read-only can run" : "";
 			return `- ${s.name}: ${what}${readOnly}${s.note ? `. Note from the user: ${s.note}` : ""}`;

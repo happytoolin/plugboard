@@ -224,8 +224,8 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 
 async function callOne(deps: ServerDeps, client: string, args: Record<string, unknown>, signal: AbortSignal) {
 	const id = typeof args.tool === "string" ? args.tool : "";
-	const tool = deps.catalog.get(id);
-	if (!tool || !deps.config().servers[tool.server]?.enabled) {
+	const tool = deps.runner.visibleTool(id);
+	if (!tool) {
 		const guess = deps.catalog.search(id.replaceAll("__", " "), { limit: 3 }).map((t) => t.id);
 		return textResult(`Unknown tool ${id || "(none)"}.${guess.length ? ` Did you mean: ${guess.join(", ")}?` : " Find tools with search."}`, true);
 	}

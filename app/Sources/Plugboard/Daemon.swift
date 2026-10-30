@@ -22,6 +22,14 @@ enum Paths {
 struct DaemonStatus: Decodable, Sendable {
 	let version: String
 	let servers: [Server]
+	let policy: Policy?
+
+	struct Policy: Decodable, Sendable {
+		/// auto, allow, ask, or deny: for tools no rule names.
+		let level: String
+		let rules: Int
+		enum CodingKeys: String, CodingKey { case level = "default", rules }
+	}
 }
 
 struct Server: Decodable, Identifiable, Hashable, Sendable {
@@ -38,6 +46,11 @@ struct Server: Decodable, Identifiable, Hashable, Sendable {
 	let fix: String?
 	let missingSecrets: [String]?
 	let era: Era?
+	/// What it connects to: a URL (with secret references, never values) or a command line.
+	let url: String?
+	let command: String?
+	let disabledTools: [String]?
+	let toolsOff: Int?
 
 	struct Era: Decodable, Hashable, Sendable {
 		let era: String
@@ -89,6 +102,28 @@ struct Execution: Decodable, Identifiable, Sendable {
 		}
 		return order.map { (tool: $0, count: groups[$0]?.count ?? 0, failed: groups[$0]?.failed ?? 0) }.sorted { $0.count > $1.count }
 	}
+}
+
+/// One tool of a server, with what decides its fate: on or off, and its policy (`/api/tools`).
+struct ToolInfo: Decodable, Identifiable, Sendable {
+	let id: String
+	let name: String
+	let title: String?
+	let description: String
+	let annotations: JSONValue?
+	var on: Bool
+	let offBy: String?
+	let policy: Decision
+	/// The level of a rule naming exactly this tool, if there is one.
+	let rule: String?
+
+	struct Decision: Decodable, Sendable {
+		let level: String
+		let reason: String
+	}
+
+	var readOnly: Bool { annotations?["readOnlyHint"] == .bool(true) }
+	var destructive: Bool { annotations?["destructiveHint"] == .bool(true) }
 }
 
 /// Span attributes and event payloads: whatever JSON the daemon recorded.

@@ -20,9 +20,10 @@ struct MainWindow: View {
 				DaemonOffline()
 			case .online:
 				switch store.section ?? .servers {
-				case .servers: ServersView()
+				case .servers: NavigationStack(path: $store.serverPath) { ServersView() }
 				case .activity: ActivityView()
 				case .agents: AgentsView()
+				case .discover: DiscoverView()
 				}
 			}
 		}
@@ -48,7 +49,7 @@ struct MainWindow: View {
 		switch section {
 		case .servers: store.needsUser.count
 		case .activity: store.activity.prefix(10).filter { !$0.ok || $0.failedCalls > 0 }.count
-		case .agents: 0
+		case .agents, .discover: 0
 		}
 	}
 

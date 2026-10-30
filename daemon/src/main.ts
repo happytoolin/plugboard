@@ -12,6 +12,8 @@ Servers
   plug add <name> -- <cmd…>       add a local server     (--env K=V, --cwd, --idle 10m)
   plug add <name> --json '{…}'    add from a pasted mcpServers entry
   plug rm <name>                  remove a server and its tokens
+  plug enable|disable <name>      turn a server on or off (nothing is deleted)
+  plug edit <name>                change its note or read-only (--note TEXT, --read-only, --writable)
   plug auth <name>                sign in with OAuth (--client-id ID, --logout)
   plug refresh [name…]            reload tool lists into the catalog
   plug secret set|rm|ls [NAME]    manage secrets used as \${secret:NAME}
@@ -20,6 +22,7 @@ Servers
 Tools
   plug tools [server] [-q query]  list or search tools (from the catalog; servers may sleep)
   plug call <tool> ['{json}'|-]   call one tool (--timeout 30s)
+  plug tools off|on <tool>        hide a tool from agents, or show it again (vercel__delete_* works)
   plug run <file.js | ->          run a code-mode script: await tools.<id>(args), text(), return
   plug log [-n 20]                recent scripts and calls
   plug trace [show|events|stats]  traces of everything above, for debugging (plug trace help)
@@ -45,6 +48,9 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
 	ls: async () => (await import("./cli/servers.ts")).lsCommand,
 	add: async () => (await import("./cli/servers.ts")).addCommand,
 	rm: async () => (await import("./cli/servers.ts")).rmCommand,
+	enable: async () => (await import("./cli/manage.ts")).enableCommand,
+	disable: async () => (await import("./cli/manage.ts")).disableCommand,
+	edit: async () => (await import("./cli/manage.ts")).editCommand,
 	refresh: async () => (await import("./cli/servers.ts")).refreshCommand,
 	auth: async () => (await import("./cli/auth.ts")).authCommand,
 	secret: async () => (await import("./cli/auth.ts")).secretCommand,

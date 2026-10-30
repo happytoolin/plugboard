@@ -1,0 +1,109 @@
+import { setServerField } from "../config/file.ts";
+import { offPattern } from "../policy/policy.ts";
+import { flag, parseArgs, UsageError } from "./args.ts";
+import type { Context } from "./context.ts";
+import { emit } from "./output.ts";
+import { c, hint, plural, sym } from "./style.ts";
+
+/**
+ * Turning things on and off without editing the config: whole servers (`plug enable`, `plug
+ * disable`), single tools (`plug tools off|on`), and a server's note and read-only switch (`plug
+ * edit`). The daemon picks up each change from the config file.
+ */
+
+export async function enableCommand(ctx: Context, argv: string[]): Promise<number> {
+	return setEnabled(ctx, argv, true);
+}
+
+export async function disableCommand(ctx: Context, argv: string[]): Promise<number> {
+	return setEnabled(ctx, argv, false);
+}
+
+async function setEnabled(ctx: Context, argv: string[], enabled: boolean): Promise<number> {
+	const names = parseArgs(argv).positionals;
+	if (names.length === 0) throw new UsageError(`Usage: plug ${enabled ? "enable" : "disable"} <server>…`);
+	const { config, path } = await ctx.config();
+	for (const name of names) if (!config.servers[name]) throw new UsageError(`No server named "${name}"`);
+	for (const name of names) {
+		// `enabled` is true unless written; write only `false`, and remove it (and an old `disabled`) to turn back on.
+		ctx.reloadConfig(await setServerField(path, name, "disabled", undefined));
+		ctx.reloadConfig(await setServerField(path, name, "enabled", enabled ? undefined : false));
+	}
+	const what = names.map((n) => c.bold(n)).join(", ");
+	emit(ctx, enabled ? `${sym.ok()} Turned on ${what}. Agents can use ${names.length === 1 ? "it" : "them"} again.` : `${sym.ok()} Turned off ${what}. Agents no longer see ${names.length === 1 ? "it" : "them"}; nothing is deleted.`, { servers: names, enabled });
+	return 0;
+}
+
+/** `plug edit <server> [--note TEXT | --no-note] [--read-only | --writable]` */
+export async function editCommand(ctx: Context, argv: string[]): Promise<number> {
+	const args = parseArgs(argv, { values: ["note"] });
+	const [name] = args.positionals;
+	const usage = "Usage: plug edit <server> [--note TEXT | --no-note] [--read-only | --writable]";
+	if (!name) throw new UsageError(usage);
+	const { config, path } = await ctx.config();
+	if (!config.servers[name]) throw new UsageError(`No server named "${name}"`);
+	const changes: string[] = [];
+	const note = flag(args, "note");
+	if (note !== undefined || args.booleans.has("no-note")) {
+		ctx.reloadConfig(await setServerField(path, name, "note", note?.trim() ? note.trim() : undefined));
+		changes.push(note?.trim() ? `note: ${note.trim()}` : "note removed");
+	}
+	if (args.booleans.has("read-only") || args.booleans.has("writable")) {
+		const readOnly = args.booleans.has("read-only");
+		ctx.reloadConfig(await setServerField(path, name, "readOnly", readOnly ? true : undefined));
+		changes.push(readOnly ? "read-only" : "writable");
+	}
+	if (changes.length === 0) throw new UsageError(usage);
+	emit(ctx, `${sym.ok()} ${c.bold(name)}: ${changes.join(", ")}`, { server: name, changes });
+	return 0;
+}
+
+/**
+ * `plug tools off|on <tool id or pattern>…`: ids look like server__tool; the part after `__` may use
+ * `*` (vercel__delete_*). Off tools are gone for agents; on removes the entry again.
+ */
+export async function toolSwitchCommand(ctx: Context, argv: string[], on: boolean): Promise<number> {
+	const targets = parseArgs(argv).positionals;
+	if (targets.length === 0) throw new UsageError(`Usage: plug tools ${on ? "on" : "off"} <server__tool>…   (* matches anything after __, e.g. vercel__delete_*)`);
+	const { config, path } = await ctx.config();
+	const byServer = new Map<string, string[]>();
+	for (const target of targets) {
+		// A known id is stored as the tool's upstream name; a pattern as the part after server__.
+		const known = ctx.catalog.get(target);
+		const split = target.indexOf("__");
+		const prefix = split > 0 ? target.slice(0, split) : "";
+		const server = known?.server ?? Object.keys(config.servers).find((s) => s === prefix || s.replaceAll("-", "_") === prefix);
+		const pattern = known && !target.includes("*") ? known.name : split > 0 ? target.slice(split + 2) : "";
+		if (!server || !pattern) throw new UsageError(`"${target}" is not a tool id like server__tool (see plug tools)`);
+		byServer.set(server, [...(byServer.get(server) ?? []), pattern]);
+	}
+	const results: { server: string; pattern: string; matched: number; stillOffBy?: string }[] = [];
+	for (const [server, patterns] of byServer) {
+		const current = ctx.currentConfig().servers[server]?.disabledTools ?? [];
+		// Turning on by id also removes the id form, in case the config was written by hand.
+		const tails = on ? patterns.flatMap((p) => ctx.catalog.tools(server).filter((t) => t.name === p).map((t) => t.id.slice(t.id.indexOf("__") + 2))) : [];
+		const next = on ? current.filter((p) => !patterns.includes(p) && !tails.includes(p)) : [...new Set([...current, ...patterns])];
+		ctx.reloadConfig(await setServerField(path, server, "disabledTools", next.length ? next : undefined));
+		const tools = ctx.catalog.tools(server);
+		for (const pattern of patterns) {
+			const matching = tools.filter((tool) => offPattern([pattern], tool) !== undefined);
+			// Turning one tool on while a broader pattern still covers it: say which one.
+			const stillOffBy = on ? matching.map((tool) => offPattern(next, tool)).find(Boolean) : undefined;
+			results.push({ server, pattern, matched: matching.length, ...(stillOffBy ? { stillOffBy } : {}) });
+		}
+	}
+	emit(
+		ctx,
+		() =>
+			results
+				.map((r) => {
+					const id = r.pattern.includes("*") ? `${r.server.replaceAll("-", "_")}__${r.pattern}` : (ctx.catalog.tools(r.server).find((t) => t.name === r.pattern)?.id ?? `${r.server.replaceAll("-", "_")}__${r.pattern}`);
+					const count = r.pattern.includes("*") ? ` ${c.dim(`(${plural(r.matched, "tool")})`)}` : r.matched === 0 ? ` ${c.yellow("(no such tool in the catalog yet)")}` : "";
+					if (r.stillOffBy) return `${sym.warn()} ${c.bold(id)} is still off: the pattern ${c.bold(r.stillOffBy)} covers it. ${hint(`plug tools on ${r.server.replaceAll("-", "_")}__${r.stillOffBy}`)}`;
+					return `${sym.ok()} ${on ? "Turned on" : "Turned off"} ${c.bold(id)}${count}${on ? "" : c.dim(". Agents no longer see it.")}`;
+				})
+				.join("\n"),
+		results,
+	);
+	return 0;
+}

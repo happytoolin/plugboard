@@ -1,4 +1,4 @@
-import { setPolicyRule } from "../config/file.ts";
+import { setPolicyDefault, setPolicyRule } from "../config/file.ts";
 import { decide } from "../policy/policy.ts";
 import { parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
@@ -12,7 +12,8 @@ const USAGE = `Usage:
   plug policy                          list rules and the default
   plug policy set <pattern> allow|ask|deny   e.g. plug policy set "vercel__*" ask
   plug policy rm <pattern>
-  plug policy check <tool id>          what would happen if an agent called it`;
+  plug policy check <tool id>          what would happen if an agent called it
+  plug policy default auto|allow|ask|deny   for tools no rule names (auto: read-only allow, destructive ask)`;
 
 export async function policyCommand(ctx: Context, argv: string[]): Promise<number> {
 	const [action, pattern, level] = parseArgs(argv).positionals;
@@ -46,6 +47,12 @@ export async function policyCommand(ctx: Context, argv: string[]): Promise<numbe
 		if (!(pattern in config.policy.rules)) throw new UsageError(`No rule "${pattern}"`);
 		ctx.reloadConfig(await setPolicyRule(path, pattern, undefined));
 		emit(ctx, `${sym.ok()} Removed rule ${c.bold(pattern)}.`, { removed: pattern });
+		return 0;
+	}
+	if (action === "default") {
+		if (!pattern || !["auto", "allow", "ask", "deny"].includes(pattern)) throw new UsageError(USAGE);
+		ctx.reloadConfig(await setPolicyDefault(path, pattern));
+		emit(ctx, `${sym.ok()} Default: ${c.bold(pattern)}`, { default: pattern });
 		return 0;
 	}
 	if (action === "check") {

@@ -143,6 +143,18 @@ struct SettingsView: View {
 			} footer: {
 				Text("Without the Dock icon, Plugboard lives in the menu bar.")
 			}
+			Section {
+				Picker("When an agent calls a tool", selection: Binding(get: { store.policyDefault }, set: { level in Task { await store.setDefaultPolicy(level) } })) {
+					Text("Follow the tool’s hints").tag("auto")
+					Text("Allow").tag("allow")
+					Text("Ask first").tag("ask")
+					Text("Block").tag("deny")
+				}
+			} header: {
+				Text("Approvals")
+			} footer: {
+				Text("For tools without a rule of their own. Hints: tools that only read are allowed, destructive ones ask. Agents can’t ask you yet, so “Ask first” blocks those calls for now. Set single tools on each server’s page.")
+			}
 			Section("Daemon") {
 				LabeledContent("Status") {
 					switch store.daemon {

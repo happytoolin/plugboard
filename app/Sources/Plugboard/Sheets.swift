@@ -14,9 +14,10 @@ struct AddServerSheet: View {
 	}
 
 	@State private var kind = Kind.remote
-	@State private var name = ""
-	@State private var nameEdited = false
-	@State private var url = ""
+	@State private var name: String
+	@State private var nameEdited: Bool
+	@State private var url: String
+	private let notePrompt: String
 	@State private var command = ""
 	@State private var json = ""
 	@State private var signIn = true
@@ -24,6 +25,14 @@ struct AddServerSheet: View {
 	@State private var note = ""
 	@State private var adding = false
 	@State private var error: String?
+
+	/// Prefilled for "Add Another Account": the same URL under a new name.
+	init(prefillURL: String? = nil, prefillName: String? = nil, notePrompt: String? = nil) {
+		_url = State(initialValue: prefillURL ?? "")
+		_name = State(initialValue: prefillName ?? "")
+		_nameEdited = State(initialValue: prefillName != nil)
+		self.notePrompt = notePrompt ?? "Optional, e.g. “Production. Be careful.”"
+	}
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 16) {
@@ -62,7 +71,7 @@ struct AddServerSheet: View {
 				}
 				Toggle("Read-only", isOn: $readOnly)
 					.help("Agents may only run the tools the server marks read-only")
-				TextField("Note for agents", text: $note, prompt: Text("Optional, e.g. “Production. Be careful.”"))
+				TextField("Note for agents", text: $note, prompt: Text(notePrompt))
 			}
 			.formStyle(.columns)
 

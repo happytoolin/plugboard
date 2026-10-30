@@ -6,12 +6,14 @@ enum Page: String, CaseIterable, Identifiable {
 	case servers = "Servers"
 	case activity = "Activity"
 	case agents = "Agents"
+	case discover = "Discover"
 	var id: Self { self }
 	var symbol: String {
 		switch self {
 		case .servers: "server.rack"
 		case .activity: "waveform.path.ecg"
 		case .agents: "sparkles"
+		case .discover: "safari"
 		}
 	}
 }
@@ -37,6 +39,10 @@ final class Store {
 	private(set) var icons: [String: NSImage] = [:]
 	/// Loaded traces, by trace id.
 	private(set) var traces: [String: Trace] = [:]
+	/// Each server's tools, loaded when its page opens.
+	private(set) var tools: [String: [ToolInfo]] = [:]
+	/// The policy for tools no rule names: auto, allow, ask, or deny.
+	private(set) var policyDefault = "auto"
 	/// Servers with a browser sign-in in progress.
 	private(set) var signingIn: Set<String> = []
 	private(set) var refreshing = false
@@ -47,6 +53,8 @@ final class Store {
 	/// Where the window is: the sidebar selection, and a server to point at (after a sign-in).
 	var section: Page? = ProcessInfo.processInfo.environment["PLUGBOARD_SECTION"].flatMap { Page(rawValue: $0.capitalized) } ?? .servers
 	var highlighted: String?
+	/// The server page open on top of the list, if any (PLUGBOARD_SERVER opens one at launch).
+	var serverPath: [String] = ProcessInfo.processInfo.environment["PLUGBOARD_SERVER"].map { [$0] } ?? []
 
 	private var client: DaemonClient?
 	private var loop: Task<Void, Never>?
@@ -78,6 +86,7 @@ final class Store {
 		do {
 			let status: DaemonStatus = try await client.get("api/status")
 			servers = status.servers
+			if let policy = status.policy { policyDefault = policy.level }
 			activity = try await client.get("api/log", query: [URLQueryItem(name: "limit", value: "50")])
 			daemon = .online(version: status.version)
 			for server in servers where !iconsAsked.contains(server.name) {
@@ -116,6 +125,62 @@ final class Store {
 	func loadTrace(_ id: String) async {
 		guard traces[id] == nil, let client else { return }
 		if let trace: Trace = try? await client.get("api/traces/\(id)") { traces[id] = trace }
+	}
+
+	// MARK: Turning things on and off
+
+	func loadTools(_ server: String) async {
+		guard let client else { return }
+		if let list: [ToolInfo] = try? await client.get("api/tools", query: [URLQueryItem(name: "server", value: server)]) {
+			tools[server] = list
+		}
+	}
+
+	func setEnabled(_ server: String, _ on: Bool) async {
+		await change([on ? "enable" : "disable", server], tools: server)
+	}
+
+	func setReadOnly(_ server: String, _ on: Bool) async {
+		await change(["edit", server, on ? "--read-only" : "--writable"], tools: server)
+	}
+
+	func setNote(_ server: String, _ note: String) async {
+		let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+		await change(trimmed.isEmpty ? ["edit", server, "--no-note"] : ["edit", server, "--note", trimmed], tools: nil)
+	}
+
+	/// One tool, or several ids and patterns (server__delete_*), on or off.
+	func setTools(_ ids: [String], server: String, on: Bool) async {
+		// Flip the switches at once; the reload below confirms or corrects them.
+		if var list = tools[server] {
+			for index in list.indices where ids.contains(list[index].id) { list[index].on = on }
+			tools[server] = list
+		}
+		await change(["tools", on ? "on" : "off"] + ids, tools: server)
+	}
+
+	/// A rule for exactly this tool, or nil to remove it and fall back to the default.
+	func setPolicy(_ tool: ToolInfo, server: String, level: String?) async {
+		if let level {
+			await change(["policy", "set", tool.id, level], tools: server)
+		} else if tool.rule != nil {
+			await change(["policy", "rm", tool.id], tools: server)
+		}
+	}
+
+	func setDefaultPolicy(_ level: String) async {
+		await change(["policy", "default", level], tools: nil)
+		for server in tools.keys { await loadTools(server) }
+	}
+
+	/// Run a `plug` command that edits the config, then read the result back from the daemon,
+	/// which reloads the file a moment after it changes.
+	private func change(_ arguments: [String], tools server: String?) async {
+		let result = await runPlug(arguments)
+		if !result.ok { alert = result.message }
+		try? await Task.sleep(for: .milliseconds(450))
+		await update()
+		if let server { await loadTools(server) }
 	}
 
 	// MARK: Sign-in, secrets, servers
@@ -209,6 +274,8 @@ final class Store {
 		if url.host() == "servers" {
 			section = .servers
 			highlighted = url.pathComponents.dropFirst().first
+			// Back from a sign-in: open that server's page.
+			if let name = highlighted { serverPath = [name] }
 		} else if url.host() == "activity" {
 			section = .activity
 		}

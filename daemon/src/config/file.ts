@@ -107,6 +107,10 @@ export function setServerField(path: string, name: string, field: string, value:
 	return editConfig(path, (text) => applyEdits(text, modify(text, [serversKey(text), name, field], value, { formattingOptions: FORMAT })));
 }
 
+export function setPolicyDefault(path: string, level: string): Promise<LoadedConfig> {
+	return editConfig(path, (text) => applyEdits(text, modify(text, ["policy", "default"], level, { formattingOptions: FORMAT })));
+}
+
 export function setPolicyRule(path: string, pattern: string, level: string | undefined): Promise<LoadedConfig> {
 	return editConfig(path, (text) => applyEdits(text, modify(text, ["policy", "rules", pattern], level, { formattingOptions: FORMAT })));
 }

@@ -45,7 +45,7 @@ function validateServer(name: string, raw: unknown, errors: string[], warnings: 
 		errors.push(`${at} must be an object`);
 		return undefined;
 	}
-	const known = new Set(["url", "headers", "auth", "clientId", "clientSecret", "command", "args", "env", "cwd", "idleTimeout", "note", "readOnly", "enabled", "disabled"]);
+	const known = new Set(["url", "headers", "auth", "clientId", "clientSecret", "command", "args", "env", "cwd", "idleTimeout", "note", "readOnly", "enabled", "disabled", "disabledTools"]);
 	for (const key of Object.keys(raw)) {
 		if (!known.has(key) && !IGNORED_SERVER_KEYS.has(key)) warnings.push(`${at}.${key} is not a Plugboard setting and is ignored`);
 	}
@@ -55,8 +55,12 @@ function validateServer(name: string, raw: unknown, errors: string[], warnings: 
 		...(typeof note === "string" && note.trim() ? { note: note.trim() } : {}),
 		readOnly: raw.readOnly === true,
 		enabled: raw.enabled === false || raw.disabled === true ? false : true,
+		disabledTools: Array.isArray(raw.disabledTools) ? raw.disabledTools.filter((name): name is string => typeof name === "string" && name.length > 0) : [],
 	};
 	if (raw.readOnly !== undefined && typeof raw.readOnly !== "boolean") errors.push(`${at}.readOnly must be true or false`);
+	if (raw.disabledTools !== undefined && (!Array.isArray(raw.disabledTools) || !raw.disabledTools.every((name) => typeof name === "string"))) {
+		errors.push(`${at}.disabledTools must be a list of tool names (\`*\` matches anything)`);
+	}
 
 	const hasUrl = raw.url !== undefined;
 	const hasCommand = raw.command !== undefined;

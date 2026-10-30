@@ -8,6 +8,8 @@ interface CommonServerConfig {
 	/** Deny every tool not annotated `readOnlyHint: true`. */
 	readOnly: boolean;
 	enabled: boolean;
+	/** Tools agents never see: upstream tool names, `*` matches any run of characters. */
+	disabledTools: string[];
 }
 
 export interface HttpServerConfig extends CommonServerConfig {

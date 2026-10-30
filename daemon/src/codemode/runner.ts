@@ -6,7 +6,7 @@ import { toolSignature as signature } from "../catalog/signature.ts";
 import type { CatalogTool } from "../catalog/types.ts";
 import type { PlugConfig } from "../config/types.ts";
 import { context, type Span, SpanKind, SpanStatusCode } from "@opentelemetry/api";
-import { type Approver, decide, PolicyBlockedError } from "../policy/policy.ts";
+import { type Approver, decide, PolicyBlockedError, toolOffBy } from "../policy/policy.ts";
 import { jsonBytes, payloadPreview } from "../trace/redact.ts";
 import {
 	ATTR_ERROR_TYPE,
@@ -193,15 +193,24 @@ export class CodeRunner {
 
 	constructor(private readonly deps: RunnerDeps) {}
 
-	/** Tools of enabled servers, as the sandbox and the `search`/`describe` tools see them. */
+	/** Tools agents can see: on enabled servers, and not turned off. The sandbox, search, and describe use this. */
 	visibleTools(): CatalogTool[] {
-		const { servers } = this.deps.config();
-		return this.deps.catalog.tools().filter((tool) => servers[tool.server]?.enabled);
+		const config = this.deps.config();
+		return this.deps.catalog.tools().filter((tool) => this.visible(config, tool));
+	}
+
+	/** One tool by id, if agents can see it. */
+	visibleTool(id: string): CatalogTool | undefined {
+		const tool = this.deps.catalog.get(id);
+		return tool && this.visible(this.deps.config(), tool) ? tool : undefined;
+	}
+
+	private visible(config: PlugConfig, tool: CatalogTool): boolean {
+		return config.servers[tool.server]?.enabled === true && toolOffBy(config, tool) === undefined;
 	}
 
 	private toolById(id: string): CatalogTool | undefined {
-		const tool = this.deps.catalog.get(id);
-		return tool && this.deps.config().servers[tool.server]?.enabled ? tool : undefined;
+		return this.visibleTool(id);
 	}
 
 	/**
@@ -239,6 +248,11 @@ export class CodeRunner {
 	}
 
 	private async invokeNow(tool: CatalogTool, args: unknown, signal: AbortSignal | undefined, span: Span): Promise<CallToolResult> {
+		// Every path checks visibility first; this is the backstop for a turned-off tool or server.
+		const offBy = toolOffBy(this.deps.config(), tool);
+		if (offBy !== undefined || this.deps.config().servers[tool.server]?.enabled !== true) {
+			throw new PolicyBlockedError(tool.id, { level: "deny", reason: offBy ? `turned off by the user (${offBy})` : `${tool.server} is turned off` }, "The user turned it off; do not retry.");
+		}
 		const decision = decide(this.deps.config(), tool);
 		span.setAttributes({ [PB.policyLevel]: decision.level, [PB.policyReason]: decision.reason });
 		if (decision.level === "deny") {
@@ -304,16 +318,20 @@ export class CodeRunner {
 				const overview = describeForAgents([...statuses.values()]);
 				return overview ? `Servers:\n${overview}\n\nSearch with a query, e.g. search({ query: "list issues" }), or list one server's tools with search({ query: "", server: "linear" }).` : "No servers are configured.";
 			}
-			const tools = this.deps.catalog.tools(options.server);
+			const all = this.deps.catalog.tools(options.server);
+			const tools = all.filter((tool) => this.visible(config, tool));
 			const limit = options.limit ?? 25;
 			const header = describeForAgents([statuses.get(options.server) as ServerStatus]);
 			const lines = tools.slice(0, limit).map((tool) => `- ${signature(tool)}${tag(tool)}: ${firstLine(tool.description)}`);
 			const more = tools.length > limit ? `\n… and ${tools.length - limit} more; search with a query to narrow them down.` : "";
 			return `${header}${lines.length ? `\n\n${lines.join("\n")}${more}` : ""}`;
 		}
+		// Ask for extra hits: turned-off tools are dropped after ranking.
+		const limit = options.limit ?? 8;
 		const hits = this.deps.catalog
-			.search(query, { ...(options.server ? { server: options.server } : {}), limit: options.limit ?? 8 })
-			.filter((hit) => notes[hit.server]?.enabled);
+			.search(query, { ...(options.server ? { server: options.server } : {}), limit: limit + 20 })
+			.filter((hit) => this.visible(config, hit))
+			.slice(0, limit);
 		if (hits.length === 0) return `No tools match "${query}". Try other words, or search with an empty query to list servers.`;
 		const tags = new Map(hits.map((hit) => [hit.id, tag(hit)]));
 		const lines = hits.map((hit) => `- ${signature(hit)}${tags.get(hit.id)}: ${firstLine(hit.description)}`);

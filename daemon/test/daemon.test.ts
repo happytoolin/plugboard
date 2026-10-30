@@ -129,6 +129,14 @@ describe("app API", () => {
 		expect((await fetch(`${base}/api/icons/echo`)).status).toBe(401);
 	});
 
+	it("lists a server's tools with whether each is on and its policy", async () => {
+		const tools = (await (await fetch(`${base}/api/tools?server=echo`, { headers: auth() })).json()) as { id: string; on: boolean; policy: { level: string } }[];
+		expect(tools.map((t) => t.id).sort()).toEqual(["echo__add", "echo__echo", "echo__fail"]);
+		expect(tools.every((t) => t.on)).toBe(true);
+		expect(tools.find((t) => t.id === "echo__add")?.policy.level).toBe("allow");
+		expect((await fetch(`${base}/api/tools?server=nope`, { headers: auth() })).status).toBe(404);
+	});
+
 	it("answers 404 for traces it does not have", async () => {
 		expect((await fetch(`${base}/api/traces/abcdef12`, { headers: auth() })).status).toBe(404);
 	});
@@ -155,6 +163,8 @@ describe("sign-in pages", () => {
 			},
 		});
 		expect((await plug("add", "oauthy", `http://127.0.0.1:${provider.port}/mcp`, "--auth", "oauth", "--note", "Test provider", "--no-connect")).code).toBe(0);
+		// A second server for the same service: its sign-in is another account.
+		expect((await plug("add", "oauthy-work", `http://127.0.0.1:${provider.port}/mcp`, "--auth", "oauth", "--no-connect")).code).toBe(0);
 		// The daemon watches the config; wait until it knows the new server.
 		for (let i = 0; i < 50; i++) {
 			const status = (await (await fetch(`${base}/api/status`, { headers: { authorization: `Bearer ${token}` } })).json()) as { servers: { name: string }[] };
@@ -165,6 +175,7 @@ describe("sign-in pages", () => {
 	afterAll(async () => {
 		provider?.stop(true);
 		await plug("rm", "oauthy");
+		await plug("rm", "oauthy-work");
 	});
 
 	const start = async () => {
@@ -185,6 +196,8 @@ describe("sign-in pages", () => {
 		expect(html).toContain(`127.0.0.1:${provider.port}`);
 		expect(html).toContain("Stay signed in");
 		expect(html).toContain("Test provider");
+		expect(html).toContain("You already use");
+		expect(html).toContain("oauthy-work");
 		expect(html).toContain(`href="${new URL(flow.authorizationUrl).href.replaceAll("&", "&amp;")}"`);
 
 		const cancelled = await (await fetch(`${base}/oauth/cancel/${flow.flowId}`)).text();

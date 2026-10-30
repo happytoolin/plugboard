@@ -1,7 +1,7 @@
 import type { CallToolResult } from "@plugboard/mcp";
 import type { CatalogTool } from "../catalog/types.ts";
 import { parseDuration } from "../config/validate.ts";
-import { PolicyBlockedError } from "../policy/policy.ts";
+import { PolicyBlockedError, toolOffBy } from "../policy/policy.ts";
 import { UpstreamUnavailableError } from "../upstream/connection.ts";
 import { flag, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
@@ -19,6 +19,10 @@ import { refreshServer } from "./servers.ts";
 import { toolSignature as signature } from "../catalog/signature.ts";
 
 export async function toolsCommand(ctx: Context, argv: string[]): Promise<number> {
+	if (argv[0] === "off" || argv[0] === "on") {
+		const { toolSwitchCommand } = await import("./manage.ts");
+		return toolSwitchCommand(ctx, argv.slice(1), argv[0] === "on");
+	}
 	const args = parseArgs(argv, { values: ["query", "limit"], aliases: { q: "query", n: "limit" } });
 	const [server] = args.positionals;
 	const { config } = await ctx.config();
@@ -43,7 +47,9 @@ export async function toolsCommand(ctx: Context, argv: string[]): Promise<number
 			const sections = info
 				.filter((s) => !server || s.server === server)
 				.map((s) => {
-					const rows = tools.filter((t) => t.server === s.server).map((t) => [styledSignature(t), c.dim(firstLine(t.description, 200))]);
+					const rows = tools
+						.filter((t) => t.server === s.server)
+						.map((t) => (toolOffBy(config, t) ? [c.dim(`${signature(t)}  off`), c.dim(firstLine(t.description, 200))] : [styledSignature(t), c.dim(firstLine(t.description, 200))]));
 					return `${c.bold(s.server)}  ${c.dim(`${plural(s.toolCount, "tool")} · updated ${ago(s.fetchedAt)}`)}\n${table(rows, undefined, { indent: "  " })}`;
 				});
 			return sections.join("\n\n");

@@ -25,6 +25,28 @@ function specificity(pattern: string): number {
 	return pattern.replaceAll("*", "").length * 1000 + pattern.length;
 }
 
+/**
+ * The `disabledTools` pattern that turns this tool off, if any. Off is not a policy level: the tool
+ * is gone for agents (search, describe, scripts, calls), not shown and then refused.
+ */
+export function toolOffBy(config: PlugConfig, tool: Pick<CatalogTool, "server" | "name" | "id">): string | undefined {
+	const server = config.servers[tool.server];
+	return server ? offPattern(server.disabledTools, tool) : undefined;
+}
+
+/**
+ * The first `disabledTools` pattern that matches a tool: its upstream name, or its id after
+ * `server__` (ids drop a repeated server name: `echo_echo` on echo is `echo__echo`).
+ */
+export function offPattern(disabledTools: readonly string[], tool: Pick<CatalogTool, "name" | "id">): string | undefined {
+	const tail = tool.id.slice(tool.id.indexOf("__") + 2);
+	return disabledTools.find((pattern) => {
+		if (!pattern.includes("*")) return pattern === tool.name || pattern === tail;
+		const glob = globToRegExp(pattern);
+		return glob.test(tool.name) || glob.test(tail);
+	});
+}
+
 export function decide(config: PlugConfig, tool: CatalogTool): Decision {
 	const rules = config.policy.rules;
 	const exact = rules[tool.id];

@@ -85,6 +85,8 @@ export interface StartPageInput {
 	authorizationUrl: URL;
 	cancelUrl: string;
 	iconDataUri?: string;
+	/** Other servers for the same service: this sign-in is probably a second account. */
+	otherAccounts?: string[];
 }
 
 /** Before the provider: where the button goes, and what Plugboard asks for. */
@@ -101,6 +103,7 @@ export function startPage(input: StartPageInput): Response {
 			<div class="sub">${escapeHtml(input.authorizationUrl.origin + input.authorizationUrl.pathname)}</div>
 			${scopes.length ? `<div class="label" style="margin-top:10px">Plugboard asks for</div><div class="chips">${scopes.map((s) => `<span class="chip">${escapeHtml(s)}</span>`).join("")}</div>` : ""}
 		</div>
+		${input.otherAccounts?.length ? `<div class="note">You already use ${escapeHtml(host)} for ${input.otherAccounts.map(escapeHtml).join(", ")}. To connect a different account, choose it on ${escapeHtml(host)}, or sign out there first (a private window works too).</div>` : ""}
 		${input.note ? `<div class="note">Your note for this server: ${escapeHtml(input.note)}</div>` : ""}
 		${input.readOnly ? `<div class="note">Read-only in Plugboard: agents can only use the tools ${escapeHtml(input.server)} marks read-only, whatever access you grant.</div>` : ""}
 		<p>After you approve, ${escapeHtml(host)} sends you back here to finish.</p>

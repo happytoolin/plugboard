@@ -14,6 +14,7 @@ import { Context } from "../cli/context.ts";
 import { refreshServer } from "../cli/servers.ts";
 import { loadConfig, watchConfig } from "../config/file.ts";
 import { beginSignIn, completeSignIn, type SignIn } from "../upstream/sign-in.ts";
+import { decide, toolOffBy } from "../policy/policy.ts";
 import { serverStatus, serverStatuses } from "../upstream/status.ts";
 import { loadTrace, openTraces, resolveTrace, TraceNotFoundError, traceJson } from "../trace/query.ts";
 import { serverIcon, cachedIconDataUri } from "./icons.ts";
@@ -122,6 +123,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			return json({
 				version: pkg.version,
 				pid: process.pid,
+				policy: { default: config.policy.default, rules: Object.keys(config.policy.rules).length },
 				servers: Object.entries(config.servers).map(([name, server]) => ({
 					name,
 					kind: server.kind,
@@ -132,6 +134,10 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 					era: ctx.eraCache.get(name),
 					tools: catalog.get(name)?.toolCount,
 					fetchedAt: catalog.get(name)?.fetchedAt,
+					// What it connects to, for "add another account" (references, never secret values).
+					...(server.kind === "http" ? { url: server.url } : { command: [server.command, ...server.args].join(" ") }),
+					disabledTools: server.disabledTools,
+					toolsOff: statuses.get(name)?.toolsOff ?? 0,
 					status: statuses.get(name)?.status,
 					usable: statuses.get(name)?.usable,
 					message: statuses.get(name)?.message,
@@ -182,6 +188,30 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			if (!flow) return json({ error: "unknown or expired sign-in" }, 404);
 			return json({ status: flow.status, server: flow.signIn.server, ...(flow.error ? { error: flow.error } : {}), ...(flow.tools !== undefined ? { tools: flow.tools } : {}) });
 		}
+		if (url.pathname === "/api/tools" && request.method === "GET") {
+			// One server's tools with what decides their fate: off or on, and the policy for each.
+			const config = ctx.currentConfig();
+			const name = url.searchParams.get("server") ?? "";
+			if (!config.servers[name]) return json({ error: "no such server" }, 404);
+			return json(
+				ctx.catalog.tools(name).map((tool) => {
+					const offBy = toolOffBy(config, tool);
+					const decision = decide(config, tool);
+					return {
+						id: tool.id,
+						name: tool.name,
+						...(tool.title ? { title: tool.title } : {}),
+						description: tool.description ?? "",
+						annotations: tool.annotations ?? {},
+						on: offBy === undefined,
+						...(offBy ? { offBy } : {}),
+						policy: decision,
+						// A rule naming this tool exactly, which the app can change or remove.
+						...(config.policy.rules[tool.id] ? { rule: config.policy.rules[tool.id] } : {}),
+					};
+				}),
+			);
+		}
 		const iconMatch = /^\/api\/icons\/([^/]+)$/.exec(url.pathname);
 		if (iconMatch && request.method === "GET") {
 			const name = decodeURIComponent(iconMatch[1] as string);
@@ -227,9 +257,12 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			return cancelledPage(name);
 		}
 		if (action === "start" && flow.status === "pending") {
-			const server = ctx.currentConfig().servers[name];
+			const servers = ctx.currentConfig().servers;
+			const server = servers[name];
+			const others = server?.kind === "http" ? Object.entries(servers).filter(([other, s]) => other !== name && s.kind === "http" && s.url === server.url).map(([other]) => other) : [];
 			return startPage({
 				server: name,
+				...(others.length ? { otherAccounts: others } : {}),
 				...(server?.note ? { note: server.note } : {}),
 				readOnly: server?.readOnly === true,
 				authorizationUrl: flow.signIn.authorizationUrl,

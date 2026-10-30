@@ -18,7 +18,7 @@ struct ServersView: View {
 				let attention = store.needsUser
 				if !attention.isEmpty {
 					SwiftUI.Section {
-						ForEach(attention) { ServerRow(server: $0).id($0.name) }
+						ForEach(attention) { link($0) }
 					} header: {
 						Label("Needs your attention", systemImage: "exclamationmark.circle").foregroundStyle(.orange)
 					}
@@ -26,13 +26,13 @@ struct ServersView: View {
 				let ready = store.servers.filter { $0.enabled && !$0.needsUser }
 				if !ready.isEmpty {
 					SwiftUI.Section("Ready") {
-						ForEach(ready) { ServerRow(server: $0).id($0.name) }
+						ForEach(ready) { link($0) }
 					}
 				}
 				let off = store.servers.filter { !$0.enabled }
 				if !off.isEmpty {
 					SwiftUI.Section("Off") {
-						ForEach(off) { ServerRow(server: $0).id($0.name) }
+						ForEach(off) { link($0) }
 					}
 				}
 			}
@@ -43,6 +43,7 @@ struct ServersView: View {
 			}
 		}
 		.navigationTitle("Servers")
+		.navigationDestination(for: String.self) { name in ServerDetailView(name: name) }
 		.toolbar {
 			ToolbarItemGroup {
 				Button { importing = true } label: { Label("Import", systemImage: "square.and.arrow.down") }
@@ -53,6 +54,11 @@ struct ServersView: View {
 		}
 		.sheet(isPresented: $adding) { AddServerSheet() }
 		.sheet(isPresented: $importing) { ImportSheet() }
+	}
+
+	/// A row that opens the server's page.
+	private func link(_ server: Server) -> some View {
+		NavigationLink(value: server.name) { ServerRow(server: server) }.id(server.name)
 	}
 
 	private var header: some View {
@@ -81,6 +87,7 @@ struct ServerRow: View {
 	let server: Server
 	@State private var askingSecret = false
 	@State private var confirmingRemove = false
+	@State private var addingAccount = false
 
 	var body: some View {
 		HStack(spacing: 12) {
@@ -98,8 +105,11 @@ struct ServerRow: View {
 					.foregroundStyle(.secondary)
 					.lineLimit(1)
 				HStack(spacing: 6) {
-					StatusPill(text: server.statusText, color: server.color)
-					if let tools = server.tools, tools > 0 { Chip(text: "\(tools) tools", symbol: "wrench.adjustable") }
+					StatusPill(text: server.enabled ? server.statusText : "Off", color: server.enabled ? server.color : .secondary)
+					if let tools = server.tools, tools > 0 {
+						let off = server.toolsOff ?? 0
+						Chip(text: off > 0 ? "\(tools - off) of \(tools) tools" : "\(tools) tools", symbol: "wrench.adjustable")
+					}
 					if let era = server.era { Chip(text: era.protocolVersion, symbol: era.era == "modern" ? "bolt.fill" : "clock.arrow.circlepath") }
 					Chip(text: server.kind == "stdio" ? "Local" : "Remote", symbol: server.kind == "stdio" ? "desktopcomputer" : "globe")
 				}
@@ -112,17 +122,29 @@ struct ServerRow: View {
 		.listRowBackground(store.highlighted == server.name ? Color.accentColor.opacity(0.12) : nil)
 		.contextMenu {
 			if server.canSignIn { Button("Sign In…") { Task { await store.signIn(server.name) } } }
+			Button(server.enabled ? "Turn Off" : "Turn On") { Task { await store.setEnabled(server.name, !server.enabled) } }
+			if server.kind == "http" { Button("Add Another Account…") { addingAccount = true } }
 			if let fix = server.fix { Button("Copy “\(fix)”") { copy(fix) } }
 			Button("Copy Name") { copy(server.name) }
 			Divider()
 			Button("Remove \(server.name)…", role: .destructive) { confirmingRemove = true }
 		}
 		.sheet(isPresented: $askingSecret) { SecretSheet(server: server) }
+		.sheet(isPresented: $addingAccount) {
+			AddServerSheet(prefillURL: server.url, prefillName: nextAccountName(), notePrompt: "Which account is this? e.g. Personal workspace")
+		}
 		.confirmationDialog("Remove \(server.name)?", isPresented: $confirmingRemove) {
 			Button("Remove", role: .destructive) { Task { await store.removeServer(server.name) } }
 		} message: {
 			Text("Its tools and sign-in are deleted. Agents can no longer use it.")
 		}
+	}
+
+	private func nextAccountName() -> String {
+		let base = server.name.replacing(/-\d+$/, with: "")
+		var n = 2
+		while store.servers.contains(where: { $0.name == "\(base)-\(n)" }) { n += 1 }
+		return "\(base)-\(n)"
 	}
 
 	@ViewBuilder private var action: some View {
