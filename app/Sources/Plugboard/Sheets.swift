@@ -221,11 +221,18 @@ struct ImportSheet: View {
 			do {
 				let found = try await store.importCandidates()
 				list = found
-				selected = Set(found.candidates.filter { $0.status == "new" }.map(\.name))
+				selected = Set(found.candidates.filter { $0.status == "new" && suggested($0) }.map(\.name))
 			} catch {
 				loadError = error.localizedDescription
 			}
 		}
+	}
+
+	/// Ticked at first: new servers, except other local hubs (an http server on this Mac, such as
+	/// another MCP manager) and helpers that live inside an app bundle and only work in that app.
+	private func suggested(_ candidate: ImportCandidate) -> Bool {
+		if candidate.kind == "http", let host = URL(string: candidate.target)?.host(), ["localhost", "127.0.0.1", "::1"].contains(host) { return false }
+		return !candidate.target.contains(".app/Contents/")
 	}
 
 	private func row(_ candidate: ImportCandidate) -> some View {
