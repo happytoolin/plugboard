@@ -63,7 +63,8 @@ interface LogRow {
 }
 
 export async function traceCommand(ctx: Context, argv: string[]): Promise<number> {
-	const [sub = "ls", ...rest] = argv;
+	// `plug trace --errors` is `plug trace ls --errors`.
+	const [sub = "ls", ...rest] = argv[0]?.startsWith("-") && argv[0] !== "-h" && argv[0] !== "--help" ? ["ls", ...argv] : argv;
 	if (sub === "help" || sub === "--help" || sub === "-h") {
 		console.log(USAGE);
 		return 0;
@@ -335,7 +336,8 @@ async function listEvents(ctx: Context, db: Database, argv: string[]): Promise<n
 function formatEvent(row: LogRow): string {
 	const level = row.severity_text && row.severity_text !== "INFO" ? ` [${row.severity_text.toLowerCase()}]` : "";
 	const trace = row.trace_id ? `  trace ${row.trace_id.slice(0, 8)}` : "";
-	return `${clock(row.time_us / 1000)}  ${pad(`${row.role ?? "?"}:${row.pid ?? "?"}`, 13)}  ${row.event_name ?? "log"}${level}${describeAttrs(parse(row.attributes) as Record<string, unknown>)}${trace}`;
+	const server = row.server ? `  server=${row.server}` : "";
+	return `${clock(row.time_us / 1000)}  ${pad(`${row.role ?? "?"}:${row.pid ?? "?"}`, 13)}  ${row.event_name ?? "log"}${level}${server}${describeAttrs(parse(row.attributes) as Record<string, unknown>)}${trace}`;
 }
 
 // --- stats ----------------------------------------------------------------------------------------
