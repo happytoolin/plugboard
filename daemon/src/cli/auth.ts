@@ -50,7 +50,7 @@ export async function authCommand(ctx: Context, argv: string[]): Promise<number>
 			if (Date.now() > deadline) throw new UsageError("Timed out waiting for the browser sign-in");
 			await Bun.sleep(1_000);
 			const flow = (await (await daemon.fetch(`/api/auth/flows/${body.flowId}`)).json()) as { status?: string; error?: string; tools?: number };
-			if (flow.status === "pending") continue;
+			if (flow.status === "pending" || flow.status === "exchanging") continue;
 			if (flow.status !== "done") failure = flow.error ?? "sign-in failed";
 			tools = flow.tools;
 			break;

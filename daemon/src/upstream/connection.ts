@@ -21,8 +21,10 @@ export type HealthState = "sleeping" | "connecting" | "ok" | "needs-auth" | "err
 
 export interface Health {
 	state: HealthState;
-	/** For needs-auth and error: what went wrong and what to do. */
+	/** For needs-auth and error: what went wrong and what to do. Agents see this. */
 	message?: string;
+	/** The last stderr lines of a stdio server: for the user only, since a failing server may print its key. */
+	detail?: string;
 	since: number;
 	era?: ProtocolEra;
 	protocolVersion?: string;
@@ -185,7 +187,7 @@ export class UpstreamConnection {
 				this.setHealth({ state: "needs-auth", message: `sign in with: plug auth ${this.name}` });
 			} else {
 				const stderr = this.stderr.trim().split("\n").slice(-3).join(" | ");
-				this.setHealth({ state: "error", message: `${describe(error)}${stderr ? ` (stderr: ${stderr.slice(0, 200)})` : ""}` });
+				this.setHealth({ state: "error", message: describe(error), ...(stderr ? { detail: `stderr: ${stderr.slice(0, 300)}` } : {}) });
 			}
 			throw new UpstreamUnavailableError(this.name, this.healthValue);
 		}
@@ -219,14 +221,16 @@ export class UpstreamConnection {
 
 	private async httpTransport(config: HttpServerConfig): Promise<McpTransport> {
 		const headers = await this.deps.resolver.resolveRecord(config.headers);
+		// The URL may hold ${secret:…} in its path or query; the config keeps the reference.
+		const url = await this.deps.resolver.resolve(config.url);
 		const store = vaultOAuthStore(this.name);
 		const signedIn = (await store.load())?.tokens !== undefined;
 		// Without tokens there is nothing to refresh. Attaching the OAuth provider anyway would make a
 		// 401 start a sign-in flow, including client registration, from a background connection.
 		// The server's 401 marks the connection needs-auth instead; `plug auth` signs in.
-		if (!signedIn) return new StreamableHttpTransport({ url: config.url, headers });
+		if (!signedIn) return new StreamableHttpTransport({ url, headers });
 		const provider = new McpOAuthProvider({
-			serverUrl: config.url,
+			serverUrl: url,
 			redirectUrl: this.deps.oauthRedirectUrl,
 			clientMetadata: oauthClientMetadata(),
 			...(config.clientId ? { clientId: await this.deps.resolver.resolve(config.clientId) } : {}),
@@ -237,7 +241,7 @@ export class UpstreamConnection {
 				throw new McpOAuthAuthorizationRequiredError();
 			},
 		});
-		return new StreamableHttpTransport({ url: config.url, headers, authProvider: adaptOAuthProvider(provider) });
+		return new StreamableHttpTransport({ url, headers, authProvider: adaptOAuthProvider(provider) });
 	}
 
 	private async stdioTransport(config: StdioServerConfig): Promise<McpTransport> {

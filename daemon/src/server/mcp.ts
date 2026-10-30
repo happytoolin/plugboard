@@ -17,7 +17,7 @@ The input is raw JavaScript, run as the body of an async function in a QuickJS s
 - \`await tools.<id>(args)\` calls a tool, for example \`await tools.linear__list_issues({ limit: 5 })\`. Find ids with the search tool, or \`await searchTools("query")\` inside the script; read their types with describe, or \`await describeTool(id)\`.
 - A call resolves to the tool's structured result, or parsed JSON when the tool returns JSON text, or else its text. It rejects with an Error when the tool fails.
 - Output with \`text(value)\` or \`console.log(...)\`, or \`return\` a value.
-- \`store(key, value)\` and \`load(key)\` keep JSON values between scripts.
+- \`store(key, value)\` and \`load(key)\` keep JSON values between scripts. This is shared scratch space, not private storage: never put secrets in it.
 - Optional first line: \`// @options: {"timeout_ms": 60000, "max_output_tokens": 10000}\`. The timeout counts run time only; time waiting on tools is not counted.
 - Oversized output is cut and kept under a result_ref; pass it as input_ref to a new script, which reads it as \`input\`.
 

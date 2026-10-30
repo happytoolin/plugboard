@@ -10,6 +10,13 @@
 
 export const KEYCHAIN_SERVICE = "dev.plugboard";
 
+/** `PLUG_KEYCHAIN_SERVICE` overrides the service name, so tests never touch the real item. */
+function service(): string {
+	const name = process.env.PLUG_KEYCHAIN_SERVICE ?? KEYCHAIN_SERVICE;
+	if (!/^[A-Za-z0-9._-]{1,100}$/.test(name)) throw new Error(`Invalid PLUG_KEYCHAIN_SERVICE: ${name}`);
+	return name;
+}
+
 const ACCOUNT = /^[A-Za-z0-9._:@-]{1,200}$/;
 const NOT_FOUND = 44;
 // `security -w` prints ASCII values as-is but non-ASCII values as hex, so a
@@ -37,7 +44,7 @@ async function run(args: string[], stdin?: string): Promise<{ code: number; stdo
 /** Read a secret, or undefined when it does not exist. */
 export async function readSecret(account: string): Promise<string | undefined> {
 	checkAccount(account);
-	const { code, stdout, stderr } = await run(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"]);
+	const { code, stdout, stderr } = await run(["find-generic-password", "-s", service(), "-a", account, "-w"]);
 	if (code === NOT_FOUND) return undefined;
 	if (code !== 0) throw new Error(`keychain read failed (${code}): ${stderr.trim()}`);
 	const stored = stdout.replace(/\n$/, "");
@@ -52,7 +59,7 @@ export async function writeSecret(account: string, value: string): Promise<void>
 	checkAccount(account);
 	const stored = ENCODED + Buffer.from(value, "utf8").toString("base64");
 	const hex = Buffer.from(stored, "ascii").toString("hex");
-	const command = `add-generic-password -U -s ${KEYCHAIN_SERVICE} -a ${account} -l "Plugboard ${account}" -X ${hex}\n`;
+	const command = `add-generic-password -U -s ${service()} -a ${account} -l "Plugboard ${account}" -X ${hex}\n`;
 	const { code, stderr } = await run(["-i"], command);
 	if (code !== 0 || stderr.trim()) throw new Error(`keychain write failed (${code}): ${stderr.trim()}`);
 }
@@ -60,6 +67,6 @@ export async function writeSecret(account: string, value: string): Promise<void>
 /** Delete a secret. Deleting a missing secret is not an error. */
 export async function deleteSecret(account: string): Promise<void> {
 	checkAccount(account);
-	const { code, stderr } = await run(["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account]);
+	const { code, stderr } = await run(["delete-generic-password", "-s", service(), "-a", account]);
 	if (code !== 0 && code !== NOT_FOUND) throw new Error(`keychain delete failed (${code}): ${stderr.trim()}`);
 }

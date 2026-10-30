@@ -65,13 +65,26 @@ function validateServer(name: string, raw: unknown, errors: string[], warnings: 
 		return undefined;
 	}
 	if (hasUrl) {
+		// `${secret:…}` references may appear in the path and query (resolved when connecting), never in
+		// the scheme or host, so a secret can never decide where requests go.
+		const rawUrl = typeof raw.url === "string" ? raw.url : "";
+		const withReferences = /\$\{(secret|env|cmd):/.test(rawUrl);
 		let url: URL | undefined;
 		try {
-			url = typeof raw.url === "string" ? new URL(raw.url) : undefined;
+			url = new URL(rawUrl.replace(/\$\{(secret|env|cmd):[^}]*\}/g, "x"));
 		} catch {}
 		if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) {
 			errors.push(`${at}.url must be an http or https URL`);
 			return undefined;
+		}
+		if (withReferences) {
+			const authorityStart = rawUrl.indexOf("//") + 2;
+			const pathStart = rawUrl.slice(authorityStart).search(/[/?#]/);
+			const schemeAndHost = pathStart === -1 ? rawUrl : rawUrl.slice(0, authorityStart + pathStart);
+			if (schemeAndHost.includes("${")) {
+				errors.push(`${at}.url may use \${…} references only after the host`);
+				return undefined;
+			}
 		}
 		if (url.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
 			warnings.push(`${at}.url uses plain http to a remote host; credentials would travel unencrypted`);
@@ -83,7 +96,7 @@ function validateServer(name: string, raw: unknown, errors: string[], warnings: 
 		}
 		return {
 			kind: "http",
-			url: url.toString(),
+			url: withReferences ? rawUrl : url.toString(),
 			headers: isStringRecord(raw.headers) ? { ...raw.headers } : {},
 			...(raw.auth === "oauth" || raw.auth === "none" ? { auth: raw.auth } : {}),
 			...(typeof raw.clientId === "string" ? { clientId: raw.clientId } : {}),

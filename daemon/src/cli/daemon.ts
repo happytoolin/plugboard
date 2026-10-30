@@ -1,4 +1,5 @@
 import { mkdir, rm } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { LAUNCH_AGENT_LABEL, launchAgentPath, logDir, selfCommand, stateDir } from "../paths.ts";
 import { startDaemon } from "../server/daemon.ts";
@@ -26,8 +27,10 @@ async function launchctl(...args: string[]): Promise<{ code: number; out: string
 	return { code, out: `${out}${err}` };
 }
 
-function plist(command: string[], logFile: string): string {
-	const env = Object.entries({ PLUG_HOME: process.env.PLUG_HOME, PLUG_CONFIG: process.env.PLUG_CONFIG }).filter((e): e is [string, string] => Boolean(e[1]));
+function plist(command: string[], logFile: string, configPath: string): string {
+	// Pass the config path whenever it is not the default, so `plug daemon install --config X` sticks.
+	const custom = configPath !== join(homedir(), ".config", "plugboard", "config.jsonc") ? configPath : undefined;
+	const env = Object.entries({ PLUG_HOME: process.env.PLUG_HOME, PLUG_CONFIG: custom }).filter((e): e is [string, string] => Boolean(e[1]));
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -89,7 +92,7 @@ export async function daemonCommand(ctx: Context, argv: string[]): Promise<numbe
 		await mkdir(stateDir(), { recursive: true, mode: 0o700 });
 		// stdio servers need the login shell's PATH; launchd gives the daemon almost none.
 		if (!(await loadEnvSnapshot())) await saveEnvSnapshot(await captureLoginEnv());
-		await Bun.write(launchAgentPath(), plist(command, logFile));
+		await Bun.write(launchAgentPath(), plist(command, logFile, ctx.path));
 		await launchctl("bootout", service());
 		const boot = await launchctl("bootstrap", `gui/${uid()}`, launchAgentPath());
 		if (boot.code !== 0) throw new Error(`launchctl bootstrap failed: ${boot.out.trim()}`);

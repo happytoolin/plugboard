@@ -45,8 +45,11 @@ export class SecretResolver {
 
 	constructor(
 		private readonly env: Record<string, string | undefined> = process.env,
-		/** Environment for `${cmd:…}` (the login-shell snapshot), so `op` and friends are on PATH. */
-		private readonly commandEnv: Record<string, string> = Object.fromEntries(
+		/**
+		 * Environment for `${cmd:…}`: the login-shell snapshot, so `op` and friends are on PATH even
+		 * under launchd, whose PATH is only /usr/bin:/bin:/usr/sbin:/sbin.
+		 */
+		private readonly commandEnv: Record<string, string> | (() => Promise<Record<string, string>>) = Object.fromEntries(
 			Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined),
 		),
 	) {}
@@ -97,8 +100,9 @@ export class SecretResolver {
 	}
 
 	private async runCommand(command: string): Promise<string> {
+		const env = typeof this.commandEnv === "function" ? await this.commandEnv() : this.commandEnv;
 		const proc = Bun.spawn(["/bin/sh", "-c", command], {
-			env: this.commandEnv,
+			env,
 			stdin: "ignore",
 			stdout: "pipe",
 			stderr: "pipe",

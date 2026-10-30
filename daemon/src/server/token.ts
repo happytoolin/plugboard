@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmod, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { tokenPath } from "../paths.ts";
@@ -19,6 +19,21 @@ export async function readToken(path = tokenPath()): Promise<string | undefined>
 	if (!(await file.exists())) return undefined;
 	const token = (await file.text()).trim();
 	return token || undefined;
+}
+
+/**
+ * The daemon's answer to a health check's nonce: proof that it holds the token, so the CLI never sends
+ * the token to some other process that happens to listen on the port while the daemon is down.
+ */
+export function healthProof(token: string, nonce: string): string {
+	return createHmac("sha256", token).update(`plugboard-health:${nonce}`).digest("hex");
+}
+
+export function proofMatches(token: string, nonce: string, proof: unknown): boolean {
+	if (typeof proof !== "string") return false;
+	const expected = Buffer.from(healthProof(token, nonce));
+	const presented = Buffer.from(proof);
+	return expected.length === presented.length && timingSafeEqual(expected, presented);
 }
 
 /** Constant-time check of an `Authorization: Bearer …` header. */

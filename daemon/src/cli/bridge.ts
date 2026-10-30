@@ -12,6 +12,12 @@ import type { DaemonHandle } from "./daemon-client.ts";
  */
 type Message = Record<string, unknown> & { jsonrpc: "2.0"; id?: string | number; method?: string; params?: Record<string, unknown> };
 
+function isJsonRpc(value: unknown): boolean {
+	if (typeof value !== "object" || value === null) return false;
+	const message = value as Record<string, unknown>;
+	return message.jsonrpc === "2.0" && ("result" in message || "error" in message || typeof message.method === "string");
+}
+
 export async function bridgeStdio(daemon: DaemonHandle): Promise<number> {
 	const inFlight = new Map<string | number, AbortController>();
 	let sessionId: string | undefined;
@@ -47,7 +53,10 @@ export async function bridgeStdio(daemon: DaemonHandle): Promise<number> {
 		const controller = new AbortController();
 		if (message.id !== undefined && message.method) inFlight.set(message.id, controller);
 		try {
-			const response = await daemon.fetch("/mcp", { method: "POST", headers, body: JSON.stringify(message), signal: controller.signal });
+			const post = () => daemon.fetch("/mcp", { method: "POST", headers, body: JSON.stringify(message), signal: controller.signal });
+			let response = await post();
+			// The daemon restarted with a new token: pick it up once and retry.
+			if (response.status === 401 && (await daemon.reloadToken())) response = await post();
 			const session = response.headers.get("mcp-session-id");
 			if (session) sessionId = session;
 			const type = response.headers.get("content-type")?.split(";")[0]?.trim();
@@ -67,7 +76,13 @@ export async function bridgeStdio(daemon: DaemonHandle): Promise<number> {
 			} catch {
 				return fail(message.id, `HTTP ${response.status}${text ? `: ${text.slice(0, 200)}` : ""}`);
 			}
-			for (const item of Array.isArray(body) ? body : [body]) {
+			const items = (Array.isArray(body) ? body : [body]).filter(isJsonRpc);
+			// Anything else (an auth error, a proxy page) must still answer the request, or the client waits forever.
+			if (items.length === 0) {
+				const detail = typeof (body as { error?: unknown })?.error === "string" ? (body as { error: string }).error : text.slice(0, 200);
+				return fail(message.id, `HTTP ${response.status}: ${detail}`);
+			}
+			for (const item of items) {
 				if (message.method === "initialize" && typeof (item as { result?: { protocolVersion?: unknown } }).result?.protocolVersion === "string") {
 					legacyVersion = (item as { result: { protocolVersion: string } }).result.protocolVersion;
 				}

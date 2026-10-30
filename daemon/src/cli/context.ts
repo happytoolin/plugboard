@@ -25,7 +25,7 @@ export class Context {
 	private logValue: ExecutionLog | undefined;
 	private runnerValue: CodeRunner | undefined;
 	private snapshot: Promise<EnvSnapshot> | undefined;
-	readonly resolver = new SecretResolver();
+	readonly resolver = new SecretResolver(process.env, async () => ({ ...(await this.stdioEnv()).env }));
 	readonly healthLog: { server: string; health: Health }[] = [];
 
 	constructor(
@@ -132,8 +132,16 @@ export function oauthRedirectUrl(port: number): string {
 	return `http://127.0.0.1:${port}/oauth/callback`;
 }
 
-/** y/N on the terminal for a call the policy says to ask about. */
-const terminalApprover: Approver = async (tool, args, decision) => {
+let approvals: Promise<unknown> = Promise.resolve();
+
+/** y/N on the terminal for a call the policy says to ask about, one prompt at a time. */
+const terminalApprover: Approver = (tool, args, decision) => {
+	const next = approvals.then(() => askOnTerminal(tool, args, decision));
+	approvals = next.catch(() => false);
+	return next;
+};
+
+const askOnTerminal: Approver = async (tool, args, decision) => {
 	const preview = JSON.stringify(args ?? {});
 	process.stderr.write(`\nAllow ${tool.id}? (${decision.reason})\n  args: ${preview.length > 300 ? `${preview.slice(0, 299)}…` : preview}\n[y/N] `);
 	process.stdin.resume();

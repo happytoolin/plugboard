@@ -12,7 +12,7 @@ import { refreshServer } from "../cli/servers.ts";
 import { loadConfig, watchConfig } from "../config/file.ts";
 import { beginSignIn, completeSignIn, type SignIn } from "../upstream/sign-in.ts";
 import { createPlugboardServer } from "./mcp.ts";
-import { bearerMatches, ensureToken } from "./token.ts";
+import { bearerMatches, ensureToken, healthProof } from "./token.ts";
 
 /**
  * The long-running daemon: one upstream pool, catalog, and runner shared by every agent.
@@ -36,7 +36,8 @@ const FLOW_TTL_MS = 10 * 60_000;
 interface Flow {
 	id: string;
 	signIn: SignIn;
-	status: "pending" | "done" | "error";
+	/** "exchanging": the callback arrived and the code is being redeemed; a second callback is refused. */
+	status: "pending" | "exchanging" | "done" | "error";
 	error?: string;
 	tools?: number;
 	createdAt: number;
@@ -124,6 +125,13 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 				const signIn = await beginSignIn(ctx, body.server, body.clientId);
 				const id = randomBytes(8).toString("hex");
 				for (const [key, flow] of flows) if (Date.now() - flow.createdAt > FLOW_TTL_MS) flows.delete(key);
+				// A new sign-in replaces any unfinished one for the same server (a closed tab, a retry).
+				for (const flow of flows.values()) {
+					if (flow.signIn.server === signIn.server && flow.status === "pending") {
+						flow.status = "error";
+						flow.error = "superseded by a newer sign-in";
+					}
+				}
 				flows.set(id, { id, signIn, status: "pending", createdAt: Date.now() });
 				return json({ flowId: id, authorizationUrl: signIn.authorizationUrl.href });
 			} catch (error) {
@@ -152,6 +160,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 		}
 		try {
 			const iss = url.searchParams.get("iss");
+			flow.status = "exchanging";
 			const outcome = await completeSignIn(ctx, flow.signIn, { code, ...(iss ? { iss } : {}) });
 			flow.status = "done";
 			if (outcome.tools !== undefined) flow.tools = outcome.tools;
@@ -173,7 +182,10 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 				hostHeaderValidationResponse(request, localhostAllowedHostnames()) ?? originValidationResponse(request, localhostAllowedOrigins());
 			if (rejected) return rejected;
 			const url = new URL(request.url);
-			if (url.pathname === "/api/health") return json({ ok: true, version: pkg.version, pid: process.pid });
+			if (url.pathname === "/api/health") {
+				const nonce = url.searchParams.get("nonce");
+				return json({ ok: true, version: pkg.version, ...(nonce && nonce.length <= 128 ? { proof: healthProof(token, nonce) } : {}) });
+			}
 			if (url.pathname === "/oauth/callback") return callback(url);
 			if (!bearerMatches(request.headers.get("authorization"), token)) {
 				return json({ error: "Missing or wrong bearer token (see ~/Library/Application Support/Plugboard/token)" }, 401);

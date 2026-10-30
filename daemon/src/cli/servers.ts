@@ -4,7 +4,7 @@ import { vault } from "../secrets/vault.ts";
 import { UpstreamUnavailableError } from "../upstream/connection.ts";
 import { flag, pairs, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
-import { moveLiteralSecrets } from "./literal-secrets.ts";
+import { moveLiteralSecrets, moveUrlSecrets } from "./literal-secrets.ts";
 import { ago, emit, table } from "./output.ts";
 
 export const ADD_USAGE = `Usage:
@@ -38,7 +38,7 @@ export async function refreshServer(ctx: Context, name: string): Promise<Refresh
 		return {
 			server: name,
 			ok: false,
-			error: health?.message ?? (error instanceof Error ? error.message : String(error)),
+			error: `${health?.message ?? (error instanceof Error ? error.message : String(error))}${health?.detail ? ` (${health.detail})` : ""}`,
 			...(health?.state === "needs-auth" ? { hint: `plug auth ${name}` } : {}),
 		};
 	}
@@ -68,9 +68,25 @@ export async function addCommand(ctx: Context, argv: string[]): Promise<number> 
 		const parsed = JSON.parse(json === "-" ? await Bun.stdin.text() : json) as Record<string, unknown>;
 		// A whole `{"mcpServers": {"x": {...}}}` snippet with one server is fine too.
 		const inner = (parsed.mcpServers ?? parsed.servers) as Record<string, Record<string, unknown>> | undefined;
-		entry = inner ? (Object.values(inner)[0] ?? {}) : parsed;
+		entry = { ...(inner ? (Object.values(inner)[0] ?? {}) : parsed) };
+		// Pasted snippets often carry real keys; keep them out of the config like --header and --env do.
+		for (const field of ["headers", "env"] as const) {
+			const record = entry[field];
+			if (record && typeof record === "object" && Object.values(record).every((v) => typeof v === "string")) {
+				const result = await moveLiteralSecrets(name, record as Record<string, string>);
+				entry[field] = result.record;
+				moved.push(...result.moved);
+			}
+		}
+		if (typeof entry.url === "string") {
+			const result = await moveUrlSecrets(name, entry.url);
+			entry.url = result.url;
+			moved.push(...result.moved);
+		}
 	} else if (url) {
-		entry = { url };
+		const result = await moveUrlSecrets(name, url);
+		entry = { url: result.url };
+		moved.push(...result.moved);
 		const headers = pairs(args, "header");
 		if (Object.keys(headers).length) {
 			const result = await moveLiteralSecrets(name, headers);

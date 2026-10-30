@@ -12,7 +12,12 @@ import type { ShapeStore } from "./shape.ts";
 
 const MEMORY_LIMIT = 128 * 1024 * 1024;
 const MAX_CONCURRENT = 4;
-const WALL_CAP_MS = 10 * 60_000;
+/**
+ * The whole script, waiting included. The run-time budget pauses while tool calls are pending, and a
+ * script can keep computing during that pause; this cap bounds it.
+ */
+const WALL_CAP_MS = 5 * 60_000;
+const MAX_QUEUED = 32;
 const REF_TTL_MS = 10 * 60_000;
 const MAX_REFS = 20;
 const CHARS_PER_TOKEN = 4;
@@ -100,20 +105,50 @@ class ActiveDeadline {
 	}
 }
 
+export class CancelledWhileQueued extends Error {
+	constructor() {
+		super("Cancelled before it started");
+		this.name = "CancelledWhileQueued";
+	}
+}
+
+/** At most `size` scripts at once; the rest wait in a bounded queue and leave it when cancelled. */
 class Slots {
 	private active = 0;
-	private waiting: (() => void)[] = [];
+	private waiting: { start: () => void; cancel: () => void }[] = [];
 
-	constructor(private readonly size: number) {}
+	constructor(
+		private readonly size: number,
+		private readonly maxWaiting: number,
+	) {}
 
-	async run<T>(task: () => Promise<T>): Promise<T> {
-		if (this.active >= this.size) await new Promise<void>((resolve) => this.waiting.push(resolve));
+	async run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+		if (signal?.aborted) throw new CancelledWhileQueued();
+		if (this.active >= this.size) {
+			if (this.waiting.length >= this.maxWaiting) throw new Error(`Too many scripts queued (${this.maxWaiting}); try again shortly`);
+			await new Promise<void>((resolve, reject) => {
+				const entry = {
+					start: () => {
+						signal?.removeEventListener("abort", entry.cancel);
+						resolve();
+					},
+					cancel: () => {
+						this.waiting = this.waiting.filter((w) => w !== entry);
+						reject(new CancelledWhileQueued());
+					},
+				};
+				this.waiting.push(entry);
+				signal?.addEventListener("abort", entry.cancel, { once: true });
+			});
+		}
 		this.active++;
 		try {
+			// A cancel that landed just as the slot freed: do not start.
+			if (signal?.aborted) throw new CancelledWhileQueued();
 			return await task();
 		} finally {
 			this.active--;
-			this.waiting.shift()?.();
+			this.waiting.shift()?.start();
 		}
 	}
 }
@@ -130,7 +165,7 @@ function signature(tool: CatalogTool): string {
 }
 
 export class CodeRunner {
-	private slots = new Slots(MAX_CONCURRENT);
+	private slots = new Slots(MAX_CONCURRENT, MAX_QUEUED);
 	private refs = new Map<string, { value: unknown; expiresAt: number }>();
 	/** `store()`/`load()` values per client, for the life of this process. */
 	private stores = new Map<string, Record<string, unknown>>();
@@ -232,7 +267,12 @@ export class CodeRunner {
 	}
 
 	async execute(source: string, options: ExecuteOptions): Promise<ExecuteOutcome> {
-		return this.slots.run(() => this.executeNow(source, options));
+		try {
+			return await this.slots.run(() => this.executeNow(source, options), options.signal);
+		} catch (error) {
+			if (!(error instanceof CancelledWhileQueued)) throw error;
+			return { ok: false, text: "Script cancelled before it started", images: [], executionId: "" };
+		}
 	}
 
 	private async executeNow(source: string, options: ExecuteOptions): Promise<ExecuteOutcome> {
@@ -262,8 +302,9 @@ export class CodeRunner {
 		try {
 			const parsed = parseCodemodeSource(source);
 			code = parsed.code;
-			budgetMs = parsed.options.timeoutMs ?? budgetMs;
-			maxTokens = parsed.options.maxOutputTokens ?? maxTokens;
+			// A script may tighten the configured limits, never raise them.
+			budgetMs = Math.min(parsed.options.timeoutMs ?? budgetMs, budgetMs);
+			maxTokens = Math.min(parsed.options.maxOutputTokens ?? maxTokens, maxTokens);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			return finish({ ok: false, text: `Invalid script: ${message}`, images: [] }, message);
