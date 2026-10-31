@@ -27,8 +27,17 @@ main.enter { transition: opacity 300ms var(--ease-out), transform 300ms var(--ea
 h1 { font-size: 22px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; margin: 0 0 6px; text-wrap: balance; }
 p { margin: 0 0 12px; color: var(--muted); }
 p strong { color: var(--text); font-weight: 500; }
-.access { margin: 20px 0 0; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-size: 14px; }
-.access span { color: var(--muted); }
+.access { margin: 20px 0 0; padding: 14px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-size: 14px; }
+.access .label { font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+.access ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.access summary { list-style: none; cursor: pointer; display: flex; justify-content: space-between; gap: 12px; }
+.access summary::-webkit-details-marker { display: none; }
+.access summary::after { content: "Show"; color: var(--muted); flex-shrink: 0; }
+.access details[open] > summary::after { content: "Hide"; }
+.access summary:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: 4px; }
+.scopes { margin-top: 10px; font-size: 13px; color: var(--muted); }
+.scopes p { margin: 0 0 8px; }
+.scopes strong { display: block; color: var(--text); font-weight: 500; }
 .hint { font-size: 13px; margin: 16px 0 0; }
 code { font: 13px ui-monospace, "SF Mono", Menlo, monospace; color: var(--text); }
 .actions { display: flex; flex-direction: column; gap: 4px; margin-top: 28px; }
@@ -37,7 +46,7 @@ code { font: 13px ui-monospace, "SF Mono", Menlo, monospace; color: var(--text);
 .button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .primary { background: var(--button); color: var(--button-text); }
 .secondary { color: var(--muted); }
-@media (hover: hover) and (pointer: fine) { .primary:hover { background: var(--button-hover); } .secondary:hover { color: var(--text); } }
+@media (hover: hover) and (pointer: fine) { .primary:hover { background: var(--button-hover); } .secondary:hover, .access summary:hover::after { color: var(--text); } }
 .spinner { width: 40px; height: 40px; margin-bottom: 20px; display: grid; place-items: center; }
 .spinner i { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--text); animation: spin 700ms linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -72,22 +81,79 @@ function serverIcon(name: string, iconDataUri?: string, kind?: "ok" | "bad"): st
 	return `<div class="icon">${escapeHtml(name.slice(0, 1).toUpperCase())}</div>`;
 }
 
-const SCOPE_WORDS: Record<string, string> = {
-	offline_access: "Stay signed in",
-	openid: "Who you are",
-	profile: "Your profile",
-	email: "Your email address",
-	read: "Read",
-	write: "Write",
-};
+const IDENTITY: Record<string, string> = { openid: "who you are", profile: "your profile", email: "your email address" };
+const VERBS = new Set(["read", "write", "create", "update", "delete", "manage", "admin"]);
+const list = (items: string[]) => new Intl.ListFormat("en", { type: "conjunction" }).format(items);
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
-/** The scopes an authorization URL asks for, in words where they are standard. */
-export function describeScopes(authorizationUrl: URL): string[] {
-	const scope = authorizationUrl.searchParams.get("scope") ?? "";
-	return scope
-		.split(/\s+/)
-		.filter(Boolean)
-		.map((s) => SCOPE_WORDS[s] ?? s);
+/** What a sign-in asks for, grouped the way a person reads it. */
+export interface Access {
+	identity: string[];
+	staySignedIn: boolean;
+	/** Kinds of data it may change (and read): resource:write, write:resource, and the like. */
+	change: string[];
+	/** Kinds of data it may only read. */
+	read: string[];
+	/** Anything else, as the provider names it. */
+	other: string[];
+}
+
+export function describeAccess(authorizationUrl: URL): Access {
+	const access: Access = { identity: [], staySignedIn: false, change: [], read: [], other: [] };
+	const areas = new Map<string, Set<string>>();
+	for (const scope of (authorizationUrl.searchParams.get("scope") ?? "").split(/\s+/).filter(Boolean)) {
+		if (scope === "offline_access") {
+			access.staySignedIn = true;
+			continue;
+		}
+		const identity = IDENTITY[scope];
+		if (identity) {
+			access.identity.push(identity);
+			continue;
+		}
+		// action:resource (GitHub) or resource:action (PostHog, Linear).
+		const parts = scope.split(":");
+		const [left = "", right = ""] = parts;
+		const pair = parts.length === 2 && left && right ? (VERBS.has(right) ? [left, right] : VERBS.has(left) ? [right, left] : undefined) : undefined;
+		if (pair) {
+			const [area, verb] = pair as [string, string];
+			const verbs = areas.get(area) ?? new Set<string>();
+			verbs.add(verb);
+			areas.set(area, verbs);
+			continue;
+		}
+		access.other.push(scope);
+	}
+	for (const [area, verbs] of areas) (verbs.size === 1 && verbs.has("read") ? access.read : access.change).push(area.replaceAll("_", " "));
+	return access;
+}
+
+/** One line per kind of access; long lists of data collapse behind Show, on the last line. */
+function accessHtml(access: Access): string {
+	const items: string[] = [];
+	if (access.identity.length) items.push(escapeHtml(sentence(list(access.identity))));
+	if (access.staySignedIn) items.push("Stay signed in");
+	if (access.other.length > 3) {
+		items.push(`<details><summary><span>${access.other.length} other permissions</span></summary><div class="scopes"><p>${escapeHtml(access.other.join(", "))}</p></div></details>`);
+	} else if (access.other.length) {
+		items.push(escapeHtml(sentence(list(access.other))));
+	}
+	const kinds = access.change.length + access.read.length;
+	if (kinds > 0 && kinds <= 3) {
+		if (access.change.length) items.push(escapeHtml(`Read and change ${list(access.change)}`));
+		if (access.read.length) items.push(escapeHtml(`Read ${list(access.read)}`));
+	} else if (kinds > 3) {
+		const summary = access.change.length
+			? `Read and change ${access.change.length} data types${access.read.length ? `, and read ${access.read.length} more` : ""}`
+			: `Read ${access.read.length} data types`;
+		const groups = [
+			access.change.length ? `<p><strong>Read and change</strong>${escapeHtml(access.change.join(", "))}</p>` : "",
+			access.read.length ? `<p><strong>Read only</strong>${escapeHtml(access.read.join(", "))}</p>` : "",
+		].join("");
+		items.push(`<details><summary><span>${summary}</span></summary><div class="scopes">${groups}</div></details>`);
+	}
+	if (!items.length) return "";
+	return `<div class="access"><div class="label">Access requested</div><ul>${items.map((item) => `<li>${item}</li>`).join("")}</ul></div>`;
 }
 
 export interface StartPageInput {
@@ -104,13 +170,12 @@ export interface StartPageInput {
 /** Before the provider: where the button goes, and what Plugboard asks for. */
 export function startPage(input: StartPageInput): Response {
 	const host = escapeHtml(input.authorizationUrl.host);
-	const scopes = describeScopes(input.authorizationUrl);
 	const body = `
 		${serverIcon(input.server, input.iconDataUri)}
 		<h1>Sign in to ${escapeHtml(input.server)}</h1>
 		${input.note ? `<p>${escapeHtml(input.note)}</p>` : ""}
 		<p>You’ll sign in on <strong>${host}</strong>. Plugboard never sees your password.</p>
-		${scopes.length ? `<div class="access"><span>Access: </span>${scopes.map(escapeHtml).join(", ")}</div>` : ""}
+		${accessHtml(describeAccess(input.authorizationUrl))}
 		${input.otherAccounts?.length ? `<p class="hint">You already use ${host} for ${input.otherAccounts.map(escapeHtml).join(", ")}. To connect another account, pick it there or sign out first.</p>` : ""}
 		<div class="actions">
 			<a class="button primary" href="${escapeHtml(input.authorizationUrl.href)}">Continue to ${host}</a>
