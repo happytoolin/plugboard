@@ -116,7 +116,7 @@ your agent's own permission prompts on for shell commands.
 - **When something fails,** a banner at the bottom says what and why, with Try Again when it
   helps; a list that didn't load says so in place. Nothing blocks the window.
 - **Logs:** the app writes to the system log (Console.app, subsystem `dev.plugboard.app`), or
-  `log stream --predicate 'subsystem == "dev.plugboard.app"'`.
+  `/usr/bin/log stream --level info --predicate 'subsystem == "dev.plugboard.app"'` (zsh has its own `log`).
 - **Tests:** `swift test --package-path app`.
 
 Sign-ins start on a Plugboard page that shows where you are going and what is asked, then
