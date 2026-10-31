@@ -7,60 +7,47 @@
 export const escapeHtml = (text: string) =>
 	text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
 
-const LOGO = `<svg viewBox="0 0 64 64" width="28" height="28" aria-hidden="true"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3373f2"/><stop offset="1" stop-color="#6b40d9"/></linearGradient></defs><rect width="64" height="64" rx="15" fill="url(#g)"/><rect x="24" y="11" width="5" height="13" rx="2.5" fill="#fff"/><rect x="35" y="11" width="5" height="13" rx="2.5" fill="#fff"/><path d="M18 24h28v8a14 14 0 0 1-28 0z" fill="#fff"/><rect x="29" y="43" width="6" height="11" rx="3" fill="#fff"/></svg>`;
-
+// One column, neutral colors, no gradients. The only color is green or red on the result pages.
 const CSS = `
-:root { color-scheme: light dark; --bg: #f5f5f7; --card: #fff; --text: #1d1d1f; --muted: #6e6e73; --fill: rgba(0,0,0,.04); --line: rgba(0,0,0,.08); --accent: #007aff; --accent-hover: #0068d9; --ok: #34c759; --bad: #ff3b30; --chip: rgba(0,122,255,.1); --chip-text: #0062cc; --shadow: 0 0 0 1px rgba(0,0,0,.05), 0 1px 2px rgba(0,0,0,.04), 0 16px 40px -12px rgba(0,0,0,.14); --ease-out: cubic-bezier(.23, 1, .32, 1); }
-@media (prefers-color-scheme: dark) { :root { --bg: #111112; --card: #1c1c1e; --text: #f5f5f7; --muted: #98989d; --fill: rgba(255,255,255,.06); --line: rgba(255,255,255,.1); --accent: #0a84ff; --accent-hover: #3d9bff; --ok: #30d158; --bad: #ff453a; --chip: rgba(10,132,255,.2); --chip-text: #70b1ff; --shadow: 0 0 0 1px rgba(255,255,255,.08), 0 16px 40px -12px rgba(0,0,0,.6); } }
+:root { color-scheme: light dark; --bg: #fff; --text: #111; --muted: #6b6b6b; --line: #e8e8e8; --fill: #f5f5f5; --button: #111; --button-text: #fff; --button-hover: #333; --ok: #1a8f4c; --bad: #d4352b; --ease-out: cubic-bezier(.23, 1, .32, 1); }
+@media (prefers-color-scheme: dark) { :root { --bg: #0c0c0c; --text: #ededed; --muted: #8f8f8f; --line: #262626; --fill: #171717; --button: #ededed; --button-text: #0c0c0c; --button-hover: #fff; --ok: #3fcf7f; --bad: #ff6a5f; } }
 * { box-sizing: border-box; }
-body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text); font: 15px/1.47 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
-main { width: min(420px, calc(100vw - 32px)); padding: 24px 0; }
-.brand { display: flex; align-items: center; gap: 8px; justify-content: center; margin-bottom: 18px; font-size: 14px; font-weight: 600; color: var(--muted); }
-.card { background: var(--card); border-radius: 18px; padding: 32px 28px 24px; box-shadow: var(--shadow); text-align: center; }
-/* The first page of a sign-in rises into place once; later pages keep still. */
-.card.enter { transition: opacity 360ms var(--ease-out), transform 360ms var(--ease-out); }
-@starting-style { .card.enter { opacity: 0; transform: translateY(8px) scale(.985); } }
-.icon { width: 64px; height: 64px; border-radius: 15px; margin: 0 auto 16px; display: grid; place-items: center; font-size: 28px; font-weight: 700; color: #fff; background: linear-gradient(135deg, #3373f2, #6b40d9); overflow: hidden; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+main { width: min(360px, calc(100vw - 48px)); padding: 48px 0; }
+.brand { font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 36px; }
+/* The first page fades in once; the pages after it keep still. */
+main.enter { transition: opacity 300ms var(--ease-out), transform 300ms var(--ease-out); }
+@starting-style { main.enter { opacity: 0; transform: translateY(4px); } }
+.icon { width: 40px; height: 40px; border-radius: 10px; margin-bottom: 20px; display: grid; place-items: center; font-size: 17px; font-weight: 600; background: var(--fill); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
 .icon img { width: 100%; height: 100%; object-fit: contain; background: #fff; }
-.icon.has-img { box-shadow: 0 0 0 1px var(--line); }
-.icon.ok, .icon.bad { border-radius: 50%; }
-.icon.ok { background: var(--ok); animation: pop 320ms var(--ease-out) both; }
-.icon.ok path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw 360ms var(--ease-out) 140ms forwards; }
-.icon.bad { background: var(--bad); }
-@keyframes pop { from { opacity: 0; transform: scale(.85); } }
+.icon.ok, .icon.bad { border-radius: 50%; background: none; box-shadow: inset 0 0 0 1.5px currentColor; }
+.icon.ok { color: var(--ok); } .icon.bad { color: var(--bad); }
+.icon.ok path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw 320ms var(--ease-out) 80ms forwards; }
 @keyframes draw { to { stroke-dashoffset: 0; } }
-h1 { font-size: 24px; line-height: 1.2; font-weight: 700; letter-spacing: -.02em; margin: 0 0 8px; text-wrap: balance; }
-p { margin: 0 0 14px; color: var(--muted); text-wrap: pretty; }
-code { font: 13px ui-monospace, "SF Mono", Menlo, monospace; background: var(--fill); padding: 1px 5px; border-radius: 5px; }
-.dest { text-align: left; background: var(--fill); border-radius: 12px; padding: 12px 14px; margin: 20px 0; }
-.dest .label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-.dest .host { font: 600 17px ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: -.01em; margin-top: 2px; overflow-wrap: anywhere; }
-.dest .sub { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.chip { background: var(--chip); color: var(--chip-text); border-radius: 999px; padding: 2px 10px; font-size: 13px; font-weight: 500; }
-.note { text-align: left; font-size: 13px; color: var(--muted); background: var(--fill); border-radius: 10px; padding: 10px 12px; margin: 0 0 12px; }
-.actions { display: flex; flex-direction: column; gap: 6px; margin-top: 22px; }
-.button { display: block; border-radius: 12px; padding: 12px 16px; font-weight: 600; text-decoration: none; transition: transform 160ms var(--ease-out), background-color 150ms ease, color 150ms ease; -webkit-tap-highlight-color: transparent; }
-.button:active { transform: scale(.97); }
-.button:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 2px; }
-.primary { background: var(--accent); color: #fff; }
+h1 { font-size: 22px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; margin: 0 0 6px; text-wrap: balance; }
+p { margin: 0 0 12px; color: var(--muted); }
+p strong { color: var(--text); font-weight: 500; }
+.access { margin: 20px 0 0; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-size: 14px; }
+.access span { color: var(--muted); }
+.hint { font-size: 13px; margin: 16px 0 0; }
+code { font: 13px ui-monospace, "SF Mono", Menlo, monospace; color: var(--text); }
+.actions { display: flex; flex-direction: column; gap: 4px; margin-top: 28px; }
+.button { display: block; text-align: center; border-radius: 8px; padding: 10px 16px; font-weight: 500; text-decoration: none; transition: transform 160ms var(--ease-out), background-color 150ms ease, color 150ms ease; -webkit-tap-highlight-color: transparent; }
+.button:active { transform: scale(.98); }
+.button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.primary { background: var(--button); color: var(--button-text); }
 .secondary { color: var(--muted); }
-@media (hover: hover) and (pointer: fine) { .primary:hover { background: var(--accent-hover); } .secondary:hover { color: var(--text); } }
-/* Apple's spinner: twelve spokes stepping round. The server sets the phase on each reload. */
-.spinner { width: 64px; height: 64px; margin: 0 auto 16px; display: grid; place-items: center; }
-.spinner i { width: 30px; height: 30px; border-radius: 50%; background: conic-gradient(from 15deg, transparent, var(--muted)); -webkit-mask: repeating-conic-gradient(from -6deg, #000 0 12deg, transparent 12deg 30deg), radial-gradient(farthest-side, transparent 48%, #000 50%); -webkit-mask-composite: source-in; mask-composite: intersect; animation: spin 1s steps(12) infinite; }
+@media (hover: hover) and (pointer: fine) { .primary:hover { background: var(--button-hover); } .secondary:hover { color: var(--text); } }
+.spinner { width: 40px; height: 40px; margin-bottom: 20px; display: grid; place-items: center; }
+.spinner i { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--text); animation: spin 700ms linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-footer { text-align: center; font-size: 12px; color: var(--muted); margin-top: 18px; }
 @media (prefers-reduced-motion: reduce) {
-	.card.enter { transition: opacity 200ms ease; transform: none; }
-	@starting-style { .card.enter { transform: none; } }
-	.icon.ok { animation: fade 200ms ease both; }
+	main.enter { transition: opacity 200ms ease; transform: none; }
+	@starting-style { main.enter { transform: none; } }
 	.icon.ok path { animation: none; stroke-dashoffset: 0; }
-	.button { transition: background-color 150ms ease, color 150ms ease; }
 	.button:active { transform: none; }
 }
-@keyframes fade { from { opacity: 0; } }
-@media (prefers-contrast: more) { .card { box-shadow: 0 0 0 2px var(--text); } .dest, .note { box-shadow: inset 0 0 0 1px var(--muted); } .secondary { color: var(--text); } }
+@media (prefers-contrast: more) { :root { --muted: var(--text); --line: var(--text); } }
 `;
 
 /** No scripts, no outside resources, no framing, no referrer (the page URLs carry the flow id). */
@@ -74,14 +61,14 @@ const HEADERS = {
 
 function layout(title: string, body: string, options: { refreshTo?: string; status?: number; enter?: boolean } = {}): Response {
 	const refresh = options.refreshTo ? `<meta http-equiv="refresh" content="1;url=${escapeHtml(options.refreshTo)}">` : "";
-	const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${refresh}<title>${escapeHtml(title)} · Plugboard</title><style>${CSS}</style></head><body><main><div class="brand">${LOGO}Plugboard</div><div class="card${options.enter ? " enter" : ""}">${body}</div><footer>Plugboard runs on this Mac and keeps your sign-ins in your keychain.</footer></main></body></html>`;
+	const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${refresh}<title>${escapeHtml(title)} · Plugboard</title><style>${CSS}</style></head><body><main${options.enter ? ` class="enter"` : ""}><div class="brand">Plugboard</div>${body}</main></body></html>`;
 	return new Response(html, { status: options.status ?? 200, headers: HEADERS });
 }
 
 function serverIcon(name: string, iconDataUri?: string, kind?: "ok" | "bad"): string {
-	if (kind === "ok") return `<div class="icon ok"><svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><path d="M5.5 12.5l4.25 4.25L18.5 8" pathLength="1" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>`;
-	if (kind === "bad") return `<div class="icon bad"><svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><path d="M12 6.5v7" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><circle cx="12" cy="17.5" r="1.5" fill="#fff"/></svg></div>`;
-	if (iconDataUri) return `<div class="icon has-img"><img alt="" src="${escapeHtml(iconDataUri)}"></div>`;
+	if (kind === "ok") return `<div class="icon ok"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M5.5 12.5l4.25 4.25L18.5 8" pathLength="1" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>`;
+	if (kind === "bad") return `<div class="icon bad"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 7v6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="17" r="1.3" fill="currentColor"/></svg></div>`;
+	if (iconDataUri) return `<div class="icon"><img alt="" src="${escapeHtml(iconDataUri)}"></div>`;
 	return `<div class="icon">${escapeHtml(name.slice(0, 1).toUpperCase())}</div>`;
 }
 
@@ -105,8 +92,8 @@ export function describeScopes(authorizationUrl: URL): string[] {
 
 export interface StartPageInput {
 	server: string;
+	/** The user's note, which often says which account this is. */
 	note?: string;
-	readOnly: boolean;
 	authorizationUrl: URL;
 	cancelUrl: string;
 	iconDataUri?: string;
@@ -116,24 +103,17 @@ export interface StartPageInput {
 
 /** Before the provider: where the button goes, and what Plugboard asks for. */
 export function startPage(input: StartPageInput): Response {
-	const host = input.authorizationUrl.host;
+	const host = escapeHtml(input.authorizationUrl.host);
 	const scopes = describeScopes(input.authorizationUrl);
 	const body = `
 		${serverIcon(input.server, input.iconDataUri)}
 		<h1>Sign in to ${escapeHtml(input.server)}</h1>
-		<p>Plugboard connects to ${escapeHtml(input.server)} for your agents. You sign in on its own site; Plugboard never sees your password.</p>
-		<div class="dest">
-			<div class="label">You will continue to</div>
-			<div class="host">${escapeHtml(host)}</div>
-			<div class="sub">${escapeHtml(input.authorizationUrl.origin + input.authorizationUrl.pathname)}</div>
-			${scopes.length ? `<div class="label" style="margin-top:10px">Plugboard asks for</div><div class="chips">${scopes.map((s) => `<span class="chip">${escapeHtml(s)}</span>`).join("")}</div>` : ""}
-		</div>
-		${input.otherAccounts?.length ? `<div class="note">You already use ${escapeHtml(host)} for ${input.otherAccounts.map(escapeHtml).join(", ")}. To connect a different account, choose it on ${escapeHtml(host)}, or sign out there first (a private window works too).</div>` : ""}
-		${input.note ? `<div class="note">Your note for this server: ${escapeHtml(input.note)}</div>` : ""}
-		${input.readOnly ? `<div class="note">Read-only in Plugboard: agents can only use the tools ${escapeHtml(input.server)} marks read-only, whatever access you grant.</div>` : ""}
-		<p>After you approve, ${escapeHtml(host)} sends you back here to finish.</p>
+		${input.note ? `<p>${escapeHtml(input.note)}</p>` : ""}
+		<p>You’ll sign in on <strong>${host}</strong>. Plugboard never sees your password.</p>
+		${scopes.length ? `<div class="access"><span>Access: </span>${scopes.map(escapeHtml).join(", ")}</div>` : ""}
+		${input.otherAccounts?.length ? `<p class="hint">You already use ${host} for ${input.otherAccounts.map(escapeHtml).join(", ")}. To connect another account, pick it there or sign out first.</p>` : ""}
 		<div class="actions">
-			<a class="button primary" href="${escapeHtml(input.authorizationUrl.href)}">Continue to ${escapeHtml(host)}</a>
+			<a class="button primary" href="${escapeHtml(input.authorizationUrl.href)}">Continue to ${host}</a>
 			<a class="button secondary" href="${escapeHtml(input.cancelUrl)}">Cancel</a>
 		</div>`;
 	return layout(`Sign in to ${input.server}`, body, { enter: true });
@@ -146,9 +126,9 @@ export function startPage(input: StartPageInput): Response {
  */
 export function finishingPage(server: string, doneUrl: string, now = Date.now()): Response {
 	const body = `
-		<div class="spinner" role="progressbar" aria-label="Finishing"><i style="animation-delay:-${now % 1000}ms"></i></div>
+		<div class="spinner" role="progressbar" aria-label="Finishing"><i style="animation-delay:-${now % 700}ms"></i></div>
 		<h1>Finishing sign-in to ${escapeHtml(server)}</h1>
-		<p>Saving your sign-in and loading ${escapeHtml(server)}’s tools. This takes a moment.</p>`;
+		<p>Saving your sign-in and loading its tools.</p>`;
 	return layout(`Finishing sign-in to ${server}`, body, { refreshTo: doneUrl });
 }
 
@@ -166,7 +146,7 @@ export function failurePage(server: string | undefined, message: string, status 
 		${serverIcon(server ?? "?", undefined, "bad")}
 		<h1>${server ? `Sign-in to ${escapeHtml(server)} failed` : "Sign-in not found"}</h1>
 		<p>${escapeHtml(message)}</p>
-		<p>Try again from the Plugboard app${server ? `, or run <code>plug auth ${escapeHtml(server)}</code>` : ""}.</p>
+		<p>Try again from Plugboard${server ? `, or run <code>plug auth ${escapeHtml(server)}</code>` : ""}.</p>
 		${server ? `<div class="actions"><a class="button primary" href="plugboard://servers/${encodeURIComponent(server)}">Open Plugboard</a></div>` : ""}`;
 	return layout("Sign-in failed", body, { status });
 }

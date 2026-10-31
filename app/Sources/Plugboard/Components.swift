@@ -39,13 +39,13 @@ struct ServerIcon: View {
 					.font(.system(size: size * 0.45, weight: .semibold))
 					.foregroundStyle(.white)
 					.frame(maxWidth: .infinity, maxHeight: .infinity)
-					.background(Color.gray.gradient)
+					.background(Color.gray)
 			} else {
 				Text(name.prefix(1).uppercased())
 					.font(.system(size: size * 0.5, weight: .bold, design: .rounded))
 					.foregroundStyle(.white)
 					.frame(maxWidth: .infinity, maxHeight: .infinity)
-					.background(monogramColor.gradient)
+					.background(monogramColor)
 			}
 		}
 		.frame(width: size, height: size)
@@ -131,7 +131,7 @@ struct SummaryTile: View {
 					.font(.system(size: 13, weight: .bold))
 					.foregroundStyle(.white)
 					.frame(width: 28, height: 28)
-					.background(color.gradient, in: Circle())
+					.background(color, in: Circle())
 				Spacer(minLength: 8)
 				Text(value, format: .number)
 					.font(.system(.title, design: .rounded, weight: .bold))

@@ -90,7 +90,7 @@ struct AgentIcon: View {
 				.font(.system(size: size * 0.45, weight: .semibold))
 				.foregroundStyle(.white)
 				.frame(width: size, height: size)
-				.background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+				.background(Color.indigo, in: RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
 		}
 	}
 }

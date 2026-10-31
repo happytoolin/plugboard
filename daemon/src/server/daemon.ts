@@ -269,7 +269,6 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 				server: name,
 				...(others.length ? { otherAccounts: others } : {}),
 				...(server?.note ? { note: server.note } : {}),
-				readOnly: server?.readOnly === true,
 				authorizationUrl: flow.signIn.authorizationUrl,
 				cancelUrl: `/oauth/cancel/${id}`,
 				...((await cachedIconDataUri(name)) ? { iconDataUri: await cachedIconDataUri(name) } : {}),
