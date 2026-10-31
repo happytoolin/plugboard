@@ -42,7 +42,7 @@ struct ServerDetailView: View {
 				}
 				Toggle(isOn: Binding(get: { server.readOnly }, set: { on in Task { await store.setReadOnly(name, on) } })) {
 					Text("Read-only")
-					Text("Only tools the server marks read-only can run. A rule naming one tool can still allow it.")
+					Text("Tools the server marks read-only run. Anything else asks you first, call by call.")
 				}
 				TextField(text: $note, prompt: Text("Which account this is, or how to treat it")) {
 					Text("Note for agents")

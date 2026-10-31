@@ -25,15 +25,16 @@ describe("decide", () => {
 		expect(decide(config(), tool("linear__save_issue")).level).toBe("allow");
 	});
 
-	it("denies unmarked tools on read-only servers", () => {
-		expect(decide(config(), tool("vercel__deploy")).level).toBe("deny");
+	it("asks the user about unmarked tools on read-only servers", () => {
+		expect(decide(config(), tool("vercel__deploy"))).toMatchObject({ level: "ask", kind: "read-only" });
+		expect(decide(config(), tool("vercel__delete_project", { destructiveHint: true })).level).toBe("ask");
 		expect(decide(config(), tool("vercel__list_projects", { readOnlyHint: true })).level).toBe("allow");
 	});
 
 	it("lets exact rules beat globs, and specific globs beat broad ones", () => {
 		const rules = { "*": "ask", "vercel__*": "deny", "vercel__get_*": "allow", vercel__deploy: "allow" };
 		const c = config({ policy: { rules } });
-		expect(decide(c, tool("vercel__deploy"))).toEqual({ level: "allow", reason: 'rule "vercel__deploy"' });
+		expect(decide(c, tool("vercel__deploy"))).toEqual({ level: "allow", reason: 'rule "vercel__deploy"', kind: "rule" });
 		expect(decide(c, tool("vercel__get_logs", { readOnlyHint: true })).level).toBe("allow");
 		expect(decide(c, tool("vercel__delete")).level).toBe("deny");
 		expect(decide(c, tool("linear__list_issues", { readOnlyHint: true })).level).toBe("ask");
@@ -41,8 +42,9 @@ describe("decide", () => {
 
 	it("never lets a pattern unlock writes on a read-only server; only an exact rule can", () => {
 		const c = config({ policy: { rules: { "vercel__*": "allow", "vercel__get_*": "ask", vercel__deploy: "allow" } } });
-		expect(decide(c, tool("vercel__update_firewall_config"))).toMatchObject({ level: "deny" });
-		expect(decide(c, tool("vercel__get_secrets")).level).toBe("deny");
+		// An allow pattern does not unlock them: they still ask the user, call by call.
+		expect(decide(c, tool("vercel__update_firewall_config"))).toMatchObject({ level: "ask", kind: "read-only" });
+		expect(decide(c, tool("vercel__get_secrets")).level).toBe("ask");
 		expect(decide(c, tool("vercel__deploy")).level).toBe("allow");
 		// Patterns still apply to tools the server marks read-only, and on other servers.
 		expect(decide(c, tool("vercel__get_logs", { readOnlyHint: true })).level).toBe("ask");

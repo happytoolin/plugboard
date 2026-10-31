@@ -54,6 +54,7 @@ export const PB = {
 	policyReason: "plugboard.policy.reason",
 	approved: "plugboard.approval.approved",
 	approvalMs: "plugboard.approval.wait_ms",
+	approvalChannel: "plugboard.approval.channel",
 	inflightServer: "plugboard.inflight.server",
 	inflightTotal: "plugboard.inflight.total",
 	queueMs: "plugboard.codemode.queue_ms",

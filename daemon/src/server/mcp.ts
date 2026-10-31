@@ -19,6 +19,7 @@ import type { Catalog } from "../catalog/catalog.ts";
 import type { CodeRunner } from "../codemode/runner.ts";
 import type { ExecutionLog } from "../codemode/log.ts";
 import type { PlugConfig } from "../config/types.ts";
+import type { Approver } from "../policy/policy.ts";
 
 /**
  * The downstream MCP server agents connect to: four tools with fixed descriptions, in a fixed
@@ -101,6 +102,8 @@ export interface ServerDeps {
 	catalog: Catalog;
 	log: ExecutionLog;
 	config: () => PlugConfig;
+	/** An approver for one request (the daemon's broker), told which agent asks and from which script. */
+	approvals?: (context: { client: string; script?: string }) => Approver;
 }
 
 /** What agents read first: which servers exist, their notes, and how to use the four tools. */
@@ -189,10 +192,12 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 				}
 				case "execute": {
 					if (typeof args.code !== "string" || !args.code.trim()) return textResult("Pass the script as code.", true);
+					const client = clientName(server, ctx);
 					const outcome = await deps.runner.execute(args.code, {
-						client: clientName(server, ctx),
+						client,
 						signal,
 						...(typeof args.input_ref === "string" ? { inputRef: args.input_ref } : {}),
+						...(deps.approvals ? { approver: deps.approvals({ client, script: args.code }) } : {}),
 					});
 					const content: Content[] = [{ type: "text", text: outcome.text }, ...outcome.images.map((image) => ({ type: "image" as const, ...image }))];
 					return { content, ...(outcome.ok ? {} : { isError: true }) };
@@ -234,7 +239,7 @@ async function callOne(deps: ServerDeps, client: string, args: Record<string, un
 	let ok = false;
 	let preview = "";
 	try {
-		const result = await deps.runner.invoke(tool, toolArgs, signal);
+		const result = await deps.runner.invoke(tool, toolArgs, signal, deps.approvals?.({ client }));
 		ok = !result.isError;
 		preview = JSON.stringify(result.content).slice(0, 2048);
 		return {

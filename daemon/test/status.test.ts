@@ -72,9 +72,9 @@ describe("server status", () => {
 			expect(one).toContain("echo__add");
 			expect(one).not.toContain("keyed");
 
-			// On the read-only server, the unmarked tool is tagged blocked; the read-only one is not.
+			// On the read-only server, the unmarked tool needs approval, which nobody can give without the daemon; the read-only one runs.
 			const hits = text(await client.callTool("search", { query: "echo add", server: "ro" }));
-			expect(hits).toMatch(/ro__echo_echo\(.*\) \[blocked: ro is read-only/);
+			expect(hits).toMatch(/ro__echo_echo\(.*\) \[blocked: needs approval/);
 			expect(hits).toMatch(/ro__add\(.*\): Add two numbers/);
 			expect(hits).toContain("will fail if called");
 		} finally {

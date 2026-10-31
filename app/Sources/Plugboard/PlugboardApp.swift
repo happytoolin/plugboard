@@ -32,7 +32,8 @@ struct PlugboardApp: App {
 		MenuBarExtra(isInserted: $showInMenuBar) {
 			MenuBarMenu().environment(store)
 		} label: {
-			Image(systemName: store.daemon == .offline ? "powerplug" : "powerplug.fill")
+			// A raised hand while a call waits for the user's answer.
+			Image(systemName: !store.approvals.isEmpty ? "hand.raised.fill" : store.daemon == .offline ? "powerplug" : "powerplug.fill")
 		}
 
 		Settings {
@@ -60,6 +61,13 @@ struct MenuBarMenu: View {
 	@Environment(\.openSettings) private var openSettings
 
 	var body: some View {
+		if !store.approvals.isEmpty {
+			Button("Review \(plural(store.approvals.count, "Request"))…") {
+				ApprovalPanel.shared.show()
+				NSApp.activate()
+			}
+			Divider()
+		}
 		switch store.daemon {
 		case .online:
 			Text("\(store.readyServers.count) of \(plural(store.enabledServers.count, "server")) ready · \(plural(store.connectedAgents.count, "agent"))")
@@ -153,7 +161,7 @@ struct SettingsView: View {
 			} header: {
 				Text("Approvals")
 			} footer: {
-				Text("For tools without a rule of their own. Hints: tools that only read are allowed, destructive ones ask. Agents can’t ask you yet, so “Ask first” blocks those calls for now. Set single tools on each server’s page.")
+				Text("For tools without a rule of their own. Hints: tools that only read are allowed, and ones that change data ask. A call that asks waits for you in a Plugboard panel and is denied after 2 minutes without an answer. Set single tools on each server’s page.")
 			}
 			Section("Daemon") {
 				LabeledContent("Status") {

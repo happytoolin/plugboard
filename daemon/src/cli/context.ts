@@ -92,16 +92,16 @@ export class Context {
 	/**
 	 * The code-mode runner, over the current config, catalog, and upstream pool. `interactive` lets
 	 * `ask` decisions prompt in the terminal (plug call, plug run); `plug mcp` passes false, since its
-	 * stdin carries the protocol.
+	 * stdin carries the protocol. The daemon passes its approvals broker as `approver`.
 	 */
-	runner(interactive = false): Promise<CodeRunner> {
+	runner(interactive = false, approver?: Approver): Promise<CodeRunner> {
 		this.runnerPromise ??= this.pool().then((pool) => new CodeRunner({
 			catalog: this.catalog,
 			pool,
 			config: () => this.currentConfig(),
 			log: this.log,
 			shapes: new ShapeStore(this.db),
-			...(interactive && process.stdin.isTTY ? { approver: terminalApprover } : {}),
+			...(approver ? { approver } : interactive && process.stdin.isTTY ? { approver: terminalApprover } : {}),
 		}));
 		return this.runnerPromise;
 	}
@@ -158,5 +158,6 @@ const askOnTerminal: Approver = async (tool, args, decision) => {
 	process.stdin.resume();
 	const answer = await new Promise<string>((resolve) => process.stdin.once("data", (chunk) => resolve(chunk.toString("utf8"))));
 	process.stdin.pause();
-	return /^y(es)?$/i.test(answer.trim());
+	const approved = /^y(es)?$/i.test(answer.trim());
+	return { approved, detail: approved ? "approved in the terminal" : "declined in the terminal", channel: "terminal" };
 };

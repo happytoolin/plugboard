@@ -28,6 +28,14 @@ struct MainWindow: View {
 			}
 		}
 		.toolbar {
+			if !store.approvals.isEmpty {
+				ToolbarItem(placement: .primaryAction) {
+					Button { ApprovalPanel.shared.show() } label: {
+						Label("\(plural(store.approvals.count, "request")) waiting", systemImage: "hand.raised.fill")
+					}
+					.help("Calls waiting for your answer")
+				}
+			}
 			ToolbarItem(placement: .primaryAction) {
 				Button {
 					Task { await store.refresh() }

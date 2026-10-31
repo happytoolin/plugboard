@@ -240,6 +240,34 @@ struct ImportList: Decodable, Sendable {
 // MARK: - Daemon API
 
 /// The daemon's control API at http://127.0.0.1:<port>, with the bearer token from its token file.
+/// A tool call waiting for the user's answer (`/api/approvals`).
+struct Approval: Decodable, Identifiable, Hashable, Sendable {
+	let id: String
+	let toolId: String
+	let server: String
+	let tool: String
+	let title: String?
+	/// The agent that made the call.
+	let client: String
+	/// Why it asks, in words for the user.
+	let why: String
+	let reason: String
+	/// The arguments as indented JSON.
+	let args: String
+	/// The script that made the call, when it came from execute.
+	let script: String?
+	let destructive: Bool
+	let createdAt: Double
+	let expiresAt: Double
+
+	var expires: Date { Date(timeIntervalSince1970: expiresAt / 1000) }
+}
+
+struct ApprovalList: Decodable, Sendable {
+	let version: Int
+	let pending: [Approval]
+}
+
 struct DaemonClient: Sendable {
 	let base: URL
 	let token: String
@@ -278,8 +306,9 @@ struct DaemonClient: Sendable {
 
 	var mcpURL: URL { base.appending(path: "mcp") }
 
-	func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
-		try JSONDecoder().decode(T.self, from: try await data(path, query: query))
+	/// `timeout` is longer for long polls, which the daemon holds open until something changes.
+	func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], timeout: TimeInterval = 15) async throws -> T {
+		try JSONDecoder().decode(T.self, from: try await send("GET", path, query: query, body: nil, timeout: timeout))
 	}
 
 	func post<T: Decodable>(_ path: String, _ body: [String: String] = [:]) async throws -> T {
@@ -291,10 +320,10 @@ struct DaemonClient: Sendable {
 		try await send("GET", path, query: query, body: nil)
 	}
 
-	private func send(_ method: String, _ path: String, query: [URLQueryItem], body: Data?) async throws -> Data {
+	private func send(_ method: String, _ path: String, query: [URLQueryItem], body: Data?, timeout: TimeInterval? = nil) async throws -> Data {
 		var url = base.appending(path: path)
 		if !query.isEmpty { url = url.appending(queryItems: query) }
-		var request = URLRequest(url: url, timeoutInterval: method == "POST" ? 60 : 15)
+		var request = URLRequest(url: url, timeoutInterval: timeout ?? (method == "POST" ? 60 : 15))
 		request.httpMethod = method
 		request.httpBody = body
 		request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")

@@ -52,6 +52,8 @@ final class Store {
 	private(set) var refreshing = false
 	private(set) var startingDaemon = false
 	private(set) var busyAgents: Set<String> = []
+	/// Tool calls waiting for the user's answer, oldest first (long-polled from the daemon).
+	private(set) var approvals: [Approval] = []
 	/// The last action that failed, shown once.
 	var alert: String?
 	/// Where the window is: the sidebar selection, and a server to point at (after a sign-in).
@@ -63,6 +65,9 @@ final class Store {
 
 	private var client: DaemonClient?
 	private var loop: Task<Void, Never>?
+	private var approvalsLoop: Task<Void, Never>?
+	private var approvalsVersion: Int?
+	private var announced: Set<String> = []
 	private var iconsAsked: Set<String> = []
 
 	var endpoint: URL? { client?.mcpURL }
@@ -73,6 +78,10 @@ final class Store {
 
 	func start() {
 		guard loop == nil else { return }
+		Notifier.setUp()
+		approvalsLoop = Task { await watchApprovals() }
+		// PLUGBOARD_DEMO_APPROVAL shows a sample request (for snapshots of the panel).
+		if ProcessInfo.processInfo.environment["PLUGBOARD_DEMO_APPROVAL"] != nil { approvals = [Approval.demo]; ApprovalPanel.shared.show() }
 		loop = Task {
 			await loadAgents()
 			while !Task.isCancelled {
@@ -299,6 +308,58 @@ final class Store {
 		return result.ok ? nil : result.message
 	}
 
+	// MARK: Approvals
+
+	/// Waits on the daemon's long poll, so a request shows up the moment an agent makes it.
+	private func watchApprovals() async {
+		while !Task.isCancelled {
+			guard let client else {
+				try? await Task.sleep(for: .seconds(2))
+				continue
+			}
+			do {
+				var query = [URLQueryItem(name: "wait", value: "1")]
+				if let approvalsVersion { query.append(URLQueryItem(name: "after", value: String(approvalsVersion))) }
+				let list: ApprovalList = try await client.get("api/approvals", query: query, timeout: 40)
+				approvalsVersion = list.version
+				show(list.pending)
+			} catch {
+				approvalsVersion = nil
+				try? await Task.sleep(for: .seconds(2))
+			}
+		}
+	}
+
+	private func show(_ pending: [Approval]) {
+		let fresh = pending.filter { !announced.contains($0.id) }
+		let gone = announced.subtracting(pending.map(\.id))
+		announced = Set(pending.map(\.id))
+		withAnimation(Motion.quick) { approvals = pending }
+		if !gone.isEmpty { Notifier.remove(Array(gone)) }
+		if !fresh.isEmpty {
+			ApprovalPanel.shared.show()
+			Notifier.post(fresh)
+		}
+		if pending.isEmpty { ApprovalPanel.shared.hide() }
+	}
+
+	/// "once", "always", or "deny". The request leaves the list at once; the long poll confirms.
+	func answer(_ approval: Approval, _ answer: String) async {
+		withAnimation(Motion.quick) { approvals.removeAll { $0.id == approval.id } }
+		Notifier.remove([approval.id])
+		if approvals.isEmpty { ApprovalPanel.shared.hide() }
+		guard let client else { return }
+		do {
+			let _: Answered = try await client.post("api/approvals/\(approval.id)", ["answer": answer, "channel": "app"])
+		} catch {
+			alert = error.localizedDescription
+		}
+	}
+
+	func answer(id: String, _ answer: String) async {
+		if let approval = approvals.first(where: { $0.id == id }) { await self.answer(approval, answer) }
+	}
+
 	/// Tint a server's row, then fade the tint out, like a search result flashing in Xcode.
 	func highlight(_ name: String?) {
 		highlighted = name
@@ -321,11 +382,15 @@ final class Store {
 			if let name { serverPath = [name] }
 		} else if url.host() == "activity" {
 			section = .activity
+		} else if url.host() == "approvals" {
+			if !approvals.isEmpty { ApprovalPanel.shared.show() }
+			return
 		}
 		Task { await update() }
 	}
 
 	private struct RefreshOutcome: Decodable { let server: String }
+	private struct Answered: Decodable { let ok: Bool }
 	private struct SignInStart: Decodable { let flowId: String; let startUrl: String?; let authorizationUrl: String }
 	private struct SignInFlow: Decodable { let status: String; let error: String? }
 }

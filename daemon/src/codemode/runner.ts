@@ -43,7 +43,7 @@ export interface RunnerDeps {
 	config: () => PlugConfig;
 	log: ExecutionLog;
 	shapes: ShapeStore;
-	/** Asks the human about `ask` decisions. Without one, `ask` blocks (until approvals, M5). */
+	/** Asks the human about `ask` decisions when a call brings no approver of its own. Without one, `ask` blocks. */
 	approver?: Approver;
 }
 
@@ -53,6 +53,8 @@ export interface ExecuteOptions {
 	signal?: AbortSignal;
 	/** A `result_ref` from an earlier truncated output, available to the script as `input`. */
 	inputRef?: string;
+	/** Asks the human for this script's `ask` calls (the daemon's broker, with the client and script). */
+	approver?: Approver;
 }
 
 export interface ExecuteOutcome {
@@ -217,7 +219,7 @@ export class CodeRunner {
 	 * Call one upstream tool, after the policy check. Records the result's shape for tools without an
 	 * output schema. Every path that reaches an upstream tool goes through here.
 	 */
-	async invoke(tool: CatalogTool, args: unknown, signal?: AbortSignal): Promise<CallToolResult> {
+	async invoke(tool: CatalogTool, args: unknown, signal?: AbortSignal, approver?: Approver): Promise<CallToolResult> {
 		const serverInflight = (this.inflight.get(tool.server) ?? 0) + 1;
 		this.inflight.set(tool.server, serverInflight);
 		this.inflightTotal++;
@@ -239,7 +241,7 @@ export class CodeRunner {
 						...(argsPreview ? { [ATTR_GEN_AI_TOOL_CALL_ARGUMENTS]: argsPreview } : {}),
 					},
 				},
-				(span) => this.invokeNow(tool, args, signal, span),
+				(span) => this.invokeNow(tool, args, signal, span, approver ?? this.deps.approver),
 			);
 		} finally {
 			this.inflight.set(tool.server, (this.inflight.get(tool.server) ?? 1) - 1);
@@ -247,7 +249,7 @@ export class CodeRunner {
 		}
 	}
 
-	private async invokeNow(tool: CatalogTool, args: unknown, signal: AbortSignal | undefined, span: Span): Promise<CallToolResult> {
+	private async invokeNow(tool: CatalogTool, args: unknown, signal: AbortSignal | undefined, span: Span, approver: Approver | undefined): Promise<CallToolResult> {
 		// Every path checks visibility first; this is the backstop for a turned-off tool or server.
 		const offBy = toolOffBy(this.deps.config(), tool);
 		if (offBy !== undefined || this.deps.config().servers[tool.server]?.enabled !== true) {
@@ -260,14 +262,17 @@ export class CodeRunner {
 		}
 		if (decision.level === "ask") {
 			const asked = performance.now();
-			const approved = this.deps.approver ? await this.deps.approver(tool, args, decision) : false;
-			span.setAttributes({ [PB.approved]: approved, [PB.approvalMs]: Math.round(performance.now() - asked) });
-			emitEvent("plugboard.approval", { [PB.toolId]: tool.id, [PB.server]: tool.server, [PB.approved]: approved, [PB.policyReason]: decision.reason });
-			if (!approved) {
+			const outcome = approver ? await approver(tool, args, decision, signal) : { approved: false, detail: "no one can be asked here", channel: "none" };
+			span.setAttributes({ [PB.approved]: outcome.approved, [PB.approvalMs]: Math.round(performance.now() - asked), [PB.approvalChannel]: outcome.channel });
+			emitEvent("plugboard.approval", { [PB.toolId]: tool.id, [PB.server]: tool.server, [PB.approved]: outcome.approved, [PB.approvalChannel]: outcome.channel, [PB.policyReason]: decision.reason });
+			if (!outcome.approved) {
+				// Never tell the agent how to approve: that answer belongs to the user.
 				throw new PolicyBlockedError(
 					tool.id,
 					decision,
-					this.deps.approver ? "The user declined." : `It needs approval, and no approval channel is set up yet. To allow it: plug policy set ${tool.id} allow`,
+					approver
+						? `It needed the user's approval: ${outcome.detail}. Do not retry unless the user asks you to.`
+						: `It needs approval, and no approval channel is set up here. To allow it: plug policy set ${tool.id} allow`,
 				);
 			}
 		}
@@ -466,7 +471,7 @@ export class CodeRunner {
 				deadline.callStarted();
 				const started = performance.now();
 				try {
-					const value = unwrapResult(await context.with(scriptContext, () => this.invoke(tool, args, signal)), tool.id);
+					const value = unwrapResult(await context.with(scriptContext, () => this.invoke(tool, args, signal, options.approver)), tool.id);
 					calls.push({ id: tool.id, ok: true, ms: Math.round(performance.now() - started) });
 					return value;
 				} catch (error) {

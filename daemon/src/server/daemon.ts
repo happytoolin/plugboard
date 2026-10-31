@@ -12,7 +12,8 @@ import { ATTR_HTTP_REQUEST_METHOD, ATTR_HTTP_RESPONSE_STATUS_CODE, ATTR_MCP_METH
 import { emitEvent, extractContext, inSpan } from "../trace/telemetry.ts";
 import { Context } from "../cli/context.ts";
 import { refreshServer } from "../cli/servers.ts";
-import { loadConfig, watchConfig } from "../config/file.ts";
+import { loadConfig, setPolicyRule, watchConfig } from "../config/file.ts";
+import { type Answer, ApprovalBroker } from "../policy/approvals.ts";
 import { beginSignIn, completeSignIn, type SignIn } from "../upstream/sign-in.ts";
 import { decide, toolOffBy } from "../policy/policy.ts";
 import { serverStatus, serverStatuses } from "../upstream/status.ts";
@@ -34,6 +35,7 @@ import { bearerMatches, ensureToken, healthProof } from "./token.ts";
  *   /api/auth/flows/  a sign-in's progress                          bearer token
  *   /api/icons/       a server's icon (for the app)                 bearer token
  *   /api/traces/      one trace's spans and events (for the app)    bearer token
+ *   /api/approvals    calls waiting for the user (long poll), and answers  bearer token
  *   /oauth/start/     before the provider: where you are going      flow id (in the URL)
  *   /oauth/callback   the provider's redirect                       OAuth state
  *   /oauth/done/      the sign-in's result page                     flow id
@@ -73,11 +75,21 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 	const loaded = await ctx.config();
 	const port = options.port ?? loaded.config.port;
 	const token = await ensureToken();
-	const runner = await ctx.runner(false);
+	const approvals = new ApprovalBroker({
+		timeoutMs: () => ctx.currentConfig().approvals.timeoutMs,
+		allowAlways: async (toolId) => ctx.reloadConfig(await setPolicyRule(ctx.path, toolId, "allow")),
+		onRequest: (approval, watched) => {
+			emitEvent("plugboard.approval.requested", { [PB.toolId]: approval.toolId, [PB.server]: approval.server, [PB.client]: approval.client, watched });
+			console.error(`[approvals] ${approval.client} wants ${approval.toolId}; waiting for the user (plug approvals)`);
+			// Nobody is watching: bring up the Mac app, in the background, so the user sees the request.
+			if (!watched) openApp();
+		},
+	});
+	const runner = await ctx.runner(false, approvals.approver({ client: "plugboard" }));
 	const flows = new Map<string, Flow>();
 
 	const mcp = createMcpHandler(() =>
-		createPlugboardServer({ runner, catalog: ctx.catalog, log: ctx.log, config: () => ctx.currentConfig() }),
+		createPlugboardServer({ runner, catalog: ctx.catalog, log: ctx.log, config: () => ctx.currentConfig(), approvals: (context) => approvals.approver(context) }),
 	);
 
 	let stopped = false;
@@ -153,6 +165,18 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			// reset: drop the connection first, so a new secret or sign-in is used (plug secret set sends it).
 			if (body.reset) await Promise.all(names.map((name) => pool.get(name)?.reset()));
 			return json(await Promise.all(names.map((name) => refreshServer(ctx, name))));
+		}
+		if (url.pathname === "/api/approvals" && request.method === "GET") {
+			if (url.searchParams.get("wait") !== "1") return json(approvals.snapshot());
+			const after = url.searchParams.get("after");
+			return json(await approvals.wait(after === null ? undefined : Number(after), 25_000, request.signal));
+		}
+		const approvalMatch = /^\/api\/approvals\/([0-9a-f]{8})$/.exec(url.pathname);
+		if (approvalMatch && request.method === "POST") {
+			const body = (await request.json().catch(() => ({}))) as { answer?: string; channel?: string };
+			if (!["once", "always", "deny"].includes(String(body.answer))) return json({ error: 'answer must be "once", "always", or "deny"' }, 400);
+			const answered = await approvals.answer(approvalMatch[1] as string, body.answer as Answer, body.channel === "cli" ? "cli" : "app");
+			return answered ? json({ ok: true }) : json({ error: "That request is no longer waiting: it was answered, timed out, or cancelled." }, 404);
 		}
 		if (url.pathname === "/api/log" && request.method === "GET") {
 			return json(ctx.log.recent(Number(url.searchParams.get("limit") ?? 20)));
@@ -384,8 +408,17 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			clearInterval(timer);
 			clearTimeout(firstRefresh);
 			stopWatching();
+			approvals.cancelAll("Plugboard stopped before anyone answered");
 			server.stop(true);
 			await ctx.close();
 		},
 	};
+}
+
+/** Bring up the Mac app (in the background) for a request nobody is watching. Not in tests, only on macOS. */
+function openApp(): void {
+	if (process.platform !== "darwin" || process.env.PLUG_NO_APP) return;
+	try {
+		Bun.spawn(["/usr/bin/open", "-g", "plugboard://approvals"], { stdout: "ignore", stderr: "ignore" });
+	} catch {}
 }

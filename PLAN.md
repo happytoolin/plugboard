@@ -19,7 +19,12 @@ Status: v2, 2026-10-30. Decisions confirmed.
   - The `execute` runner on pi-codemode: in-script search and describe, a run-time budget that pauses while tools run, output budgets with `input_ref`, observed result shapes, and an executions log.
   - `plug mcp`: stdio, both protocol eras, four tools.
   - `plug run` and `plug log`.
-- **Pulled forward from M5:** policy enforcement (`readOnly`, rules, `auto` defaults), `plug policy`, and a y/N prompt in the terminal. The elicitation and app approval channels are still to do.
+- **Pulled forward from M5:** policy enforcement (`readOnly`, rules, `auto` defaults), `plug policy`, and a y/N prompt in the terminal.
+- **Approvals (M5, most of it):**
+  - The daemon's broker (`policy/approvals.ts`) holds an `ask` call until the user answers in the Mac app (a floating panel that never takes focus, plus a notification) or with `plug approvals` / `approve` / `deny`. The first answer wins, 2 minutes without one denies, and "Always allow" writes an exact rule.
+  - The app long-polls `/api/approvals`. When nobody is watching, the daemon opens the app in the background.
+  - On a read-only server, tools not labeled read-only now ask instead of failing: labels are hints, so the user decides with the arguments in front of them.
+  - Still to do: asking inside the agent's own window. The daemon serves 2025 clients statelessly, so it can't send them `elicitation/create` mid-call; 2026 clients need the multi-round-trip flow (`input_required` with the suspended script named in `requestState`).
 - **M4 mostly done** (daemon):
   - `plug daemon run|install|uninstall|start|stop|restart|status|logs`, using a LaunchAgent.
   - HTTP `/mcp` serves both eras through the SDK handler, with a bearer token and loopback Host/Origin checks.
@@ -40,7 +45,8 @@ Status: v2, 2026-10-30. Decisions confirmed.
   - Sign-in pages served by the daemon: a start page (destination host, scopes in words, Continue / Cancel), a finishing page, and a result page that links back with `plugboard://`.
   - Server pages: On and Read-only switches, note, Add Another Account (same URL, new name, its own sign-in), Remove, and every tool with an on/off switch and its own approval level. Discover: popular and searched entries from the official MCP Registry, with logos and an official seal, added with only the inputs they require.
   - Look and motion: server pages are grouped forms like System Settings, and rows show one status line instead of badges. Motion is shared in `Motion`: springs without bounce (about 0.3 s), none on keyboard or search, and none at all with Reduce Motion. Counts roll, rows move between groups, the refresh icon turns while it works. The sign-in pages are one plain column in neutral colors with no gradients: the destination, the access asked for, and one button. The first page fades in once and the success check draws itself; they follow Reduce Motion and Increase Contrast.
-  - Not yet: approvals, a bundled `plug`, SMAppService for the daemon, live updates over SSE (it polls every 5 s).
+  - Approvals: a floating panel with the arguments and the script, a notification, and a raised-hand menu bar icon while a call waits.
+  - Not yet: a bundled `plug`, SMAppService for the daemon, live updates over SSE (it polls every 5 s; approvals already long-poll).
 - **Control and sources (CLI):**
   - `plug enable|disable`, `plug edit` (note, read-only), `plug tools off|on` (off tools are invisible to agents, not just blocked), `plug policy default`.
   - `plug import` reads Claude Code, Cursor, Claude Desktop, Pi, Windsurf, VS Code, and Codex configs (read-only) and moves their keys to the vault.

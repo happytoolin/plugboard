@@ -44,6 +44,23 @@ app/build.sh --install   # builds, signs ad hoc, installs ~/Applications/Plugboa
 - **Menu bar:** every server with its icon and status. Settings (⌘,) has **Show in Dock**: turn
   it off and Plugboard lives in the menu bar only.
 
+## Approvals
+
+When a call needs your answer (a tool that changes data, a tool on a server you marked read-only
+that isn't labeled read-only, or a rule set to `ask`), the agent's call waits and Plugboard asks
+you:
+
+- **The Mac app** shows a panel with the agent, the tool, why it asks, the arguments, and the
+  script that made the call: **Allow Once**, **Always Allow** (saves a rule for that tool), or
+  **Deny**. A notification appears too, and the menu bar icon becomes a raised hand.
+- **The CLI:** `plug approvals` lists what is waiting; `plug approve <id> [--always]` and
+  `plug deny <id>` answer. Approving only works in a terminal you type in.
+
+The first answer wins. With no answer in 2 minutes (`approvals.timeoutMs`), the call is denied
+and the agent is told so. Agents never get a way to approve: they only hear whether they may go
+ahead. An agent that can run any shell command as you can also edit Plugboard's config, so keep
+your agent's own permission prompts on for shell commands.
+
 Sign-ins start on a Plugboard page that shows where you are going and what is asked, then
 continue to the provider; the redirect back shows the result and an Open Plugboard button.
 The app talks to the daemon's control API with the same token check as the CLI, and uses `plug`

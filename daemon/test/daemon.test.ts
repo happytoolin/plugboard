@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,7 +33,8 @@ beforeAll(async () => {
 	const port = await freePort();
 	env = { ...(process.env as Record<string, string>), PLUG_HOME: home, PLUG_CONFIG: join(home, "config.jsonc"), HOME: home };
 	await Bun.write(join(home, "env.json"), JSON.stringify({ capturedAt: new Date().toISOString(), shell: "test", env: { PATH: process.env.PATH, HOME: process.env.HOME } }));
-	await Bun.write(env.PLUG_CONFIG as string, JSON.stringify({ port, servers: {} }));
+	// A short approval timeout, so a test that fails before answering cannot hold the run for minutes.
+	await Bun.write(env.PLUG_CONFIG as string, JSON.stringify({ port, servers: {}, approvals: { timeoutMs: 15_000 } }));
 	await plug("add", "echo", "--", process.execPath, fixture, "legacy");
 	// Run the daemon in this process, against the temp home.
 	process.env.PLUG_HOME = env.PLUG_HOME;
@@ -225,5 +226,95 @@ describe("sign-in pages", () => {
 		expect(done).toContain("the code was refused");
 		// The same state cannot be used twice.
 		expect((await fetch(`${base}/oauth/callback?code=abc&state=${encodeURIComponent(state)}`)).status).toBe(404);
+	});
+});
+
+describe("approvals", () => {
+	const api = (path: string, init: RequestInit = {}) => fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...init.headers } });
+	const until = async (check: () => Promise<boolean>) => {
+		for (let i = 0; i < 100; i++) {
+			if (await check()) return;
+			await Bun.sleep(50);
+		}
+		throw new Error("timed out waiting");
+	};
+	const policyOf = async (id: string) => ((await (await api("/api/tools?server=echo")).json()) as { id: string; policy: { level: string } }[]).find((t) => t.id === id)?.policy.level;
+	type Pending = { id: string; toolId: string; client: string; why: string; args: string; script?: string };
+	const nextPending = async () => {
+		let pending: Pending[] = [];
+		await until(async () => (pending = ((await (await api("/api/approvals")).json()) as { pending: Pending[] }).pending).length > 0);
+		return pending[0] as Pending;
+	};
+	let client: McpClient;
+
+	beforeAll(async () => {
+		await plug("policy", "set", "echo__add", "ask");
+		await until(async () => (await policyOf("echo__add")) === "ask");
+		// A 2026-era client names itself on every request; older stateless HTTP clients are named by the bridge.
+		client = new McpClient({ name: "approval-agent", version: "1", negotiation: "auto" });
+		await client.connect(new StreamableHttpTransport({ url: `${base}/mcp`, headers: { authorization: `Bearer ${token}` } }));
+	});
+
+	// Whatever a test left waiting is denied, so it cannot leak into the next one.
+	afterEach(async () => {
+		const { pending } = (await (await api("/api/approvals")).json()) as { pending: Pending[] };
+		await Promise.all(pending.map((p) => api(`/api/approvals/${p.id}`, { method: "POST", body: JSON.stringify({ answer: "deny" }) })));
+	});
+
+	afterAll(async () => {
+		await client?.close();
+		await plug("policy", "rm", "echo__add");
+	});
+
+	it("holds a script's call until the user approves it, then the script finishes", async () => {
+		const run = client.callTool("execute", { code: "return (await tools.echo__add({ a: 2, b: 3 })).sum;" });
+		const approval = await nextPending();
+		expect(approval).toMatchObject({ toolId: "echo__add", client: "approval-agent", why: expect.stringContaining("asks before this tool runs") });
+		expect(approval.args).toContain('"a": 2');
+		expect(approval.script).toContain("tools.echo__add");
+		expect((await api(`/api/approvals/${approval.id}`, { method: "POST", body: JSON.stringify({ answer: "once" }) })).status).toBe(200);
+		expect(text(await run)).toContain("5");
+		// Answered once: a second answer finds nothing waiting.
+		expect((await api(`/api/approvals/${approval.id}`, { method: "POST", body: JSON.stringify({ answer: "once" }) })).status).toBe(404);
+	});
+
+	it("tells the agent the user declined, with no way to approve it itself", async () => {
+		const call = client.callTool("call", { tool: "echo__add", args: { a: 1, b: 1 } });
+		const approval = await nextPending();
+		await api(`/api/approvals/${approval.id}`, { method: "POST", body: JSON.stringify({ answer: "deny" }) });
+		const result = await call;
+		expect(result.isError).toBe(true);
+		expect(text(result)).toContain("declined in the Plugboard app");
+		expect(text(result)).not.toContain(approval.id);
+		expect(text(result)).not.toContain("plug approve");
+	});
+
+	it("wakes the app's long poll as soon as a call starts waiting", async () => {
+		const { version } = (await (await api("/api/approvals")).json()) as { version: number };
+		const poll = api(`/api/approvals?wait=1&after=${version}`).then((r) => r.json() as Promise<{ version: number; pending: Pending[] }>);
+		const call = client.callTool("call", { tool: "echo__add", args: { a: 4, b: 4 } });
+		const woke = await poll;
+		expect(woke.pending.map((p) => p.toolId)).toEqual(["echo__add"]);
+		await api(`/api/approvals/${woke.pending[0]?.id}`, { method: "POST", body: JSON.stringify({ answer: "deny" }) });
+		await call;
+	});
+
+	it("'Always allow' writes a rule for that exact tool", async () => {
+		const call = client.callTool("call", { tool: "echo__add", args: { a: 5, b: 5 } });
+		const approval = await nextPending();
+		await api(`/api/approvals/${approval.id}`, { method: "POST", body: JSON.stringify({ answer: "always" }) });
+		expect(text(await call)).toContain("10");
+		await until(async () => (await policyOf("echo__add")) === "allow");
+	});
+
+	it("lists waiting calls in the CLI, and only approves from a terminal", async () => {
+		const listed = await plug("approvals", "--json");
+		expect(listed.err).toBe("");
+		expect(JSON.parse(listed.out)).toEqual({ pending: [] });
+		const approve = await plug("approve", "deadbeef");
+		expect(approve.code).not.toBe(0);
+		expect(approve.err).toContain("terminal");
+		const deny = await plug("deny", "deadbeef");
+		expect(deny.err).toContain("no longer waiting");
 	});
 });

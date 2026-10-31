@@ -6,13 +6,16 @@ import type { PlugConfig, PolicyLevel } from "../config/types.ts";
  * rule, then the server's `readOnly`, then the default. The `auto` default follows the tool's
  * annotations, which are hints from the server, so explicit rules win over them.
  *
- * On a read-only server, a tool not marked read-only can only be unlocked by a rule that names it
- * exactly. A pattern like `vercel__*` = allow would otherwise unlock every write on a server the user
- * marked read-only; patterns there can only make things stricter.
+ * On a read-only server, a tool not marked read-only asks the user for each call: labels are hints and
+ * can be wrong either way, so the user decides with the arguments in front of them. Only a rule that
+ * names the tool exactly can allow it outright. A pattern like `vercel__*` = allow would otherwise
+ * unlock every write on a server the user marked read-only; patterns there can only make things stricter.
  */
 export interface Decision {
 	level: PolicyLevel;
 	reason: string;
+	/** What decided it, for explaining it to the user. */
+	kind?: "rule" | "read-only" | "destructive" | "read" | "default";
 }
 
 /** `*` matches any run of characters, including `__`. */
@@ -50,26 +53,35 @@ export function offPattern(disabledTools: readonly string[], tool: Pick<CatalogT
 export function decide(config: PlugConfig, tool: CatalogTool): Decision {
 	const rules = config.policy.rules;
 	const exact = rules[tool.id];
-	if (exact) return { level: exact, reason: `rule "${tool.id}"` };
+	if (exact) return { level: exact, reason: `rule "${tool.id}"`, kind: "rule" };
 	const glob = Object.keys(rules)
 		.filter((pattern) => pattern.includes("*") && globToRegExp(pattern).test(tool.id))
 		.sort((a, b) => specificity(b) - specificity(a))[0];
 	const readOnlyTool = tool.annotations?.readOnlyHint === true;
 	const lockedByReadOnly = config.servers[tool.server]?.readOnly === true && !readOnlyTool;
-	if (glob && !(lockedByReadOnly && rules[glob] !== "deny")) return { level: rules[glob] as PolicyLevel, reason: `rule "${glob}"` };
+	if (glob && !(lockedByReadOnly && rules[glob] !== "deny")) return { level: rules[glob] as PolicyLevel, reason: `rule "${glob}"`, kind: "rule" };
 
 	if (lockedByReadOnly) {
-		return { level: "deny", reason: `${tool.server} is read-only, and ${tool.id} is not marked read-only` };
+		return { level: "ask", reason: `${tool.server} is read-only, and ${tool.id} is not marked read-only`, kind: "read-only" };
 	}
 	const fallback = config.policy.default;
-	if (fallback !== "auto") return { level: fallback, reason: "default policy" };
-	if (readOnlyTool) return { level: "allow", reason: "marked read-only" };
-	if (tool.annotations?.destructiveHint === true) return { level: "ask", reason: `${tool.id} is marked destructive` };
-	return { level: "allow", reason: "default" };
+	if (fallback !== "auto") return { level: fallback, reason: "default policy", kind: "default" };
+	if (readOnlyTool) return { level: "allow", reason: "marked read-only", kind: "read" };
+	if (tool.annotations?.destructiveHint === true) return { level: "ask", reason: `${tool.id} is marked destructive`, kind: "destructive" };
+	return { level: "allow", reason: "default", kind: "default" };
 }
 
-/** Asks the human. Resolves true to allow this one call. */
-export type Approver = (tool: CatalogTool, args: unknown, decision: Decision) => Promise<boolean>;
+/** The human's answer to an `ask` decision, and how it came. */
+export interface ApprovalOutcome {
+	approved: boolean;
+	/** For the agent and the trace: "declined in the Plugboard app", "no answer within 2 minutes". */
+	detail: string;
+	/** Where the answer came from: app, cli, terminal, timeout, cancelled. */
+	channel: string;
+}
+
+/** Asks the human about one call. `signal` aborts when the caller gives up (a cancelled script). */
+export type Approver = (tool: CatalogTool, args: unknown, decision: Decision, signal?: AbortSignal) => Promise<ApprovalOutcome>;
 
 export class PolicyBlockedError extends Error {
 	constructor(
