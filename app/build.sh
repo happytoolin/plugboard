@@ -11,9 +11,15 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$(swift build -c release --show-bin-path)/Plugboard" "$app/Contents/MacOS/Plugboard"
 cp Info.plist "$app/Contents/Info.plist"
-# The icon is drawn by a script, so the repo holds no image files.
-[ -f build/AppIcon.icns ] && [ build/AppIcon.icns -nt scripts/make-icon.swift ] || swift scripts/make-icon.swift build
-cp build/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+# The icon is an Icon Composer file: SVG layers and icon.json, which Icon Composer opens. actool
+# (from Xcode) compiles it into Assets.car, Liquid Glass on macOS 26 and later, and AppIcon.icns for
+# earlier versions.
+if xcrun --find actool >/dev/null 2>&1; then
+	xcrun actool AppIcon.icon --compile "$app/Contents/Resources" --app-icon AppIcon --platform macosx \
+		--minimum-deployment-target 15.0 --output-partial-info-plist build/icon-info.plist >/dev/null
+else
+	echo "warning: actool not found (it comes with Xcode); building without the app icon" >&2
+fi
 codesign --force --sign - --options runtime "$app"
 echo "Built $app"
 

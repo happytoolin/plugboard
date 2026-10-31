@@ -92,7 +92,7 @@ struct MainWindow: View {
 				switch store.daemon {
 				case let .online(version):
 					Text("Plugboard is running").font(.caption.weight(.medium))
-					Text("v\(version) · port \(String(store.endpoint?.port ?? 4777))").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+					Text(store.endpoint?.port.map { "v\(version) · port \(String($0))" } ?? "v\(version)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
 				case .offline:
 					Text("Not running").font(.caption.weight(.medium))
 				case .checking:
@@ -111,7 +111,11 @@ struct DaemonOffline: View {
 
 	var body: some View {
 		ContentUnavailableView {
-			Label("Plugboard isn't running", systemImage: "powerplug")
+			Label {
+				Text("Plugboard isn't running")
+			} icon: {
+				Image(nsImage: Mark.unplugged).resizable().frame(width: 44, height: 44)
+			}
 		} description: {
 			Text("It connects your MCP servers and serves your agents.")
 		} actions: {

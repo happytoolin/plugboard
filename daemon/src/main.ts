@@ -35,7 +35,7 @@ Agents
   plug connect [client]           add Plugboard to Claude Code, Codex, Cursor, Pi, Claude Desktop (--undo)
   plug mcp                        MCP server over stdio; relays to the daemon when it runs (--standalone)
 
-Daemon (one set of connections for every agent; HTTP at 127.0.0.1:4777/mcp)
+Daemon (one set of connections for every agent; HTTP on 127.0.0.1, see plug connect --url)
   plug daemon install|uninstall   run it at login through launchd
   plug daemon status|start|stop|restart|logs [-f]
   plug daemon run                 run it in the foreground

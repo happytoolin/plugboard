@@ -42,12 +42,14 @@ export interface PlugConfig {
 	policy: { default: "auto" | PolicyLevel; rules: Record<string, PolicyLevel> };
 	codemode: { timeoutMs: number; maxCalls: number; maxOutputTokens: number };
 	approvals: { channel: "auto" | "client" | "app" | "cli"; timeoutMs: number };
+	/** Picked at random from a high range the first time, then kept (see ensurePort in file.ts). */
 	port: number;
 	/** OpenTelemetry traces: recorded in traces.db, optionally exported over OTLP. */
 	trace: { enabled: boolean; payloads: "none" | "preview" | "full"; retentionDays: number; otlpEndpoint?: string };
 }
 
 export const DEFAULTS = {
+	/** Only for a config read without ensurePort; every config is given a port of its own. */
 	port: 4777,
 	idleTimeoutMs: 10 * 60_000,
 	codemode: { timeoutMs: 60_000, maxCalls: 100, maxOutputTokens: 10_000 },

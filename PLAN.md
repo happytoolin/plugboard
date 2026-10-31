@@ -47,7 +47,8 @@ Status: v2, 2026-10-30. Decisions confirmed.
   - `plug trace ls|show|events|stats|inflight|timeline|sql|clear`. Optional OTLP export to Jaeger or Grafana (`trace.otlpEndpoint`).
 - **Mac app, first cut** (`app/`, M6 started):
   - SwiftUI, Swift 6, macOS 15+, no dependencies. A Swift package plus `build.sh`, no Xcode project.
-  - Servers (icons from MCP serverInfo or the website, status, Sign In / Set Secret, Add, Import), Activity (runs → steps → arguments and results, from `/api/traces`), Agents (connect buttons). A native menu bar menu with server icons. Settings: Show in Dock (off means menu bar only), Show in menu bar, Open at login. App icon drawn at build time.
+  - Servers (icons from MCP serverInfo or the website, status, Sign In / Set Secret, Add, Import), Activity (runs → steps → arguments and results, from `/api/traces`), Agents (connect buttons). A native menu bar menu with server icons. Settings: Show in Dock (off means menu bar only), Show in menu bar, Open at login.
+  - The app icon is `app/AppIcon.icon`, an Icon Composer file: a 3×3 patch panel with two cables, as SVG layers. Xcode's `actool` compiles it into Assets.car (Liquid Glass on macOS 26+) and AppIcon.icns (earlier versions). The menu bar shows the same panel with one cable, and an empty panel while the daemon is down (`Mark.swift`).
   - Sign-in pages served by the daemon: a start page (destination host, scopes in words, Continue / Cancel), a finishing page, and a result page that links back with `plugboard://`.
   - Server pages: On and Read-only switches, note, Add Another Account (same URL, new name, its own sign-in), Remove, and every tool with an on/off switch and its own approval level. Discover: popular and searched entries from the official MCP Registry, with logos and an official seal, added with only the inputs they require.
   - App structure: one `Route` for every place (links, the menu bar, menu commands, restoring the last page and server); File and View menu commands with shortcuts; sheets opened from the window, so commands reach them. Errors are `Problem`s: a bottom banner with Try Again and a timer that pauses on hover, and in-place failures for tools, traces, agents, and Discover; no modal alerts. A version mismatch with the daemon is named as such. `os.Logger` (subsystem dev.plugboard.app) logs actions, navigation, and daemon errors. Swift Testing covers routes and error wording.
@@ -303,7 +304,7 @@ Check the GitHub org, the domain, and trademarks before committing. This doc use
 ## 5. Architecture
 
 ```
- Claude Code ─┐  HTTP  127.0.0.1:4777/mcp  (bearer token)
+ Claude Code ─┐  HTTP  127.0.0.1:<port>/mcp  (bearer token)
  Cursor ──────┤
  Codex ───────┤        ┌──────────────────── plug daemon (Bun binary, LaunchAgent) ────────────────────┐
  Pi ──────────┤ stdio  │                                                                               │
@@ -337,7 +338,8 @@ Check the GitHub org, the domain, and trademarks before committing. This doc use
 
 ### Ports and local auth
 
-- One listener on `127.0.0.1:4777` (configurable), serving:
+- The port is picked at random from 30000–49151 on first run and saved in the config (`ensurePort` in `config/file.ts`). The range stays below macOS's ephemeral ports, so an outgoing connection never holds it.
+- One listener on `127.0.0.1:<port>`, serving:
   - `/mcp`: streamable HTTP.
   - `/api/*`: the control API.
   - `/events`: SSE.
@@ -560,8 +562,10 @@ dual-era work back to Pi as a PR. Your call when.
     daemon opens the browser.
   - The flow is spec-compliant: discover the protected resource and authorization
     server, use PKCE S256, send `resource`, and check `iss`.
-  - The callback is `http://127.0.0.1:4777/oauth/callback`, a fixed port, because
-    some providers reject changing redirect URIs.
+  - The callback is `http://127.0.0.1:<port>/oauth/callback`. The port is random
+    per install but fixed once picked, because some providers reject changing
+    redirect URIs. If the port does change, the next sign-in registers the client
+    again when the stored registration names another redirect URI.
   - **Client identity, in order:**
     1. A per-server `clientId` / `clientSecret` override.
     2. A Client ID Metadata Document hosted at an HTTPS URL we control (GitHub Pages

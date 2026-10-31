@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+	<!-- Top right to bottom left, behind the orange cable. -->
+	<path d="M748,276 C748,560 276,520 276,748" fill="none" stroke="#3FB2FF" stroke-width="62" stroke-linecap="round"/>
+	<circle cx="748" cy="276" r="76" fill="#3FB2FF"/>
+	<circle cx="276" cy="748" r="76" fill="#3FB2FF"/>
+</svg>

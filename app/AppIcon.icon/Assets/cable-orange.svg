@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+	<!-- Top left to middle right, hanging below both plugs. -->
+	<path d="M276,276 C276,660 748,730 748,512" fill="none" stroke="#FF8A3D" stroke-width="62" stroke-linecap="round"/>
+	<circle cx="276" cy="276" r="76" fill="#FF8A3D"/>
+	<circle cx="748" cy="512" r="76" fill="#FF8A3D"/>
+</svg>

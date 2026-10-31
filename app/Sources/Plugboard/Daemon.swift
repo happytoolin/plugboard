@@ -305,7 +305,7 @@ struct DaemonClient: Sendable {
 	static func find() async -> DaemonClient? {
 		guard let raw = try? String(contentsOf: Paths.token, encoding: .utf8) else { return nil }
 		let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !token.isEmpty, let base = URL(string: "http://127.0.0.1:\(configuredPort())") else { return nil }
+		guard !token.isEmpty, let port = configuredPort(), let base = URL(string: "http://127.0.0.1:\(port)") else { return nil }
 		let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
 		let url = base.appending(path: "api/health").appending(queryItems: [URLQueryItem(name: "nonce", value: nonce)])
 		guard let (data, response) = try? await session.data(for: URLRequest(url: url, timeoutInterval: 1)),
@@ -321,13 +321,13 @@ struct DaemonClient: Sendable {
 		return code.map { String(format: "%02x", $0) }.joined()
 	}
 
-	/// `port` from the JSONC config, or the default.
-	static func configuredPort() -> Int {
+	/// `port` from the JSONC config. The daemon picks one at random the first time it starts and writes
+	/// it there, so a config without one means no daemon has run yet.
+	static func configuredPort() -> Int? {
 		guard let text = try? String(contentsOf: Paths.config, encoding: .utf8),
-		      let object = try? JSONSerialization.jsonObject(with: Data(stripJSONC(text).utf8)) as? [String: Any],
-		      let port = object["port"] as? Int
-		else { return 4777 }
-		return port
+		      let object = try? JSONSerialization.jsonObject(with: Data(stripJSONC(text).utf8)) as? [String: Any]
+		else { return nil }
+		return object["port"] as? Int
 	}
 
 	var mcpURL: URL { base.appending(path: "mcp") }

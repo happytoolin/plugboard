@@ -1,5 +1,7 @@
+import { randomInt } from "node:crypto";
 import { watch } from "node:fs";
 import { chmod, mkdir, rename, stat } from "node:fs/promises";
+import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { applyEdits, type FormattingOptions, modify, type ParseError, parse, printParseErrorCode } from "jsonc-parser";
@@ -59,11 +61,53 @@ export async function loadConfig(path = configPath()): Promise<LoadedConfig> {
 	return loaded;
 }
 
-/** Load and fail on errors. */
+/** Load and fail on errors. A config without a port is given one first (see ensurePort). */
 export async function requireConfig(path = configPath()): Promise<LoadedConfig> {
-	const loaded = await loadConfig(path);
+	const loaded = await ensurePort(path);
 	if (loaded.errors.length > 0) throw new ConfigError(path, loaded.errors);
 	return loaded;
+}
+
+/**
+ * Where Plugboard's port comes from: high, and below the ports macOS lends to outgoing connections
+ * (49152 and up), so a passing connection can't be holding it when the daemon starts.
+ */
+export const PORT_RANGE = { min: 30_000, max: 49_151 } as const;
+
+/** The port written in the file, if any (validation reports a bad one). */
+function writtenPort(text: string): unknown {
+	const raw = text.trim() ? (parse(text, [], { allowTrailingComma: true }) as Record<string, unknown> | undefined) : undefined;
+	return raw?.port;
+}
+
+function portFree(port: number): Promise<boolean> {
+	return new Promise((resolve) => {
+		const probe = createServer();
+		probe.once("error", () => resolve(false));
+		probe.listen(port, "127.0.0.1", () => probe.close(() => resolve(true)));
+	});
+}
+
+/** A random port in PORT_RANGE that nothing listens on right now. */
+export async function pickPort(): Promise<number> {
+	for (let attempt = 0; attempt < 50; attempt++) {
+		const port = randomInt(PORT_RANGE.min, PORT_RANGE.max + 1);
+		if (await portFree(port)) return port;
+	}
+	throw new Error(`No free port between ${PORT_RANGE.min} and ${PORT_RANGE.max}. Set "port" in the config.`);
+}
+
+/**
+ * Each Plugboard has a port of its own: a random free one, picked once and written to the config
+ * (created if missing). The daemon, the CLI, the app, and the OAuth redirect URI registered with each
+ * provider all read it from there, so it never changes by itself. A file with errors is left alone.
+ */
+export async function ensurePort(path = configPath()): Promise<LoadedConfig> {
+	const loaded = await loadConfig(path);
+	if (loaded.errors.length > 0 || (loaded.exists && writtenPort(loaded.text) !== undefined)) return loaded;
+	const port = await pickPort();
+	// Another process may have written one meanwhile: the first one stays.
+	return editConfig(path, (text) => (writtenPort(text) !== undefined ? text : applyEdits(text, modify(text, ["port"], port, { formattingOptions: FORMAT }))));
 }
 
 async function writeAtomically(path: string, text: string): Promise<void> {

@@ -30,18 +30,23 @@ export async function beginSignIn(ctx: Context, name: string, clientIdFlag?: str
 	if (server.kind !== "http") throw new Error(`${name} is a local server; it has no sign-in`);
 	const serverUrl = await ctx.resolver.resolve(server.url);
 	const clientId = clientIdFlag ?? (server.clientId ? await ctx.resolver.resolve(server.clientId) : undefined);
+	const redirectUrl = oauthRedirectUrl(config.port);
 	const store = vaultOAuthStore(name);
 	// The provider reuses a stored `state` and PKCE verifier. Two sign-ins would then share them, and
 	// the older browser tab's callback could complete (or break) the newer one. Start each one clean.
 	const stored = await store.load();
-	if (stored?.oauthState !== undefined || stored?.codeVerifier !== undefined) {
+	// A client registered for another redirect URI (Plugboard's port changed) would be refused: register again.
+	const registered = (stored?.clientInformation as { redirect_uris?: unknown } | undefined)?.redirect_uris;
+	const otherRedirect = !clientId && Array.isArray(registered) && registered.length > 0 && !registered.includes(redirectUrl);
+	if (stored && (stored.oauthState !== undefined || stored.codeVerifier !== undefined || otherRedirect)) {
 		const { oauthState: _state, codeVerifier: _verifier, ...rest } = stored;
+		if (otherRedirect) delete rest.clientInformation;
 		await store.save(rest);
 	}
 	let authorizationUrl: URL | undefined;
 	const provider = new McpOAuthProvider({
 		serverUrl,
-		redirectUrl: oauthRedirectUrl(config.port),
+		redirectUrl,
 		clientMetadata: oauthClientMetadata(),
 		...(clientId ? { clientId } : {}),
 		...(server.clientSecret ? { clientSecret: await ctx.resolver.resolve(server.clientSecret) } : {}),

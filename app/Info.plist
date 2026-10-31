@@ -12,6 +12,8 @@
 	<key>LSMinimumSystemVersion</key><string>15.0</string>
 	<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 	<key>NSHighResolutionCapable</key><true/>
+	<!-- AppIcon.icon, compiled by build.sh: Assets.car (macOS 26+) and AppIcon.icns (earlier). -->
+	<key>CFBundleIconName</key><string>AppIcon</string>
 	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<!-- plugboard://servers/<name>: the sign-in result page's "Open Plugboard" button. -->
 	<key>CFBundleURLTypes</key>

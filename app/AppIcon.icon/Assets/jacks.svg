@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+	<!-- The free jacks of a 3×3 patch panel; the cables' plugs fill the other four. -->
+	<g fill="none" stroke="#DCE1EA" stroke-width="31">
+		<circle cx="512" cy="276" r="48.5"/>
+		<circle cx="276" cy="512" r="48.5"/>
+		<circle cx="512" cy="512" r="48.5"/>
+		<circle cx="512" cy="748" r="48.5"/>
+		<circle cx="748" cy="748" r="48.5"/>
+	</g>
+</svg>

@@ -32,8 +32,12 @@ struct PlugboardApp: App {
 		MenuBarExtra(isInserted: $showInMenuBar) {
 			MenuBarMenu().environment(store)
 		} label: {
-			// A raised hand while a call waits for the user's answer.
-			Image(systemName: !store.approvals.isEmpty ? "hand.raised.fill" : store.daemon == .offline ? "powerplug" : "powerplug.fill")
+			// A raised hand while a call waits for the user's answer; an empty panel while it's down.
+			if !store.approvals.isEmpty {
+				Image(systemName: "hand.raised.fill")
+			} else {
+				Image(nsImage: store.daemon == .offline ? Mark.unplugged : Mark.plugged)
+			}
 		}
 
 		.commands { PlugboardCommands(store: store) }

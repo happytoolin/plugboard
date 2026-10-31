@@ -36,6 +36,8 @@ binary in place makes macOS kill every later run of it (its code signature is ca
 app/build.sh --install   # builds, signs ad hoc, installs ~/Applications/Plugboard.app, opens it
 ```
 
+The icon (`app/AppIcon.icon`) opens in Icon Composer. Building it needs Xcode's `actool`.
+
 - **Servers:** each with its own icon, status, and a Sign In or Set Secret button; add a server
   by URL, command, or pasted JSON; import the ones your agents already use.
 - **Activity:** each run opens step by step: the tools it called, then each call's arguments,
@@ -68,8 +70,12 @@ already open, `plug connect` says "restart to load", and `plug connect claude-de
 
 Clients that connect by URL use the daemon directly. `plug connect --url` prints:
 
-- the URL, `http://127.0.0.1:4777/mcp`, with the header `Authorization: Bearer <key>`;
-- for clients that only take a URL, `http://127.0.0.1:4777/mcp/<key>`.
+- the URL, `http://127.0.0.1:<port>/mcp`, with the header `Authorization: Bearer <key>`;
+- for clients that only take a URL, `http://127.0.0.1:<port>/mcp/<key>`.
+
+The port is picked at random (30000–49151) the first time Plugboard runs and saved as `"port"`
+in the config. Change it there if you need a specific one. Agents connected with `plug connect`
+follow the change on their own; a URL you pasted somewhere needs pasting again.
 
 The key is the token in `~/Library/Application Support/Plugboard/token`. Treat it like a
 password. It never appears in traces: those record the path as `/mcp/{token}`. Only this Mac can

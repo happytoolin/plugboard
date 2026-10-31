@@ -171,6 +171,7 @@ describe("app API", () => {
 
 describe("sign-in pages", () => {
 	let provider: ReturnType<typeof Bun.serve>;
+	let registrations = 0;
 	beforeAll(async () => {
 		// A server that needs OAuth, with an authorization server whose token endpoint refuses every code.
 		provider = Bun.serve({
@@ -184,7 +185,10 @@ describe("sign-in pages", () => {
 				if (url.pathname === "/.well-known/oauth-authorization-server") {
 					return Response.json({ issuer: origin, authorization_endpoint: `${origin}/authorize`, token_endpoint: `${origin}/token`, registration_endpoint: `${origin}/register`, response_types_supported: ["code"], scopes_supported: ["read", "write", "offline_access"], code_challenge_methods_supported: ["S256"] });
 				}
-				if (url.pathname === "/register") return Response.json({ ...((await request.json()) as object), client_id: "test-client" }, { status: 201 });
+				if (url.pathname === "/register") {
+					registrations++;
+					return Response.json({ ...((await request.json()) as object), client_id: "test-client" }, { status: 201 });
+				}
 				if (url.pathname === "/token") return Response.json({ error: "invalid_grant", error_description: "the code was refused" }, { status: 400 });
 				return new Response("not found", { status: 404 });
 			},
@@ -246,6 +250,23 @@ describe("sign-in pages", () => {
 		expect(done).toContain("the code was refused");
 		// The same state cannot be used twice.
 		expect((await fetch(`${base}/oauth/callback?code=abc&state=${encodeURIComponent(state)}`)).status).toBe(404);
+	});
+
+	it("registers again when the stored registration is for another port", async () => {
+		await start();
+		const before = registrations;
+		await start();
+		expect(registrations).toBe(before);
+		// As if Plugboard had moved from its old fixed port.
+		const { vaultOAuthStore } = await import("../src/secrets/oauth-store.ts");
+		const store = vaultOAuthStore("oauthy");
+		const stored = await store.load();
+		await store.save({ ...stored, clientInformation: { client_id: "old-client", redirect_uris: ["http://127.0.0.1:4777/oauth/callback"] } });
+		const flow = await start();
+		expect(registrations).toBe(before + 1);
+		const authorize = new URL(flow.authorizationUrl).searchParams;
+		expect(authorize.get("client_id")).toBe("test-client");
+		expect(authorize.get("redirect_uri")).toBe(`${base}/oauth/callback`);
 	});
 });
 

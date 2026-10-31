@@ -3,7 +3,7 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs, pairs } from "../src/cli/args.ts";
-import { ConfigError, loadConfig, parseConfig, removeServer, setPolicyRule, setServer } from "../src/config/file.ts";
+import { ConfigError, ensurePort, loadConfig, PORT_RANGE, parseConfig, pickPort, removeServer, requireConfig, setPolicyRule, setServer } from "../src/config/file.ts";
 import { parseDuration, validateConfig } from "../src/config/validate.ts";
 import { SecretResolver } from "../src/secrets/resolve.ts";
 import { openStateDb } from "../src/state/db.ts";
@@ -96,6 +96,46 @@ describe("config file", () => {
 	it("reports syntax errors with a position", () => {
 		const loaded = parseConfig('{ "servers": { "a": { "url": } } }');
 		expect(loaded.errors[0]).toMatch(/line 1, column/);
+	});
+});
+
+describe("the port", () => {
+	it("is picked at random from the high range the first time, and written down", async () => {
+		const path = join(dir, "fresh", "config.jsonc");
+		const { config } = await ensurePort(path);
+		expect(config.port).toBeGreaterThanOrEqual(PORT_RANGE.min);
+		expect(config.port).toBeLessThanOrEqual(PORT_RANGE.max);
+		expect((await loadConfig(path)).config.port).toBe(config.port);
+		// Then it stays.
+		expect((await ensurePort(path)).config.port).toBe(config.port);
+		expect((await requireConfig(path)).config.port).toBe(config.port);
+	});
+
+	it("is added to a config without one, keeping its comments", async () => {
+		const path = join(dir, "config.jsonc");
+		await Bun.write(path, '// mine\n{\n\t"servers": { "a": { "url": "https://a.example/mcp" } }\n}\n');
+		const { config } = await requireConfig(path);
+		const text = await Bun.file(path).text();
+		expect(text).toContain("// mine");
+		expect(text).toContain(`"port": ${config.port}`);
+		expect(config.servers.a).toBeDefined();
+	});
+
+	it("is left alone when set, and in a file with errors", async () => {
+		const set = join(dir, "set.jsonc");
+		await Bun.write(set, '{ "servers": {}, "port": 41234 }');
+		expect((await ensurePort(set)).config.port).toBe(41234);
+		const broken = join(dir, "broken.jsonc");
+		await Bun.write(broken, '{ "servers": { "a": { "url": } } }');
+		await ensurePort(broken);
+		expect(await Bun.file(broken).text()).toBe('{ "servers": { "a": { "url": } } }');
+	});
+
+	it("is a free one", async () => {
+		const port = await pickPort();
+		const probe = Bun.serve({ hostname: "127.0.0.1", port, fetch: () => new Response() });
+		expect(probe.port).toBe(port);
+		probe.stop(true);
 	});
 });
 
