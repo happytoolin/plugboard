@@ -39,6 +39,7 @@ describe("tool review", () => {
 	it("flags secrets and labels that disagree with the name, by the verb at either end", () => {
 		const types = (t: CatalogTool) => reviewTool(t).flags.map((f) => f.type);
 		expect(types(tool("db__get_connection_string", { annotations: { readOnlyHint: true } }))).toEqual(["secrets"]);
+		expect(types(tool("db__create_sdk_key", { annotations: { readOnlyHint: false, destructiveHint: false } }))).toEqual(["secrets"]);
 		expect(types(tool("db__delete_branch", { annotations: { readOnlyHint: true } }))).toEqual(["label"]);
 		expect(types(tool("db__post_search", { annotations: { destructiveHint: true } }))).toEqual([]);
 		expect(types(tool("db__search_pages", { annotations: { destructiveHint: true } }))).toEqual(["label"]);

@@ -64,7 +64,7 @@ const WRITE_VERBS = new Set([
 	"edit", "write", "insert", "drop", "trigger", "install", "uninstall", "toggle", "pause", "resume", "rollback", "promote", "import", "provision", "scale",
 	"refund", "capture", "charge", "transfer", "kill", "purge", "destroy", "truncate", "overwrite", "replace", "push", "commit",
 ]);
-const SECRET_NAME = /secret|password|passwd|credential|api_?key|private_?key|connection_?string|(access|api|auth|bearer|refresh|personal)_?tokens?|env(ironment)?_?var/;
+const SECRET_NAME = /secret|password|passwd|credential|(api|sdk|signing|deploy|ssh|access|secret)_?keys?|private_?key|connection_?string|(access|api|auth|bearer|refresh|personal)_?tokens?|env(ironment)?_?var/;
 
 /** Words of a tool name: list_issues, listIssues, and list-issues all give ["list", "issues"]. */
 function words(name: string): string[] {
