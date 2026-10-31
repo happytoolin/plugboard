@@ -147,6 +147,26 @@ describe("app API", () => {
 	it("answers 404 for traces it does not have", async () => {
 		expect((await fetch(`${base}/api/traces/abcdef12`, { headers: auth() })).status).toBe(404);
 	});
+
+	it("answers every error as { error, code } with a fitting status", async () => {
+		const call = async (path: string, init: RequestInit = {}) => {
+			const response = await fetch(`${base}${path}`, { ...init, headers: auth() });
+			return { status: response.status, allow: response.headers.get("allow"), body: (await response.json()) as { error: string; code: string } };
+		};
+		expect(await call("/api/nowhere")).toMatchObject({ status: 404, body: { code: "not_found" } });
+		expect(await call("/elsewhere")).toMatchObject({ status: 404, body: { code: "not_found" } });
+		expect(await call("/api/status", { method: "DELETE" })).toMatchObject({ status: 405, allow: "GET", body: { code: "method_not_allowed" } });
+		expect(await call("/api/approvals/abcdef12", { method: "POST", body: "{not json" })).toMatchObject({ status: 400, body: { code: "invalid_json" } });
+		expect(await call("/api/approvals/abcdef12", { method: "POST", body: JSON.stringify({ answer: "maybe" }) })).toMatchObject({ status: 400, body: { code: "bad_request" } });
+		expect(await call("/api/approvals/abcdef12", { method: "POST", body: JSON.stringify({ answer: "once" }) })).toMatchObject({ status: 404, body: { code: "not_found" } });
+		expect(await call("/api/approvals?wait=1&after=soon")).toMatchObject({ status: 400, body: { code: "bad_request" } });
+		expect(await call("/api/refresh", { method: "POST", body: JSON.stringify({ servers: "echo" }) })).toMatchObject({ status: 400, body: { code: "bad_request" } });
+		expect(await call("/api/tools")).toMatchObject({ status: 400, body: { error: "Pass ?server=<name>.", code: "bad_request" } });
+		expect(await call("/api/tools?server=nope")).toMatchObject({ status: 404, body: { error: 'No server named "nope".', code: "not_found" } });
+		expect(await call("/api/auth/start", { method: "POST", body: JSON.stringify({ server: "nope" }) })).toMatchObject({ status: 404, body: { code: "not_found" } });
+		expect(await call("/api/log?limit=lots")).toMatchObject({ status: 400, body: { code: "bad_request" } });
+		expect(await (await fetch(`${base}/api/status`)).json()).toMatchObject({ code: "unauthorized" });
+	});
 });
 
 describe("sign-in pages", () => {

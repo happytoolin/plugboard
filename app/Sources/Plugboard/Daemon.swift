@@ -355,19 +355,37 @@ struct DaemonClient: Sendable {
 		request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 		request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 		let (data, response) = try await Self.session.data(for: request)
-		guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
-			let message = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
-			throw DaemonError(message: message ?? "The daemon answered HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
-		}
+		let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+		guard (200..<300).contains(status) else { throw DaemonError(status: status, body: data) }
 		return data
 	}
 
 	private static let session = URLSession(configuration: .ephemeral)
 }
 
+/// A failed request. The daemon answers errors as `{ "error": "<sentence>", "code": "<reason>" }`;
+/// `message` is the sentence, shown as it is, and `code` ("not_found", "bad_request", "unauthorized",
+/// "internal", …) is for telling cases apart without reading the words.
 struct DaemonError: LocalizedError {
 	let message: String
+	var code: String?
+	var status: Int?
 	var errorDescription: String? { message }
+
+	init(message: String, code: String? = nil, status: Int? = nil) {
+		self.message = message
+		self.code = code
+		self.status = status
+	}
+
+	init(status: Int, body: Data) {
+		struct Body: Decodable {
+			let error: String
+			let code: String?
+		}
+		let decoded = try? JSONDecoder().decode(Body.self, from: body)
+		self.init(message: decoded?.error ?? "Plugboard answered HTTP \(status).", code: decoded?.code, status: status)
+	}
 }
 
 /// JSON with comments and trailing commas, as the config allows, turned into plain JSON.

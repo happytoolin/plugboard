@@ -48,6 +48,17 @@ struct ProblemTests {
 		#expect(describe(DaemonError(message: "That request is no longer waiting.")) == "That request is no longer waiting.")
 	}
 
+	@Test func `reads the daemon's error answer`() {
+		let error = DaemonError(status: 404, body: Data(#"{"error":"No server named \"x\".","code":"not_found"}"#.utf8))
+		#expect(error.message == #"No server named "x"."#)
+		#expect(error.code == "not_found")
+		#expect(error.status == 404)
+		#expect(describe(error) == #"No server named "x"."#)
+		let bare = DaemonError(status: 502, body: Data("<html>".utf8))
+		#expect(bare.message == "Plugboard answered HTTP 502.")
+		#expect(bare.code == nil)
+	}
+
 	@Test func `explains a version mismatch instead of a decoding error`() {
 		struct Expected: Decodable { let name: String }
 		let error = #expect(throws: DecodingError.self) { try JSONDecoder().decode(Expected.self, from: Data("{}".utf8)) }

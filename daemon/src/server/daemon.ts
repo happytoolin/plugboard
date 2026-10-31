@@ -24,6 +24,7 @@ import { cachedIconDataUri, serverIcon, siteIcon } from "./icons.ts";
 import { createPlugboardServer } from "./mcp.ts";
 import { cancelledPage, failurePage, finishingPage, startPage, successPage } from "./pages.ts";
 import { bearerMatches, ensureToken, healthProof } from "./token.ts";
+import { ApiError, errorResponse, jsonBody, query, Router } from "./router.ts";
 
 /**
  * The long-running daemon: one upstream pool, catalog, and runner shared by every agent.
@@ -45,7 +46,8 @@ import { bearerMatches, ensureToken, healthProof } from "./token.ts";
  *   /oauth/done/      the sign-in's result page                     flow id
  *   /oauth/cancel/    give up a sign-in from the start page         flow id
  *
- * Every request must come from loopback (Host and Origin checks block DNS rebinding).
+ * Every request must come from loopback (Host and Origin checks block DNS rebinding). API errors
+ * are JSON { error, code } with a fitting status (see router.ts).
  */
 
 /** How often the daemon looks for stale tool lists and failed connections. Cheap when nothing is due. */
@@ -149,7 +151,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 	const json = (value: unknown, status = 200) => Response.json(value, { status });
 
 	/** Begin an OAuth sign-in. The browser opens startUrl: Plugboard's page says where the user is going first. */
-	const startSignIn = async (name: string, clientId?: string) => {
+	const startSignIn = async (name: string, clientId?: string): Promise<{ flowId: string; startUrl: string; authorizationUrl: string }> => {
 		const signIn = await beginSignIn(ctx, name, clientId);
 		// The id is in the browser pages' URLs, so it must not be guessable.
 		const id = randomBytes(16).toString("hex");
@@ -168,13 +170,29 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 		return { flowId: id, startUrl: `http://127.0.0.1:${server.port}/oauth/start/${id}`, authorizationUrl: signIn.authorizationUrl.href };
 	};
 
-	const api = async (request: Request, url: URL): Promise<Response> => {
-		const pool = await ctx.pool();
-		if (url.pathname === "/api/status" && request.method === "GET") {
+	/** A server in the config, or a 404 that names it. */
+	const knownServer = (name: string) => {
+		const found = ctx.currentConfig().servers[name];
+		if (!found) throw ApiError.notFound(`No server named "${name}".`);
+		return found;
+	};
+	const wholeNumber = (url: URL, name: string, fallback?: number) => {
+		const raw = url.searchParams.get(name);
+		if (raw === null || raw === "") return fallback;
+		const value = Number(raw);
+		if (!Number.isSafeInteger(value) || value < 0) throw ApiError.badRequest(`?${name} must be a whole number, not "${raw}".`);
+		return value;
+	};
+	const image = (icon: { data: Uint8Array | ArrayBuffer; type: string }) =>
+		new Response(icon.data, { headers: { "content-type": icon.type, "cache-control": "private, max-age=3600" } });
+
+	/** The control API, one line per endpoint. Errors are `{ error, code }` (see router.ts). */
+	const api: Router = new Router()
+		.get("/api/status", async () => {
 			const catalog = new Map(ctx.catalog.servers().map((s) => [s.server, s]));
 			const config = ctx.currentConfig();
 			const statuses = new Map((await serverStatuses(config.servers, ctx.catalog, (name) => pool.get(name)?.health)).map((s) => [s.name, s]));
-			return json({
+			return {
 				version: pkg.version,
 				pid: process.pid,
 				policy: { default: config.policy.default, rules: Object.keys(config.policy.rules).length },
@@ -199,111 +217,107 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 					oauth: statuses.get(name)?.oauth,
 					missingSecrets: statuses.get(name)?.missingSecrets,
 				})),
-			});
-		}
-		if (url.pathname === "/api/refresh" && request.method === "POST") {
-			const body = (await request.json().catch(() => ({}))) as { servers?: string[]; reset?: boolean };
-			const names = body.servers?.length ? body.servers : Object.keys(ctx.currentConfig().servers);
-			// reset: drop the connection first, so a new secret or sign-in is used (plug secret set sends it).
-			if (body.reset) await Promise.all(names.map((name) => pool.get(name)?.reset()));
-			return json(await Promise.all(names.map((name) => refreshServer(ctx, name))));
-		}
-		if (url.pathname === "/api/approvals" && request.method === "GET") {
-			if (url.searchParams.get("wait") !== "1") return json(approvals.snapshot());
-			const after = url.searchParams.get("after");
-			return json(await approvals.wait(after === null ? undefined : Number(after), 25_000, request.signal));
-		}
-		const approvalMatch = /^\/api\/approvals\/([0-9a-f]{8})$/.exec(url.pathname);
-		if (approvalMatch && request.method === "POST") {
-			const body = (await request.json().catch(() => ({}))) as { answer?: string; channel?: string };
-			if (!["once", "always", "deny"].includes(String(body.answer))) return json({ error: 'answer must be "once", "always", or "deny"' }, 400);
-			// Plugboard's own changes never become a standing rule, whatever the answer says.
-			const savedRule = body.answer === "always" && approvals.list().find((p) => p.id === approvalMatch[1])?.permanent === true;
-			const answered = await approvals.answer(approvalMatch[1] as string, body.answer as Answer, body.channel === "cli" ? "cli" : "app");
-			return answered ? json({ ok: true, savedRule }) : json({ error: "That request is no longer waiting: it was answered, timed out, or cancelled." }, 404);
-		}
-		if (url.pathname === "/api/review" && request.method === "GET") {
-			const config = ctx.currentConfig();
-			const name = url.searchParams.get("server") ?? "";
-			if (!config.servers[name]) return json({ error: "no such server" }, 404);
-			return json(reviewServer(config, name, ctx.catalog.tools(name)));
-		}
-		if (url.pathname === "/api/log" && request.method === "GET") {
-			return json(ctx.log.recent(Number(url.searchParams.get("limit") ?? 20)));
-		}
-		if (url.pathname === "/api/auth/start" && request.method === "POST") {
-			const body = (await request.json().catch(() => ({}))) as { server?: string; clientId?: string };
-			if (!body.server) return json({ error: "server is required" }, 400);
-			try {
-				return json(await startSignIn(body.server, body.clientId));
-			} catch (error) {
-				return json({ error: error instanceof Error ? error.message : String(error) }, 400);
+			};
+		})
+		.post("/api/refresh", async ({ request }) => {
+			const body = await jsonBody<{ servers: unknown; reset: unknown }>(request);
+			if (body.servers !== undefined && !(Array.isArray(body.servers) && body.servers.every((name) => typeof name === "string"))) {
+				throw ApiError.badRequest('"servers" must be a list of server names.');
 			}
-		}
-		const flowMatch = /^\/api\/auth\/flows\/([0-9a-f]+)$/.exec(url.pathname);
-		if (flowMatch && request.method === "GET") {
-			const flow = flows.get(flowMatch[1] as string);
-			if (!flow) return json({ error: "unknown or expired sign-in" }, 404);
-			return json({ status: flow.status, server: flow.signIn.server, ...(flow.error ? { error: flow.error } : {}), ...(flow.tools !== undefined ? { tools: flow.tools } : {}) });
-		}
-		if (url.pathname === "/api/tools" && request.method === "GET") {
-			// One server's tools with what decides their fate: off or on, and the policy for each.
-			const config = ctx.currentConfig();
-			const name = url.searchParams.get("server") ?? "";
-			if (!config.servers[name]) return json({ error: "no such server" }, 404);
-			return json(
-				ctx.catalog.tools(name).map((tool) => {
-					const offBy = toolOffBy(config, tool);
-					const decision = decide(config, tool);
-					const { kind, flags } = reviewTool(tool);
-					return {
-						kind,
-						flags,
-						id: tool.id,
-						name: tool.name,
-						...(tool.title ? { title: tool.title } : {}),
-						description: tool.description ?? "",
-						annotations: tool.annotations ?? {},
-						on: offBy === undefined,
-						...(offBy ? { offBy } : {}),
-						policy: decision,
-						// A rule naming this tool exactly, which the app can change or remove.
-						...(config.policy.rules[tool.id] ? { rule: config.policy.rules[tool.id] } : {}),
-					};
-				}),
-			);
-		}
-		if (url.pathname === "/api/site-icon" && request.method === "GET") {
-			const icon = await siteIcon(url.searchParams.get("url") ?? "");
-			if (!icon) return json({ error: "no icon" }, 404);
-			return new Response(icon.data, { headers: { "content-type": icon.type, "cache-control": "private, max-age=3600" } });
-		}
-		const iconMatch = /^\/api\/icons\/([^/]+)$/.exec(url.pathname);
-		if (iconMatch && request.method === "GET") {
-			const name = decodeURIComponent(iconMatch[1] as string);
-			const server = ctx.currentConfig().servers[name];
-			if (!server) return json({ error: "no such server" }, 404);
-			const icon = await serverIcon(name, server, pool.get(name)?.serverInfo?.icons);
-			if (!icon) return json({ error: "no icon" }, 404);
-			return new Response(icon.data, { headers: { "content-type": icon.type, "cache-control": "private, max-age=3600" } });
-		}
-		const traceMatch = /^\/api\/traces\/([0-9A-Za-z_]+)$/.exec(url.pathname);
-		if (traceMatch && request.method === "GET") {
-			const db = openTraces();
-			if (!db) return json({ error: "no traces yet" }, 404);
+			const servers = body.servers as string[] | undefined;
+			const names = servers?.length ? servers : Object.keys(ctx.currentConfig().servers);
+			// reset: drop the connection first, so a new secret or sign-in is used (plug secret set sends it).
+			if (body.reset === true) await Promise.all(names.map((name) => pool.get(name)?.reset()));
+			return Promise.all(names.map((name) => refreshServer(ctx, name)));
+		})
+		.get("/api/approvals", ({ request, url }) => {
+			if (url.searchParams.get("wait") !== "1") return approvals.snapshot();
+			return approvals.wait(wholeNumber(url, "after"), 25_000, request.signal);
+		})
+		.post("/api/approvals/:id", async ({ request, params }) => {
+			const body = await jsonBody<{ answer: unknown; channel: unknown }>(request);
+			if (body.answer !== "once" && body.answer !== "always" && body.answer !== "deny") throw ApiError.badRequest('"answer" must be "once", "always", or "deny".');
+			const id = params.id as string;
+			// Plugboard's own changes never become a standing rule, whatever the answer says.
+			const savedRule = body.answer === "always" && approvals.list().find((p) => p.id === id)?.permanent === true;
+			const answered = await approvals.answer(id, body.answer as Answer, body.channel === "cli" ? "cli" : "app");
+			if (!answered) throw ApiError.notFound("That request is no longer waiting: it was answered, timed out, or cancelled.");
+			return { ok: true, savedRule };
+		})
+		.get("/api/review", ({ url }) => {
+			const name = query(url, "server", "<name>");
+			knownServer(name);
+			return reviewServer(ctx.currentConfig(), name, ctx.catalog.tools(name));
+		})
+		.get("/api/log", ({ url }) => ctx.log.recent(Math.min(Math.max(wholeNumber(url, "limit", 20) ?? 20, 1), 500)))
+		.post("/api/auth/start", async ({ request }) => {
+			const body = await jsonBody<{ server: unknown; clientId: unknown }>(request);
+			if (typeof body.server !== "string" || !body.server) throw ApiError.badRequest('Pass "server": the name of the server to sign in to.');
+			knownServer(body.server);
 			try {
-				const traceId = resolveTrace(db, traceMatch[1] as string);
-				const { spans, logs } = loadTrace(db, traceId);
-				return json(traceJson(traceId, spans, logs));
+				return await startSignIn(body.server, typeof body.clientId === "string" ? body.clientId : undefined);
 			} catch (error) {
-				if (error instanceof TraceNotFoundError) return json({ error: error.message }, 404);
+				// Expected refusals: a local server, no OAuth on the server, a provider that said no.
+				throw ApiError.badRequest(error instanceof Error ? error.message : String(error));
+			}
+		})
+		.get("/api/auth/flows/:id", ({ params }) => {
+			const flow = flows.get(params.id as string);
+			if (!flow) throw ApiError.notFound("That sign-in expired or never started. Start it again.");
+			// A failed sign-in is still a found flow: its `error` is part of the answer, with status "error".
+			return { status: flow.status, server: flow.signIn.server, ...(flow.error ? { error: flow.error } : {}), ...(flow.tools !== undefined ? { tools: flow.tools } : {}) };
+		})
+		.get("/api/tools", ({ url }) => {
+			// One server's tools with what decides their fate: off or on, and the policy for each.
+			const name = query(url, "server", "<name>");
+			knownServer(name);
+			const config = ctx.currentConfig();
+			return ctx.catalog.tools(name).map((tool) => {
+				const offBy = toolOffBy(config, tool);
+				const decision = decide(config, tool);
+				const { kind, flags } = reviewTool(tool);
+				return {
+					kind,
+					flags,
+					id: tool.id,
+					name: tool.name,
+					...(tool.title ? { title: tool.title } : {}),
+					description: tool.description ?? "",
+					annotations: tool.annotations ?? {},
+					on: offBy === undefined,
+					...(offBy ? { offBy } : {}),
+					policy: decision,
+					// A rule naming this tool exactly, which the app can change or remove.
+					...(config.policy.rules[tool.id] ? { rule: config.policy.rules[tool.id] } : {}),
+				};
+			});
+		})
+		.get("/api/site-icon", async ({ url }) => {
+			const icon = await siteIcon(query(url, "url", "<https://…>"));
+			if (!icon) throw ApiError.notFound("That site has no icon Plugboard can use.");
+			return image(icon);
+		})
+		.get("/api/icons/:name", async ({ params }) => {
+			const name = params.name as string;
+			const server = knownServer(name);
+			const icon = await serverIcon(name, server, pool.get(name)?.serverInfo?.icons);
+			if (!icon) throw ApiError.notFound(`${name} has no icon.`);
+			return image(icon);
+		})
+		.get("/api/traces/:id", ({ params }) => {
+			const db = openTraces();
+			if (!db) throw ApiError.notFound("There are no traces yet.");
+			try {
+				const traceId = resolveTrace(db, params.id as string);
+				const { spans, logs } = loadTrace(db, traceId);
+				return traceJson(traceId, spans, logs);
+			} catch (error) {
+				if (error instanceof TraceNotFoundError) throw ApiError.notFound(error.message);
 				throw error;
 			} finally {
 				db.close();
 			}
-		}
-		return json({ error: "not found" }, 404);
-	};
+		});
 
 	/** The browser side of a sign-in. The flow id in the URL is the only key, so these pages say little. */
 	const browserPage = async (url: URL): Promise<Response | undefined> => {
@@ -382,6 +396,11 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 		port,
 		// Script results and listen streams can stay open for minutes.
 		idleTimeout: 0,
+		// Anything that escapes a handler is still JSON, never Bun's HTML error page.
+		error(error) {
+			console.error("[http] request failed:", error);
+			return errorResponse(500, "internal", error instanceof Error ? error.message : String(error));
+		},
 		async fetch(request) {
 			const rejected =
 				hostHeaderValidationResponse(request, localhostAllowedHostnames()) ?? originValidationResponse(request, localhostAllowedOrigins());
@@ -403,7 +422,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			const authorization = keyed ? `Bearer ${keyed[1]}` : request.headers.get("authorization");
 			if (!bearerMatches(authorization, token)) {
 				emitEvent("plugboard.http.unauthorized", { [ATTR_URL_PATH]: path }, "warn");
-				return json({ error: "Missing or wrong bearer token (see ~/Library/Application Support/Plugboard/token)" }, 401);
+				return errorResponse(401, "unauthorized", "Missing or wrong bearer token (see ~/Library/Application Support/Plugboard/token).");
 			}
 			if (keyed) {
 				url.pathname = "/mcp";
@@ -419,7 +438,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 					attributes: { [ATTR_HTTP_REQUEST_METHOD]: request.method, [ATTR_URL_PATH]: path, ...(mcpMethod ? { [ATTR_MCP_METHOD_NAME]: mcpMethod } : {}) },
 				},
 				async (span) => {
-					const response = url.pathname === "/mcp" ? await mcp.fetch(request) : url.pathname.startsWith("/api/") ? await api(request, url) : json({ error: "not found" }, 404);
+					const response = url.pathname === "/mcp" ? await mcp.fetch(request) : url.pathname.startsWith("/api/") ? await api.handle(request, url) : errorResponse(404, "not_found", `There is nothing at ${path}.`);
 					span.setAttribute(ATTR_HTTP_RESPONSE_STATUS_CODE, response.status);
 					if (response.status >= 500) span.setStatus({ code: SpanStatusCode.ERROR, message: `HTTP ${response.status}` });
 					return response;

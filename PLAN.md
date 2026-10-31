@@ -32,6 +32,9 @@ Status: v2, 2026-10-30. Decisions confirmed.
   - `plug daemon run|install|uninstall|start|stop|restart|status|logs`, using a LaunchAgent.
   - HTTP `/mcp` serves both eras through the SDK handler, with a bearer token and loopback Host/Origin checks.
   - The control API: `/api/status|refresh|log|auth`, plus the OAuth callback on the daemon's port.
+    - The endpoints are one route table (`server/router.ts`).
+    - Errors are JSON `{ "error": "<sentence>", "code": "<reason>" }`. The reasons are `bad_request`, `invalid_json`, `unauthorized`, `not_found`, `method_not_allowed`, and `internal`.
+    - An unknown path is a 404. A wrong method is a 405 with an `Allow` header. Malformed JSON is a 400. A failure nobody expected is a JSON 500, never an HTML page.
   - Background catalog refresh, and the config reloads when the file changes.
   - `plug mcp` relays to the daemon when it runs, so client configs hold no token.
   - `plug connect` for Claude Code, Codex, Cursor, Pi and Claude Desktop, with backups and `--undo`.
