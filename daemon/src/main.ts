@@ -21,6 +21,7 @@ Servers
   plug secret set|rm|ls [NAME]    manage secrets used as \${secret:NAME}
   plug policy [set|rm|check]      allow, ask, or deny tools (glob patterns on tool ids)
   plug approvals                  calls waiting for you; plug approve <id> [--always] or plug deny <id>
+  plug review [server]            a safety review of a server's tools, with suggestions (--apply)
 
 Tools
   plug tools [server] [-q query]  list or search tools (from the catalog; servers may sleep)
@@ -65,6 +66,7 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
 	approvals: async () => (await import("./cli/approvals.ts")).approvalsCommand,
 	approve: async () => (await import("./cli/approvals.ts")).approveCommand,
 	deny: async () => (await import("./cli/approvals.ts")).denyCommand,
+	review: async () => (await import("./cli/review.ts")).reviewCommand,
 	mcp: async () => (await import("./cli/mcp.ts")).mcpCommand,
 	daemon: async () => (await import("./cli/daemon.ts")).daemonCommand,
 	connect: async () => (await import("./cli/connect.ts")).connectCommand,

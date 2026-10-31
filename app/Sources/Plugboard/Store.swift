@@ -45,6 +45,8 @@ final class Store {
 	private(set) var traces: [String: Trace] = [:]
 	/// Each server's tools, loaded when its page opens.
 	private(set) var tools: [String: [ToolInfo]] = [:]
+	/// Each server's safety review, loaded with its tools.
+	private(set) var reviews: [String: ServerReview] = [:]
 	/// The policy for tools no rule names: auto, allow, ask, or deny.
 	private(set) var policyDefault = "auto"
 	/// Servers with a browser sign-in in progress.
@@ -171,9 +173,18 @@ final class Store {
 
 	func loadTools(_ server: String) async {
 		guard let client else { return }
-		if let list: [ToolInfo] = try? await client.get("api/tools", query: [URLQueryItem(name: "server", value: server)]) {
+		let query = [URLQueryItem(name: "server", value: server)]
+		if let list: [ToolInfo] = try? await client.get("api/tools", query: query) {
 			tools[server] = list
 		}
+		if let review: ServerReview = try? await client.get("api/review", query: query) {
+			reviews[server] = review
+		}
+	}
+
+	/// Apply review suggestions (all, or the ones named). Each only makes a tool stricter.
+	func applySuggestions(_ server: String, ids: [String] = []) async {
+		await change(["review", server, "--apply"] + ids, tools: server)
 	}
 
 	func setEnabled(_ server: String, _ on: Bool) async {

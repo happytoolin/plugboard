@@ -318,3 +318,15 @@ describe("approvals", () => {
 		expect(deny.err).toContain("no longer waiting");
 	});
 });
+
+describe("tool review API", () => {
+	it("reviews a server's tools, and labels each tool in the tools list", async () => {
+		const auth = { authorization: `Bearer ${token}` };
+		const review = (await (await fetch(`${base}/api/review?server=echo`, { headers: auth })).json()) as { total: number; summary: string; counts: Record<string, number> };
+		expect(review.total).toBe(3);
+		expect(review.summary).toStartWith("3 tools:");
+		const tools = (await (await fetch(`${base}/api/tools?server=echo`, { headers: auth })).json()) as { id: string; kind: string; flags: unknown[] }[];
+		expect(tools.every((t) => ["read", "change", "destructive", "unlabeled"].includes(t.kind) && Array.isArray(t.flags))).toBe(true);
+		expect((await fetch(`${base}/api/review?server=nope`, { headers: auth })).status).toBe(404);
+	});
+});

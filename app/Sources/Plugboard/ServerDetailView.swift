@@ -79,6 +79,33 @@ struct ServerDetailView: View {
 				}
 			}
 
+			if let review = store.reviews[name], review.total > 0 {
+				Section {
+					Text(review.summary)
+					ForEach(review.suggestions) { suggestion in
+						LabeledContent {
+							Button("Apply") { Task { await store.applySuggestions(name, ids: [suggestion.id]) } }
+						} label: {
+							Label(suggestion.text, systemImage: "lightbulb")
+								.labelStyle(SuggestionLabelStyle())
+						}
+					}
+					if review.suggestions.count > 1 {
+						HStack {
+							Spacer()
+							Button("Apply All \(review.suggestions.count)") { Task { await store.applySuggestions(name) } }
+						}
+					}
+				} header: {
+					Text("Safety review")
+				} footer: {
+					Text("Plugboard reads each tool’s labels and looks for what they miss: tools that run any code, SQL, or command, and tools that may reveal secrets. Suggestions only make things stricter.")
+						.multilineTextAlignment(.leading)
+						.frame(maxWidth: .infinity, alignment: .leading)
+						.foregroundStyle(.secondary)
+				}
+			}
+
 			Section {
 				if tools.isEmpty {
 					HStack(spacing: 8) {
@@ -228,6 +255,13 @@ private struct ToolRow: View {
 					if let offBy = tool.offBy, offBy.contains("*") {
 						Label("Off by \(offBy)", systemImage: "line.3.horizontal.decrease").foregroundStyle(.secondary)
 					}
+					ForEach(tool.flags ?? [], id: \.self) { flag in
+						switch flag.type {
+						case "anything": Label("Can do anything", systemImage: "exclamationmark.octagon").foregroundStyle(.red).help(flag.text)
+						case "secrets": Label("May reveal secrets", systemImage: "key").foregroundStyle(.orange).help(flag.text)
+						default: Label("Label may be wrong", systemImage: "questionmark.circle").foregroundStyle(.secondary).help(flag.text)
+						}
+					}
 				}
 				.labelStyle(HintLabelStyle())
 				if !tool.description.isEmpty {
@@ -241,6 +275,16 @@ private struct ToolRow: View {
 		.contextMenu {
 			Button("Copy Tool ID") { copy(tool.id) }
 			Button(tool.on ? "Turn Off" : "Turn On") { Task { await store.setTools([tool.id], server: server, on: !tool.on) } }
+		}
+	}
+}
+
+/// A suggestion: a lightbulb in the accent color, then the text, aligned to its first line.
+private struct SuggestionLabelStyle: LabelStyle {
+	func makeBody(configuration: Configuration) -> some View {
+		HStack(alignment: .firstTextBaseline, spacing: 8) {
+			configuration.icon.foregroundStyle(.tint)
+			configuration.title.fixedSize(horizontal: false, vertical: true)
 		}
 	}
 }

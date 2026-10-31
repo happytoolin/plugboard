@@ -16,6 +16,7 @@ import { loadConfig, setPolicyRule, watchConfig } from "../config/file.ts";
 import { type Answer, ApprovalBroker } from "../policy/approvals.ts";
 import { beginSignIn, completeSignIn, type SignIn } from "../upstream/sign-in.ts";
 import { decide, toolOffBy } from "../policy/policy.ts";
+import { reviewServer, reviewTool } from "../policy/review.ts";
 import { serverStatus, serverStatuses } from "../upstream/status.ts";
 import { loadTrace, openTraces, resolveTrace, TraceNotFoundError, traceJson } from "../trace/query.ts";
 import { cachedIconDataUri, serverIcon, siteIcon } from "./icons.ts";
@@ -36,6 +37,7 @@ import { bearerMatches, ensureToken, healthProof } from "./token.ts";
  *   /api/icons/       a server's icon (for the app)                 bearer token
  *   /api/traces/      one trace's spans and events (for the app)    bearer token
  *   /api/approvals    calls waiting for the user (long poll), and answers  bearer token
+ *   /api/review       a safety review of one server's tools             bearer token
  *   /oauth/start/     before the provider: where you are going      flow id (in the URL)
  *   /oauth/callback   the provider's redirect                       OAuth state
  *   /oauth/done/      the sign-in's result page                     flow id
@@ -178,6 +180,12 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			const answered = await approvals.answer(approvalMatch[1] as string, body.answer as Answer, body.channel === "cli" ? "cli" : "app");
 			return answered ? json({ ok: true }) : json({ error: "That request is no longer waiting: it was answered, timed out, or cancelled." }, 404);
 		}
+		if (url.pathname === "/api/review" && request.method === "GET") {
+			const config = ctx.currentConfig();
+			const name = url.searchParams.get("server") ?? "";
+			if (!config.servers[name]) return json({ error: "no such server" }, 404);
+			return json(reviewServer(config, name, ctx.catalog.tools(name)));
+		}
 		if (url.pathname === "/api/log" && request.method === "GET") {
 			return json(ctx.log.recent(Number(url.searchParams.get("limit") ?? 20)));
 		}
@@ -221,7 +229,10 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 				ctx.catalog.tools(name).map((tool) => {
 					const offBy = toolOffBy(config, tool);
 					const decision = decide(config, tool);
+					const { kind, flags } = reviewTool(tool);
 					return {
+						kind,
+						flags,
 						id: tool.id,
 						name: tool.name,
 						...(tool.title ? { title: tool.title } : {}),

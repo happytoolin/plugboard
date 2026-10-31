@@ -44,6 +44,21 @@ app/build.sh --install   # builds, signs ad hoc, installs ~/Applications/Plugboa
 - **Menu bar:** every server with its icon and status. Settings (⌘,) has **Show in Dock**: turn
   it off and Plugboard lives in the menu bar only.
 
+## Safety review
+
+Every server gets a review of its tools, with no AI involved: what the server's labels say
+(reads only, changes data, can delete, no label), and what labels miss:
+
+- tools that run any code, SQL, or command, or make any API request, whatever their label;
+- tools whose names suggest they reveal or change secrets;
+- labels that disagree with the tool's name.
+
+`plug add` prints a one-line review once the tools load. `plug review [server]` shows the
+details and suggestions, and `plug review <server> --apply` applies them. Suggestions only
+make things stricter (ask before a tool runs), and never touch a tool you set a rule for. In
+the app, each server's page has a **Safety review** section with an Apply button per suggestion,
+and adding a server opens its page.
+
 ## Approvals
 
 When a call needs your answer (a tool that changes data, a tool on a server you marked read-only

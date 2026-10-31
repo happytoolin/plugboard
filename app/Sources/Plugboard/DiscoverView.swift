@@ -291,6 +291,9 @@ private struct DiscoverAddSheet: View {
 		}
 		await store.update()
 		dismiss()
+		// Open the new server's page: its safety review is the first thing to see.
+		store.section = .servers
+		store.serverPath = [name]
 		// A remote that wants OAuth shows up as needing sign-in: start it now.
 		if let added = store.servers.first(where: { $0.name == name }), added.canSignIn { await store.signIn(name) }
 	}

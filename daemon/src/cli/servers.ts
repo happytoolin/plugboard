@@ -1,5 +1,6 @@
 import { parseDuration } from "../config/validate.ts";
 import { removeServer, setServer } from "../config/file.ts";
+import { reviewServer } from "../policy/review.ts";
 import { vault } from "../secrets/vault.ts";
 import { PB } from "../trace/semconv.ts";
 import { inSpan, recordError } from "../trace/telemetry.ts";
@@ -172,7 +173,13 @@ export async function addCommand(ctx: Context, argv: string[]): Promise<number> 
 	const lines = [`${sym.ok()} Added ${c.bold(name)} ${c.dim(`to ${added.path}`)}`];
 	for (const { key, secret } of moved) lines.push(`  ${c.dim(sym.bullet)} ${key}: moved to the vault as \${secret:${secret}}`);
 	if (added.refresh) lines.push(`  ${describeRefresh(added.refresh)}`);
-	emit(ctx, lines.join("\n"), { added: name, path: added.path, entry, movedSecrets: moved, refresh: added.refresh });
+	// A first safety review, as soon as the tools are known.
+	const review = added.refresh?.ok ? reviewServer(ctx.currentConfig(), name, ctx.catalog.tools(name)) : undefined;
+	if (review?.total) {
+		lines.push(`  ${c.dim("review:")} ${review.summary}`);
+		if (review.suggestions.length) lines.push(`  ${hint(`plug review ${name}  ${c.dim(`(${plural(review.suggestions.length, "suggestion")})`)}`)}`);
+	}
+	emit(ctx, lines.join("\n"), { added: name, path: added.path, entry, movedSecrets: moved, refresh: added.refresh, ...(review ? { review } : {}) });
 	return 0;
 }
 

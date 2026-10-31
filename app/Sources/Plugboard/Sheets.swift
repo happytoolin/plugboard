@@ -125,6 +125,9 @@ struct AddServerSheet: View {
 			return
 		}
 		dismiss()
+		// Open the new server's page: its safety review is the first thing to see.
+		store.section = .servers
+		store.serverPath = [name]
 		if kind == .remote && signIn { await store.signIn(name) }
 	}
 

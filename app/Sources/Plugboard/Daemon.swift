@@ -116,14 +116,36 @@ struct ToolInfo: Decodable, Identifiable, Sendable {
 	let policy: Decision
 	/// The level of a rule naming exactly this tool, if there is one.
 	let rule: String?
+	/// From the safety review: what the labels say, and what they miss.
+	let kind: String?
+	let flags: [Flag]?
 
 	struct Decision: Decodable, Sendable {
 		let level: String
 		let reason: String
 	}
 
+	struct Flag: Decodable, Sendable, Hashable {
+		/// anything, secrets, or label.
+		let type: String
+		let text: String
+	}
+
 	var readOnly: Bool { annotations?["readOnlyHint"] == .bool(true) }
 	var destructive: Bool { annotations?["destructiveHint"] == .bool(true) }
+}
+
+/// A safety review of one server's tools (`/api/review`).
+struct ServerReview: Decodable, Sendable {
+	let total: Int
+	let summary: String
+	let suggestions: [Suggestion]
+
+	/// Only ever stricter: ask before a tool runs.
+	struct Suggestion: Decodable, Identifiable, Sendable {
+		let id: String
+		let text: String
+	}
 }
 
 /// Span attributes and event payloads: whatever JSON the daemon recorded.
