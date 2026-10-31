@@ -62,7 +62,7 @@ struct MenuBarMenu: View {
 	var body: some View {
 		switch store.daemon {
 		case .online:
-			Text("\(store.readyServers.count) of \(store.enabledServers.count) servers ready · \(store.connectedAgents.count) agents")
+			Text("\(store.readyServers.count) of \(plural(store.enabledServers.count, "server")) ready · \(plural(store.connectedAgents.count, "agent"))")
 		case .offline:
 			Text("Plugboard isn't running")
 			Button("Start Plugboard") { Task { await store.startDaemon() } }
@@ -77,7 +77,7 @@ struct MenuBarMenu: View {
 				}
 			} else {
 				Button { show(.servers, highlight: server.name) } label: {
-					Label { Text("\(server.name) — \(server.tools.map { "\($0) tools" } ?? server.statusText)") } icon: { Image(nsImage: menuIcon(server)) }
+					Label { Text("\(server.name) — \(server.tools.map { plural($0, "tool") } ?? server.statusText)") } icon: { Image(nsImage: menuIcon(server)) }
 				}
 			}
 		}
@@ -98,7 +98,7 @@ struct MenuBarMenu: View {
 
 	private func show(_ section: Page, highlight: String? = nil) {
 		store.section = section
-		store.highlighted = highlight
+		store.highlight(highlight)
 		openWindow(id: "main")
 		NSApp.activate()
 	}

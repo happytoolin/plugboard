@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import SwiftUI
 
 /// The sections of the main window.
 enum Page: String, CaseIterable, Identifiable {
@@ -55,7 +56,8 @@ final class Store {
 	var alert: String?
 	/// Where the window is: the sidebar selection, and a server to point at (after a sign-in).
 	var section: Page? = ProcessInfo.processInfo.environment["PLUGBOARD_SECTION"].flatMap { Page(rawValue: $0.capitalized) } ?? .servers
-	var highlighted: String?
+	/// A server row to point at for a moment (after a sign-in, or picked in the menu bar).
+	private(set) var highlighted: String?
 	/// The server page open on top of the list, if any (PLUGBOARD_SERVER opens one at launch).
 	var serverPath: [String] = ProcessInfo.processInfo.environment["PLUGBOARD_SERVER"].map { [$0] } ?? []
 
@@ -88,9 +90,19 @@ final class Store {
 		}
 		do {
 			let status: DaemonStatus = try await client.get("api/status")
-			servers = status.servers
+			// A server that changes group (signed in, turned off) moves there instead of jumping.
+			if servers.isEmpty || servers == status.servers {
+				servers = status.servers
+			} else {
+				withAnimation(Motion.standard) { servers = status.servers }
+			}
 			if let policy = status.policy { policyDefault = policy.level }
-			activity = try await client.get("api/log", query: [URLQueryItem(name: "limit", value: "50")])
+			let runs: [Execution] = try await client.get("api/log", query: [URLQueryItem(name: "limit", value: "50")])
+			if let newest = runs.first, !activity.isEmpty, newest.id != activity.first?.id {
+				withAnimation(Motion.standard) { activity = runs }
+			} else {
+				activity = runs
+			}
 			daemon = .online(version: status.version)
 			for server in servers where !iconsAsked.contains(server.name) {
 				iconsAsked.insert(server.name)
@@ -287,14 +299,26 @@ final class Store {
 		return result.ok ? nil : result.message
 	}
 
+	/// Tint a server's row, then fade the tint out, like a search result flashing in Xcode.
+	func highlight(_ name: String?) {
+		highlighted = name
+		guard let name else { return }
+		Task {
+			try? await Task.sleep(for: .seconds(1.6))
+			guard highlighted == name else { return }
+			withAnimation(Motion.reduceMotion ? nil : .easeOut(duration: 0.5)) { highlighted = nil }
+		}
+	}
+
 	/// plugboard://servers/<name>, from the sign-in result page.
 	func open(_ url: URL) {
 		guard url.scheme == "plugboard" else { return }
 		if url.host() == "servers" {
 			section = .servers
-			highlighted = url.pathComponents.dropFirst().first
+			let name = url.pathComponents.dropFirst().first
+			highlight(name)
 			// Back from a sign-in: open that server's page.
-			if let name = highlighted { serverPath = [name] }
+			if let name { serverPath = [name] }
 		} else if url.host() == "activity" {
 			section = .activity
 		}

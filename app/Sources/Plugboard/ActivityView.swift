@@ -28,9 +28,9 @@ struct ActivityView: View {
 		let calls = runs.reduce(0) { $0 + $1.calls.count }
 		let failed = runs.reduce(0) { $0 + $1.failedCalls } + runs.filter { !$0.ok }.count
 		return HStack(spacing: 12) {
-			SummaryTile(value: "\(runs.count)", label: "Recent runs", symbol: "play.circle.fill", color: .blue)
-			SummaryTile(value: "\(calls)", label: "Tool calls", symbol: "wrench.and.screwdriver.fill", color: .purple)
-			SummaryTile(value: "\(failed)", label: "Failures", symbol: "xmark.octagon.fill", color: failed > 0 ? .red : .secondary)
+			SummaryTile(value: runs.count, label: "Recent runs", symbol: "play.fill", color: .blue)
+			SummaryTile(value: calls, label: "Tool calls", symbol: "wrench.adjustable.fill", color: .purple)
+			SummaryTile(value: failed, label: "Failures", symbol: "xmark", color: failed > 0 ? .red : .gray)
 		}
 	}
 }
@@ -48,7 +48,7 @@ struct RunRow: View {
 	var body: some View {
 		VStack(alignment: .leading, spacing: 10) {
 			Button {
-				withAnimation(.snappy) { expanded.toggle() }
+				withAnimation(Motion.standard) { expanded.toggle() }
 			} label: {
 				header.contentShape(Rectangle())
 			}
@@ -85,7 +85,7 @@ struct RunRow: View {
 					Chip(text: run.client, symbol: "sparkles", color: .purple)
 					Text(run.date, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
 					Text("·").foregroundStyle(.tertiary)
-					Text("\(run.calls.count) \(run.calls.count == 1 ? "call" : "calls")").font(.caption).foregroundStyle(.secondary)
+					Text(plural(run.calls.count, "call")).font(.caption).foregroundStyle(.secondary)
 					if run.failedCalls > 0 { Text("\(run.failedCalls) failed").font(.caption.weight(.medium)).foregroundStyle(.red) }
 				}
 				if !run.calls.isEmpty {
@@ -144,11 +144,11 @@ struct RunDetail: View {
 					.background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
 			}
 			let lines = run.code.split(separator: "\n").count
-			Collapsible("Script", detail: "\(lines) \(lines == 1 ? "line" : "lines")") {
+			Collapsible("Script", detail: plural(lines, "line")) {
 				CodeBlock(text: run.code)
 			}
 			if let output = run.outputPreview, !output.isEmpty {
-				Collapsible("What the agent saw", detail: "\(output.count) characters") {
+				Collapsible("What the agent saw", detail: plural(output.count, "character")) {
 					CodeBlock(text: output)
 				}
 			}
@@ -354,7 +354,7 @@ private struct TraceItemView: View {
 		let duration = span.duration_us ?? 0
 		return Button {
 			guard openable else { return }
-			withAnimation(.snappy) {
+			withAnimation(Motion.standard) {
 				if isOpen { expanded.remove(span.id) } else { expanded.insert(span.id) }
 			}
 		} label: {

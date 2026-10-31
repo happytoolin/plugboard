@@ -36,9 +36,9 @@ struct AgentsView: View {
 
 	private var intro: some View {
 		HStack(spacing: 12) {
-			SummaryTile(value: "\(store.connectedAgents.count)", label: "Connected", symbol: "link.circle.fill", color: .purple)
-			SummaryTile(value: "\(store.agents.filter(\.present).count)", label: "Installed", symbol: "app.badge.checkmark.fill", color: .blue)
-			SummaryTile(value: "\(store.readyServers.count)", label: "Servers they share", symbol: "server.rack", color: .green)
+			SummaryTile(value: store.connectedAgents.count, label: "Connected", symbol: "link", color: .purple)
+			SummaryTile(value: store.agents.filter(\.present).count, label: "Installed", symbol: "app.badge.checkmark.fill", color: .blue)
+			SummaryTile(value: store.readyServers.count, label: "Servers they share", symbol: "server.rack", color: .green)
 		}
 	}
 }

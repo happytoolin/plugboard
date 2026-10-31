@@ -112,7 +112,7 @@ private struct DiscoverCard: View {
 			HStack(alignment: .top, spacing: 12) {
 				RegistryIcon(entry: entry, size: 44)
 				VStack(alignment: .leading, spacing: 2) {
-					Text(entry.title).font(.headline).lineLimit(1)
+					Text(entry.title).font(.headline).lineLimit(1).help(entry.title)
 					HStack(spacing: 4) {
 						if entry.official { Image(systemName: "checkmark.seal.fill").foregroundStyle(.blue) }
 						Text(entry.publisher).lineLimit(1)
@@ -126,6 +126,7 @@ private struct DiscoverCard: View {
 				.font(.callout)
 				.foregroundStyle(.secondary)
 				.lineLimit(3, reservesSpace: true)
+				.help(entry.description)
 			HStack(spacing: 6) {
 				Chip(text: entry.install.kind == "remote" ? "Remote" : (entry.install.registryType ?? "Local"), symbol: entry.install.kind == "remote" ? "globe" : "shippingbox")
 				if entry.install.inputs.contains(where: { $0.required && $0.secret }) { Chip(text: "Needs a key", symbol: "key.fill") }
@@ -163,11 +164,11 @@ private struct RegistryIcon: View {
 
 	var body: some View {
 		if let image = store.siteIcons[key] {
-			Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit).padding(size * 0.12).background(.white)
+			Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit).padding(size * 0.12).frame(width: size, height: size).background(.white)
 				.frame(width: size, height: size)
 				.clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
 		} else if let icon = entry.icon, icon.hasPrefix("data:"), let data = dataURI(icon), let image = NSImage(data: data) {
-			Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).padding(size * 0.12).background(.white)
+			Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).padding(size * 0.12).frame(width: size, height: size).background(.white)
 				.frame(width: size, height: size)
 				.clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
 		} else {

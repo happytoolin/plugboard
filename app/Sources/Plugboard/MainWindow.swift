@@ -32,7 +32,9 @@ struct MainWindow: View {
 				Button {
 					Task { await store.refresh() }
 				} label: {
+					// Turns while the refresh runs: the button says it heard you.
 					Label("Refresh", systemImage: "arrow.clockwise")
+						.symbolEffect(.rotate, options: .repeat(.continuous), isActive: store.refreshing && !Motion.reduceMotion)
 				}
 				.help("Reconnect and reload every server’s tools")
 				.disabled(store.daemon == .offline || store.refreshing)
@@ -53,15 +55,16 @@ struct MainWindow: View {
 		}
 	}
 
+	/// The daemon's state, plain at the foot of the sidebar (no card on the sidebar's material).
 	private var daemonFooter: some View {
 		HStack(spacing: 8) {
 			Circle()
 				.fill(store.daemon == .offline ? Color.secondary : .green)
-				.frame(width: 8, height: 8)
+				.frame(width: 7, height: 7)
 			VStack(alignment: .leading, spacing: 0) {
 				switch store.daemon {
 				case let .online(version):
-					Text("Running").font(.caption.weight(.medium))
+					Text("Plugboard is running").font(.caption.weight(.medium))
 					Text("v\(version) · port \(String(store.endpoint?.port ?? 4777))").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
 				case .offline:
 					Text("Not running").font(.caption.weight(.medium))
@@ -70,11 +73,9 @@ struct MainWindow: View {
 				}
 			}
 			Spacer()
-			if store.refreshing { ProgressView().controlSize(.mini) }
 		}
-		.padding(10)
-		.background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
-		.padding(10)
+		.padding(.horizontal, 18)
+		.padding(.vertical, 12)
 	}
 }
 

@@ -13,6 +13,11 @@ import SwiftUI
 			settings.title = "Settings"
 			settings.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
 			settings.orderFront(nil)
+			// PLUGBOARD_SNAPSHOT_HEIGHT=<points> makes the main window taller, to see below the fold.
+			if let height = ProcessInfo.processInfo.environment["PLUGBOARD_SNAPSHOT_HEIGHT"].flatMap(Double.init),
+			   let main = NSApp.windows.first(where: { $0.isVisible && $0 !== settings && $0.frame.width > 100 }) {
+				main.setFrame(NSRect(x: main.frame.minX, y: main.frame.maxY - height, width: main.frame.width, height: height), display: true)
+			}
 			try? await Task.sleep(for: .seconds(1))
 			for (index, window) in NSApp.windows.enumerated() where window.isVisible && window.frame.width > 100 {
 				guard let view = window.contentView?.superview ?? window.contentView,

@@ -63,10 +63,10 @@ struct ServersView: View {
 
 	private var header: some View {
 		HStack(spacing: 12) {
-			SummaryTile(value: "\(store.readyServers.count)", label: "Ready", symbol: "checkmark.circle.fill", color: .green)
-			SummaryTile(value: "\(store.needsUser.count)", label: "To fix", symbol: "exclamationmark.circle.fill", color: store.needsUser.isEmpty ? .secondary : .orange)
-			SummaryTile(value: "\(store.readyServers.compactMap(\.tools).reduce(0, +))", label: "Tools", symbol: "wrench.and.screwdriver.fill", color: .blue)
-			SummaryTile(value: "\(store.connectedAgents.count)", label: store.connectedAgents.count == 1 ? "Agent" : "Agents", symbol: "sparkles", color: .purple)
+			SummaryTile(value: store.readyServers.count, label: "Ready", symbol: "checkmark", color: .green)
+			SummaryTile(value: store.needsUser.count, label: "To fix", symbol: "exclamationmark", color: store.needsUser.isEmpty ? .gray : .orange)
+			SummaryTile(value: store.readyServers.compactMap(\.tools).reduce(0, +), label: "Tools", symbol: "wrench.adjustable.fill", color: .blue)
+			SummaryTile(value: store.connectedAgents.count, label: store.connectedAgents.count == 1 ? "Agent" : "Agents", symbol: "sparkles", color: .purple)
 		}
 	}
 
@@ -91,35 +91,36 @@ struct ServerRow: View {
 
 	var body: some View {
 		HStack(spacing: 12) {
-			ServerIcon(name: server.name, kind: server.kind, size: 34)
-			VStack(alignment: .leading, spacing: 3) {
-				HStack(spacing: 6) {
-					Text(server.name).font(.headline)
+			ServerIcon(name: server.name, kind: server.kind, size: 36)
+			VStack(alignment: .leading, spacing: 2) {
+				HStack(spacing: 5) {
+					Text(server.name).font(.headline).lineLimit(1)
 					if server.readOnly {
-						Chip(text: "Read-only", symbol: "lock.fill", color: .blue)
-							.help("Agents can only run tools the server marks read-only")
+						Image(systemName: "lock.fill")
+							.font(.caption)
+							.foregroundStyle(.secondary)
+							.help("Read-only: agents can only run tools the server marks read-only")
 					}
 				}
-				Text(server.subtitle)
-					.font(.callout)
-					.foregroundStyle(.secondary)
-					.lineLimit(1)
+				if let note = server.note, !note.isEmpty {
+					Text(note).foregroundStyle(.secondary).lineLimit(1).help(note)
+				}
 				HStack(spacing: 6) {
-					StatusPill(text: server.enabled ? server.statusText : "Off", color: server.enabled ? server.color : .secondary)
-					if let tools = server.tools, tools > 0 {
-						let off = server.toolsOff ?? 0
-						Chip(text: off > 0 ? "\(tools - off) of \(tools) tools" : "\(tools) tools", symbol: "wrench.adjustable")
+					StatusLabel(text: server.enabled ? server.statusText : "Off", color: server.enabled ? server.color : .secondary, prominent: server.needsUser || server.status == "error")
+					if let detail {
+						Text("·").foregroundStyle(.tertiary)
+						Text(detail).foregroundStyle(.secondary).lineLimit(1).help(detail)
 					}
-					if let era = server.era { Chip(text: era.protocolVersion, symbol: era.era == "modern" ? "bolt.fill" : "clock.arrow.circlepath") }
-					Chip(text: server.kind == "stdio" ? "Local" : "Remote", symbol: server.kind == "stdio" ? "desktopcomputer" : "globe")
 				}
 			}
-			Spacer()
+			.font(.callout)
+			Spacer(minLength: 12)
 			action
 		}
-		.padding(.vertical, 6)
+		.padding(.vertical, 5)
 		.opacity(server.enabled ? 1 : 0.55)
-		.listRowBackground(store.highlighted == server.name ? Color.accentColor.opacity(0.12) : nil)
+		.animation(Motion.quick, value: server.enabled)
+		.listRowBackground(store.highlighted == server.name ? Color.accentColor.opacity(0.15) : nil)
 		.contextMenu {
 			if server.canSignIn { Button("Sign In…") { Task { await store.signIn(server.name) } } }
 			Button(server.enabled ? "Turn Off" : "Turn On") { Task { await store.setEnabled(server.name, !server.enabled) } }
@@ -140,6 +141,16 @@ struct ServerRow: View {
 		}
 	}
 
+	/// After the status: what went wrong when the status alone does not say, else the tool count.
+	private var detail: String? {
+		if server.enabled, ["error", "needs-secret"].contains(server.status), let message = server.message, !message.isEmpty {
+			return message.prefix(1).uppercased() + message.dropFirst()
+		}
+		guard let tools = server.tools, tools > 0 else { return server.kind == "stdio" ? "Local" : nil }
+		let off = server.toolsOff ?? 0
+		return off > 0 ? "\((tools - off).formatted()) of \(plural(tools, "tool")) on" : plural(tools, "tool")
+	}
+
 	private func nextAccountName() -> String {
 		let base = server.name.replacing(/-\d+$/, with: "")
 		var n = 2
@@ -151,8 +162,9 @@ struct ServerRow: View {
 		if store.signingIn.contains(server.name) {
 			HStack(spacing: 8) {
 				ProgressView().controlSize(.small)
-				Text("Waiting for the browser…").foregroundStyle(.secondary)
+				Text("Waiting for the browser…").font(.callout).foregroundStyle(.secondary)
 			}
+			.transition(.opacity)
 		} else if server.canSignIn {
 			Button(server.status == "auth-expired" ? "Sign In Again" : "Sign In") {
 				Task { await store.signIn(server.name) }

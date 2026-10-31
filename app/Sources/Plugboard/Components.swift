@@ -1,5 +1,22 @@
 import SwiftUI
 
+/// The app's motion, in one place. Springs without bounce: nothing here is thrown, so nothing
+/// overshoots (Apple's default for interface motion: damping 1, response about 0.3 s). With Reduce
+/// Motion on, layout changes happen at once and only short fades remain.
+@MainActor enum Motion {
+	/// Sections opening and closing, rows moving between groups.
+	static var standard: Animation? { reduceMotion ? nil : .smooth(duration: 0.3) }
+	/// Small changes in place: a status, a count, a row dimming.
+	static var quick: Animation { reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.2) }
+
+	static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+}
+
+/// "1 tool", "1,284 tools".
+func plural(_ count: Int, _ one: String, _ many: String? = nil) -> String {
+	"\(count.formatted()) \(count == 1 ? one : many ?? one + "s")"
+}
+
 /// A server's icon: its own (from the daemon), else a monogram on a color of its own, else a symbol.
 struct ServerIcon: View {
 	@Environment(Store.self) private var store
@@ -15,6 +32,7 @@ struct ServerIcon: View {
 					.interpolation(.high)
 					.aspectRatio(contentMode: .fit)
 					.padding(size * 0.12)
+					.frame(maxWidth: .infinity, maxHeight: .infinity)
 					.background(.white)
 			} else if kind == "stdio" {
 				Image(systemName: "terminal.fill")
@@ -40,6 +58,25 @@ struct ServerIcon: View {
 		let palette: [Color] = [.blue, .purple, .pink, .orange, .teal, .indigo, .mint, .cyan]
 		let hash = name.unicodeScalars.reduce(5381) { ($0 &* 33) &+ Int($1.value) }
 		return palette[abs(hash) % palette.count]
+	}
+}
+
+/// A status as a dot and a word, the way Mail and Settings show one. The word takes the color only
+/// when the user has to act; otherwise it stays quiet.
+struct StatusLabel: View {
+	let text: String
+	let color: Color
+	var prominent = false
+
+	var body: some View {
+		HStack(spacing: 5) {
+			Circle().fill(color).frame(width: 7, height: 7)
+			Text(text)
+				.foregroundStyle(prominent ? color : Color.secondary)
+				.fontWeight(prominent ? .medium : .regular)
+				.contentTransition(.interpolate)
+		}
+		.animation(Motion.quick, value: text)
 	}
 }
 
@@ -79,28 +116,37 @@ struct Chip: View {
 	}
 }
 
-/// A big number with a label, for the top of a page.
+/// A count with a label for the top of a page, laid out like the tiles in Reminders: a glyph in a
+/// colored circle, the number across from it, the label below. Numbers roll when they change.
 struct SummaryTile: View {
-	let value: String
+	let value: Int
 	let label: String
 	let symbol: String
 	let color: Color
 
 	var body: some View {
-		HStack(spacing: 12) {
-			Image(systemName: symbol)
-				.font(.title2)
-				.foregroundStyle(color)
-				.frame(width: 36, height: 36)
-				.background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-			VStack(alignment: .leading, spacing: 0) {
-				Text(value).font(.title2.weight(.semibold)).monospacedDigit()
-				Text(label).font(.callout).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+		VStack(alignment: .leading, spacing: 6) {
+			HStack(alignment: .top) {
+				Image(systemName: symbol)
+					.font(.system(size: 13, weight: .bold))
+					.foregroundStyle(.white)
+					.frame(width: 28, height: 28)
+					.background(color.gradient, in: Circle())
+				Spacer(minLength: 8)
+				Text(value, format: .number)
+					.font(.system(.title, design: .rounded, weight: .bold))
+					.monospacedDigit()
+					.contentTransition(.numericText(value: Double(value)))
+					.animation(Motion.quick, value: value)
 			}
-			Spacer(minLength: 0)
+			Text(label)
+				.font(.callout.weight(.semibold))
+				.foregroundStyle(.secondary)
+				.lineLimit(1)
 		}
-		.padding(12)
-		.background(.background.secondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+		.padding(.horizontal, 12)
+		.padding(.vertical, 10)
+		.background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 	}
 }
 
@@ -121,7 +167,7 @@ struct Collapsible<Content: View>: View {
 	var body: some View {
 		VStack(alignment: .leading, spacing: 6) {
 			Button {
-				withAnimation(.snappy) { open.toggle() }
+				withAnimation(Motion.standard) { open.toggle() }
 			} label: {
 				HStack(spacing: 6) {
 					Image(systemName: "chevron.right")
