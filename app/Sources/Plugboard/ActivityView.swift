@@ -8,10 +8,9 @@ struct ActivityView: View {
 	var body: some View {
 		Group {
 			if store.activity.isEmpty {
-				ContentUnavailableView("Nothing has run yet", systemImage: "waveform.path.ecg", description: Text("Scripts and calls from your agents show up here, step by step."))
+				ContentUnavailableView("Nothing has run yet", systemImage: "waveform.path.ecg")
 			} else {
 				List {
-					header.listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 16))
 					ForEach(Array(store.activity.enumerated()), id: \.element.id) { index, run in
 						// PLUGBOARD_EXPAND opens the first run (for snapshots of the detail).
 						RunRow(run: run, startExpanded: index == 0 && ProcessInfo.processInfo.environment["PLUGBOARD_EXPAND"] != nil)
@@ -21,17 +20,6 @@ struct ActivityView: View {
 			}
 		}
 		.navigationTitle("Activity")
-	}
-
-	private var header: some View {
-		let runs = store.activity
-		let calls = runs.reduce(0) { $0 + $1.calls.count }
-		let failed = runs.reduce(0) { $0 + $1.failedCalls } + runs.filter { !$0.ok }.count
-		return HStack(spacing: 12) {
-			SummaryTile(value: runs.count, label: "Recent runs", symbol: "play.fill", color: .blue)
-			SummaryTile(value: calls, label: "Tool calls", symbol: "wrench.adjustable.fill", color: .purple)
-			SummaryTile(value: failed, label: "Failures", symbol: "xmark", color: failed > 0 ? .red : .gray)
-		}
 	}
 }
 
@@ -148,17 +136,15 @@ struct RunDetail: View {
 				CodeBlock(text: run.code)
 			}
 			if let output = run.outputPreview, !output.isEmpty {
-				Collapsible("What the agent saw", detail: plural(output.count, "character")) {
+				Collapsible("Output", detail: plural(output.count, "character")) {
 					CodeBlock(text: output)
 				}
 			}
 			if let traceId = run.traceId {
 				HStack {
-					Text("Steps").font(.headline)
-					Text("click a step for its arguments and result").font(.caption).foregroundStyle(.secondary)
+					Text("Steps").font(.headline).help("Click a step for its arguments and result.")
 					Spacer()
-					Text("All spans").font(.caption).foregroundStyle(.secondary)
-					Toggle("All spans", isOn: $showAll).toggleStyle(.switch).controlSize(.mini).labelsHidden()
+					Toggle("All spans", isOn: $showAll).toggleStyle(.switch).controlSize(.mini).font(.caption).foregroundStyle(.secondary)
 						.help("Also show the agent bridge, the HTTP request, and the MCP request around the script")
 				}
 				if let trace = store.traces[traceId] {
@@ -167,7 +153,7 @@ struct RunDetail: View {
 					ProgressView().controlSize(.small).task { await store.loadTrace(traceId) }
 				}
 			} else {
-				Text("This run happened before tracing was on, so its steps were not recorded.").font(.callout).foregroundStyle(.secondary)
+				Text("No steps recorded.").font(.callout).foregroundStyle(.secondary).help("This run happened before tracing was on.")
 			}
 		}
 	}

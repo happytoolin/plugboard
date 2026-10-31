@@ -7,7 +7,6 @@ struct AgentsView: View {
 
 	var body: some View {
 		List {
-			intro.listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 16))
 			SwiftUI.Section("Your agents") {
 				ForEach(store.agents) { AgentRow(agent: $0) }
 				if store.agents.isEmpty { Text("Looking for agents…").foregroundStyle(.secondary) }
@@ -15,29 +14,18 @@ struct AgentsView: View {
 			SwiftUI.Section {
 				ConnectDetail(label: "Command", detail: "A stdio server named “plugboard”", value: store.agentCommand.joined(separator: " "))
 				if let endpoint = store.endpoint, let token = store.agentToken {
-					ConnectDetail(label: "Server URL", detail: "For clients that connect over HTTP", value: endpoint.absoluteString)
-					ConnectDetail(label: "Header", detail: "Sent with the URL", value: "Authorization: Bearer \(token)", shown: "Authorization: Bearer ••••••••")
-					ConnectDetail(label: "URL with key", detail: "For clients that only take a URL", value: "\(endpoint.absoluteString)/\(token)", shown: "\(endpoint.absoluteString)/••••••••")
+					ConnectDetail(label: "URL", detail: "For clients that connect over HTTP", value: endpoint.absoluteString)
+					ConnectDetail(label: "Header", detail: "Sent with the URL. The key works like a password.", value: "Authorization: Bearer \(token)", shown: "Authorization: Bearer ••••••••")
+					ConnectDetail(label: "URL with key", detail: "For clients that only take a URL. The key works like a password.", value: "\(endpoint.absoluteString)/\(token)", shown: "\(endpoint.absoluteString)/••••••••")
 				}
 			} header: {
-				Text("Any other MCP client")
-			} footer: {
-				Text("The key works like a password: only this Mac can use it, and only while Plugboard runs. Claude’s custom connectors reach servers over the internet, so for Claude Desktop use its button above.")
-					.font(.callout)
-					.foregroundStyle(.secondary)
+				Text("Other clients")
+					.help("Only this Mac can use these, while Plugboard runs. Claude’s custom connectors reach servers over the internet, so for Claude Desktop use its button above.")
 			}
 		}
 		.listStyle(.inset)
 		.navigationTitle("Agents")
 		.task { await store.loadAgents() }
-	}
-
-	private var intro: some View {
-		HStack(spacing: 12) {
-			SummaryTile(value: store.connectedAgents.count, label: "Connected", symbol: "link", color: .purple)
-			SummaryTile(value: store.agents.filter(\.present).count, label: "Installed", symbol: "app.badge.checkmark.fill", color: .blue)
-			SummaryTile(value: store.readyServers.count, label: "Servers they share", symbol: "server.rack", color: .green)
-		}
 	}
 }
 
@@ -46,19 +34,10 @@ struct AgentRow: View {
 	let agent: AgentClient
 	@State private var confirmingRestart = false
 
-	private var subtitle: String {
-		if !agent.present { return "Not installed" }
-		if agent.needsRestart == true { return "Added. It loads Plugboard the next time it starts." }
-		return agent.connected ? "Uses Plugboard for its MCP servers" : "Installed, not using Plugboard yet"
-	}
-
 	var body: some View {
 		HStack(spacing: 12) {
-			AgentIcon(id: agent.id, size: 34)
-			VStack(alignment: .leading, spacing: 3) {
-				Text(agent.label).font(.headline)
-				Text(subtitle).font(.callout).foregroundStyle(.secondary)
-			}
+			AgentIcon(id: agent.id, size: 30)
+			Text(agent.label).font(.headline)
 			Spacer()
 			if store.busyAgents.contains(agent.id) {
 				ProgressView().controlSize(.small)
@@ -76,7 +55,7 @@ struct AgentRow: View {
 				StatusPill(text: "Not installed", color: .secondary)
 			}
 		}
-		.padding(.vertical, 6)
+		.padding(.vertical, 4)
 		.opacity(agent.present ? 1 : 0.6)
 		.confirmationDialog("Restart \(agent.label)?", isPresented: $confirmingRestart) {
 			Button("Restart") { Task { await store.restartAgent(agent) } }
@@ -96,11 +75,9 @@ private struct ConnectDetail: View {
 
 	var body: some View {
 		HStack(alignment: .firstTextBaseline, spacing: 12) {
-			VStack(alignment: .leading, spacing: 2) {
-				Text(label)
-				Text(detail).font(.caption).foregroundStyle(.secondary)
-			}
-			.frame(width: 180, alignment: .leading)
+			Text(label)
+				.frame(width: 110, alignment: .leading)
+				.help(detail)
 			Text(shown ?? value)
 				.font(.callout.monospaced())
 				.lineLimit(1)

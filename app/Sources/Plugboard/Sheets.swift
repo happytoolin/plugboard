@@ -40,7 +40,6 @@ struct AddServerSheet: View {
 				Image(systemName: "plus.circle.fill").font(.system(size: 30)).foregroundStyle(.tint)
 				VStack(alignment: .leading) {
 					Text("Add an MCP server").font(.title3.weight(.semibold))
-					Text("Every connected agent gets its tools through Plugboard.").font(.callout).foregroundStyle(.secondary)
 				}
 			}
 			Picker("", selection: $kind) {
@@ -82,7 +81,7 @@ struct AddServerSheet: View {
 					.textSelection(.enabled)
 			}
 			HStack {
-				if kind == .json { Text("Keys in the JSON are moved into Plugboard’s vault.").font(.caption).foregroundStyle(.secondary) }
+				if kind == .json { Text("Keys go to Plugboard’s vault.").font(.caption).foregroundStyle(.secondary) }
 				Spacer()
 				Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
 				Button(adding ? "Adding…" : "Add Server") { Task { await add() } }
@@ -179,7 +178,7 @@ struct ImportSheet: View {
 				Image(systemName: "square.and.arrow.down.on.square.fill").font(.system(size: 28)).foregroundStyle(.tint)
 				VStack(alignment: .leading) {
 					Text("Import from your agents").font(.title3.weight(.semibold))
-					Text("MCP servers already set up in Claude Code, Cursor, Codex, Claude Desktop, and others. Their keys move into Plugboard’s vault.").font(.callout).foregroundStyle(.secondary)
+					Text("From Claude Code, Cursor, Codex, and others. Keys go to the vault.").font(.callout).foregroundStyle(.secondary)
 				}
 			}
 			Group {

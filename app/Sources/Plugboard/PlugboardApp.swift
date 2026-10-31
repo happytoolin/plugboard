@@ -148,20 +148,17 @@ struct SettingsView: View {
 				Toggle("Show in Dock", isOn: $showInDock).disabled(showInDock && !showInMenuBar)
 				Toggle("Show in menu bar", isOn: $showInMenuBar).disabled(showInMenuBar && !showInDock)
 				Toggle("Open at login", isOn: $openAtLogin)
-			} footer: {
-				Text("Without the Dock icon, Plugboard lives in the menu bar.")
 			}
 			Section {
-				Picker("When an agent calls a tool", selection: Binding(get: { store.policyDefault }, set: { level in Task { await store.setDefaultPolicy(level) } })) {
+				Picker("Tools without a rule", selection: Binding(get: { store.policyDefault }, set: { level in Task { await store.setDefaultPolicy(level) } })) {
 					Text("Follow the tool’s hints").tag("auto")
 					Text("Allow").tag("allow")
 					Text("Ask first").tag("ask")
 					Text("Block").tag("deny")
 				}
+				.help("Hints: tools that only read are allowed, and ones that change data ask. A call that asks waits for you in a panel and is denied after 2 minutes. Set single tools on each server’s page.")
 			} header: {
 				Text("Approvals")
-			} footer: {
-				Text("For tools without a rule of their own. Hints: tools that only read are allowed, and ones that change data ask. A call that asks waits for you in a Plugboard panel and is denied after 2 minutes without an answer. Set single tools on each server’s page.")
 			}
 			Section("Daemon") {
 				LabeledContent("Status") {

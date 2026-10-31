@@ -57,9 +57,7 @@ struct DiscoverView: View {
 				HStack {
 					VStack(alignment: .leading, spacing: 2) {
 						Text(query.isEmpty ? "Popular servers" : "Results for “\(query)”").font(.title2.weight(.semibold))
-						Text("From the official MCP Registry. A seal means the service published it from its own domain.")
-							.font(.callout)
-							.foregroundStyle(.secondary)
+						Text("From the official MCP Registry").font(.callout).foregroundStyle(.secondary)
 					}
 					Spacer()
 					Toggle("Official only", isOn: $officialOnly).toggleStyle(.switch).controlSize(.small)
@@ -114,7 +112,7 @@ private struct DiscoverCard: View {
 				VStack(alignment: .leading, spacing: 2) {
 					Text(entry.title).font(.headline).lineLimit(1).help(entry.title)
 					HStack(spacing: 4) {
-						if entry.official { Image(systemName: "checkmark.seal.fill").foregroundStyle(.blue) }
+						if entry.official { Image(systemName: "checkmark.seal.fill").foregroundStyle(.blue).help("Published by the service from its own domain") }
 						Text(entry.publisher).lineLimit(1)
 					}
 					.font(.caption)
@@ -125,7 +123,7 @@ private struct DiscoverCard: View {
 			Text(entry.description)
 				.font(.callout)
 				.foregroundStyle(.secondary)
-				.lineLimit(3, reservesSpace: true)
+				.lineLimit(2, reservesSpace: true)
 				.help(entry.description)
 			HStack(spacing: 6) {
 				Chip(text: entry.install.kind == "remote" ? "Remote" : (entry.install.registryType ?? "Local"), symbol: entry.install.kind == "remote" ? "globe" : "shippingbox")
@@ -230,7 +228,7 @@ private struct DiscoverAddSheet: View {
 			}
 			.formStyle(.columns)
 			if entry.install.inputs.contains(where: \.secret) {
-				Text("Keys are saved in Plugboard’s vault, never in the config file.").font(.caption).foregroundStyle(.secondary)
+				Text("Keys go to Plugboard’s vault.").font(.caption).foregroundStyle(.secondary)
 			}
 			if let error {
 				Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).textSelection(.enabled)

@@ -116,40 +116,6 @@ struct Chip: View {
 	}
 }
 
-/// A count with a label for the top of a page, laid out like the tiles in Reminders: a glyph in a
-/// colored circle, the number across from it, the label below. Numbers roll when they change.
-struct SummaryTile: View {
-	let value: Int
-	let label: String
-	let symbol: String
-	let color: Color
-
-	var body: some View {
-		VStack(alignment: .leading, spacing: 6) {
-			HStack(alignment: .top) {
-				Image(systemName: symbol)
-					.font(.system(size: 13, weight: .bold))
-					.foregroundStyle(.white)
-					.frame(width: 28, height: 28)
-					.background(color, in: Circle())
-				Spacer(minLength: 8)
-				Text(value, format: .number)
-					.font(.system(.title, design: .rounded, weight: .bold))
-					.monospacedDigit()
-					.contentTransition(.numericText(value: Double(value)))
-					.animation(Motion.quick, value: value)
-			}
-			Text(label)
-				.font(.callout.weight(.semibold))
-				.foregroundStyle(.secondary)
-				.lineLimit(1)
-		}
-		.padding(.horizontal, 12)
-		.padding(.vertical, 10)
-		.background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-	}
-}
-
 /// A section that opens on click, with the same chevron as the rows around it.
 struct Collapsible<Content: View>: View {
 	let title: String
