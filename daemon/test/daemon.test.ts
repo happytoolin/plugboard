@@ -440,3 +440,24 @@ describe("review prompt", () => {
 		}
 	});
 });
+
+describe("connecting by URL", () => {
+	it("serves MCP at /mcp/<token> for clients that only take a URL, and refuses a wrong key", async () => {
+		const client = new McpClient({ name: "url-only", version: "1", negotiation: "auto" });
+		await client.connect(new StreamableHttpTransport({ url: `${base}/mcp/${token}` }));
+		try {
+			expect((await client.listTools()).map((t) => t.name)).toEqual(["search", "describe", "execute", "call"]);
+		} finally {
+			await client.close();
+		}
+		const wrong = await fetch(`${base}/mcp/not-the-key`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+		expect(wrong.status).toBe(401);
+	});
+
+	it("prints the URL, the header, and the URL with the key", async () => {
+		const out = JSON.parse((await plug("connect", "--url", "--json")).out) as { url: string; headers: { Authorization: string }; urlWithToken: string };
+		expect(out.url).toBe(`${base}/mcp`);
+		expect(out.headers.Authorization).toBe(`Bearer ${token}`);
+		expect(out.urlWithToken).toBe(`${base}/mcp/${token}`);
+	});
+});

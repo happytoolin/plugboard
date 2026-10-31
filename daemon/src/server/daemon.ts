@@ -29,6 +29,7 @@ import { bearerMatches, ensureToken, healthProof } from "./token.ts";
  * The long-running daemon: one upstream pool, catalog, and runner shared by every agent.
  *
  *   /mcp              MCP (Streamable HTTP, both eras)            bearer token
+ *   /mcp/<token>      the same, for clients that only take a URL     the token in the path
  *   /api/health       liveness, used by the CLI to find the daemon  none
  *   /api/status       servers, health, catalog                      bearer token
  *   /api/refresh      reload tool lists                             bearer token
@@ -395,18 +396,27 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 				const browser = await browserPage(url);
 				if (browser) return browser;
 			}
-			if (!bearerMatches(request.headers.get("authorization"), token)) {
-				emitEvent("plugboard.http.unauthorized", { [ATTR_URL_PATH]: url.pathname }, "warn");
+			// /mcp/<token>: the token in the path, for clients that take only a URL. It never reaches a
+			// trace or a log: spans record the path as /mcp/{token}.
+			const keyed = /^\/mcp\/([A-Za-z0-9_-]+)$/.exec(url.pathname);
+			const path = keyed ? "/mcp/{token}" : url.pathname;
+			const authorization = keyed ? `Bearer ${keyed[1]}` : request.headers.get("authorization");
+			if (!bearerMatches(authorization, token)) {
+				emitEvent("plugboard.http.unauthorized", { [ATTR_URL_PATH]: path }, "warn");
 				return json({ error: "Missing or wrong bearer token (see ~/Library/Application Support/Plugboard/token)" }, 401);
+			}
+			if (keyed) {
+				url.pathname = "/mcp";
+				request = new Request(url.href, { method: request.method, headers: request.headers, body: request.body, signal: request.signal, duplex: "half" } as RequestInit);
 			}
 			// One server span per request, continuing the caller's trace (the bridge sends traceparent).
 			const mcpMethod = request.headers.get("mcp-method");
 			return inSpan(
-				`${request.method} ${url.pathname}`,
+				`${request.method} ${path}`,
 				{
 					kind: SpanKind.SERVER,
 					parent: extractContext(request.headers, ROOT_CONTEXT),
-					attributes: { [ATTR_HTTP_REQUEST_METHOD]: request.method, [ATTR_URL_PATH]: url.pathname, ...(mcpMethod ? { [ATTR_MCP_METHOD_NAME]: mcpMethod } : {}) },
+					attributes: { [ATTR_HTTP_REQUEST_METHOD]: request.method, [ATTR_URL_PATH]: path, ...(mcpMethod ? { [ATTR_MCP_METHOD_NAME]: mcpMethod } : {}) },
 				},
 				async (span) => {
 					const response = url.pathname === "/mcp" ? await mcp.fetch(request) : url.pathname.startsWith("/api/") ? await api(request, url) : json({ error: "not found" }, 404);

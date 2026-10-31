@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The agents that use Plugboard: which are connected, a button to connect each, and how any other
-/// MCP client can.
+/// MCP client can, by command or by URL.
 struct AgentsView: View {
 	@Environment(Store.self) private var store
 
@@ -12,21 +12,19 @@ struct AgentsView: View {
 				ForEach(store.agents) { AgentRow(agent: $0) }
 				if store.agents.isEmpty { Text("Looking for agents…").foregroundStyle(.secondary) }
 			}
-			SwiftUI.Section("Any other MCP client") {
-				VStack(alignment: .leading, spacing: 8) {
-					Text("Add a stdio MCP server named “plugboard” that runs:").foregroundStyle(.secondary)
-					HStack {
-						CodeBlock(text: store.agentCommand.joined(separator: " "), maxHeight: 40)
-						Button { copy(store.agentCommand.joined(separator: " ")) } label: { Label("Copy", systemImage: "doc.on.doc") }
-					}
-					if let endpoint = store.endpoint {
-						Text("Clients that speak HTTP can use \(endpoint.absoluteString) with the token in ~/Library/Application Support/Plugboard/token.")
-							.font(.callout)
-							.foregroundStyle(.secondary)
-							.textSelection(.enabled)
-					}
+			SwiftUI.Section {
+				ConnectDetail(label: "Command", detail: "A stdio server named “plugboard”", value: store.agentCommand.joined(separator: " "))
+				if let endpoint = store.endpoint, let token = store.agentToken {
+					ConnectDetail(label: "Server URL", detail: "For clients that connect over HTTP", value: endpoint.absoluteString)
+					ConnectDetail(label: "Header", detail: "Sent with the URL", value: "Authorization: Bearer \(token)", shown: "Authorization: Bearer ••••••••")
+					ConnectDetail(label: "URL with key", detail: "For clients that only take a URL", value: "\(endpoint.absoluteString)/\(token)", shown: "\(endpoint.absoluteString)/••••••••")
 				}
-				.padding(.vertical, 4)
+			} header: {
+				Text("Any other MCP client")
+			} footer: {
+				Text("The key works like a password: only this Mac can use it, and only while Plugboard runs. Claude’s custom connectors reach servers over the internet, so for Claude Desktop use its button above.")
+					.font(.callout)
+					.foregroundStyle(.secondary)
 			}
 		}
 		.listStyle(.inset)
@@ -46,19 +44,29 @@ struct AgentsView: View {
 struct AgentRow: View {
 	@Environment(Store.self) private var store
 	let agent: AgentClient
+	@State private var confirmingRestart = false
+
+	private var subtitle: String {
+		if !agent.present { return "Not installed" }
+		if agent.needsRestart == true { return "Added. It loads Plugboard the next time it starts." }
+		return agent.connected ? "Uses Plugboard for its MCP servers" : "Installed, not using Plugboard yet"
+	}
 
 	var body: some View {
 		HStack(spacing: 12) {
 			AgentIcon(id: agent.id, size: 34)
 			VStack(alignment: .leading, spacing: 3) {
 				Text(agent.label).font(.headline)
-				Text(agent.present ? (agent.connected ? "Uses Plugboard for its MCP servers" : "Installed, not using Plugboard yet") : "Not installed")
-					.font(.callout)
-					.foregroundStyle(.secondary)
+				Text(subtitle).font(.callout).foregroundStyle(.secondary)
 			}
 			Spacer()
 			if store.busyAgents.contains(agent.id) {
 				ProgressView().controlSize(.small)
+			} else if agent.needsRestart == true {
+				StatusPill(text: "Restart to load", color: .orange)
+					.help("\(agent.label) was already open when Plugboard was added. It reads its settings when it starts.")
+				Button("Restart \(agent.label)") { confirmingRestart = true }
+					.buttonStyle(.borderedProminent)
 			} else if agent.connected {
 				StatusPill(text: "Connected", color: .green)
 				Button("Disconnect") { Task { await store.setAgent(agent.id, connected: false) } }
@@ -70,6 +78,48 @@ struct AgentRow: View {
 		}
 		.padding(.vertical, 6)
 		.opacity(agent.present ? 1 : 0.6)
+		.confirmationDialog("Restart \(agent.label)?", isPresented: $confirmingRestart) {
+			Button("Restart") { Task { await store.restartAgent(agent) } }
+		} message: {
+			Text("\(agent.label) quits and opens again, then loads Plugboard. Its conversations are kept.")
+		}
+	}
+}
+
+/// One way to connect: what it is, its value (masked when it holds the key), and a Copy button.
+private struct ConnectDetail: View {
+	let label: String
+	let detail: String
+	let value: String
+	var shown: String?
+	@State private var copied = false
+
+	var body: some View {
+		HStack(alignment: .firstTextBaseline, spacing: 12) {
+			VStack(alignment: .leading, spacing: 2) {
+				Text(label)
+				Text(detail).font(.caption).foregroundStyle(.secondary)
+			}
+			.frame(width: 180, alignment: .leading)
+			Text(shown ?? value)
+				.font(.callout.monospaced())
+				.lineLimit(1)
+				.truncationMode(.middle)
+				.frame(maxWidth: .infinity, alignment: .leading)
+			Button {
+				copy(value)
+				copied = true
+				Task {
+					try? await Task.sleep(for: .seconds(1.5))
+					copied = false
+				}
+			} label: {
+				Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+					.contentTransition(.symbolEffect(.replace))
+			}
+			.help(shown == nil ? "Copy" : "Copy, key included")
+		}
+		.padding(.vertical, 3)
 	}
 }
 
@@ -78,7 +128,8 @@ struct AgentIcon: View {
 	let id: String
 	var size: CGFloat = 28
 
-	private static let bundles = ["cursor": "com.todesktop.230313mzl4w4u92", "claude-desktop": "com.anthropic.claudefordesktop", "claude-code": "com.anthropic.claudefordesktop", "codex": "com.openai.codex"]
+	/// Bundle ids of the agents that are Mac apps (Claude Code shows the Claude app's icon).
+	static let bundles = ["cursor": "com.todesktop.230313mzl4w4u92", "claude-desktop": "com.anthropic.claudefordesktop", "claude-code": "com.anthropic.claudefordesktop", "codex": "com.openai.codex"]
 
 	var body: some View {
 		if let bundle = Self.bundles[id], let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) {

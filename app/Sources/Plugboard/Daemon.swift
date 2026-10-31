@@ -235,6 +235,8 @@ struct AgentClient: Decodable, Identifiable, Sendable {
 	let label: String
 	let present: Bool
 	let connected: Bool
+	/// A desktop app running since before Plugboard was added: it loads Plugboard only after a restart.
+	let needsRestart: Bool?
 }
 
 struct AgentList: Decodable, Sendable {

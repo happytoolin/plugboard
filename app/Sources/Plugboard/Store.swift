@@ -73,6 +73,8 @@ final class Store {
 	private var iconsAsked: Set<String> = []
 
 	var endpoint: URL? { client?.mcpURL }
+	/// The daemon's token, for the "connect by URL" details the user copies.
+	var agentToken: String? { client?.token }
 	var enabledServers: [Server] { servers.filter(\.enabled) }
 	var needsUser: [Server] { servers.filter(\.needsUser) }
 	var readyServers: [Server] { servers.filter { $0.enabled && $0.usable == true } }
@@ -305,6 +307,21 @@ final class Store {
 		defer { busyAgents.remove(id) }
 		let result = await runPlug(["connect", id] + (connected ? [] : ["--undo"]))
 		if !result.ok { alert = result.message }
+		await loadAgents()
+	}
+
+	/// Quit a desktop agent politely and open it again, so it reads its config and loads Plugboard.
+	func restartAgent(_ agent: AgentClient) async {
+		guard let bundle = AgentIcon.bundles[agent.id],
+		      let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return }
+		busyAgents.insert(agent.id)
+		defer { busyAgents.remove(agent.id) }
+		for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundle) { app.terminate() }
+		for _ in 0..<40 where !NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty {
+			try? await Task.sleep(for: .milliseconds(250))
+		}
+		_ = try? await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+		try? await Task.sleep(for: .seconds(1))
 		await loadAgents()
 	}
 

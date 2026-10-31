@@ -59,6 +59,22 @@ make things stricter (ask before a tool runs), and never touch a tool you set a 
 the app, each server's page has a **Safety review** section with an Apply button per suggestion,
 and adding a server opens its page.
 
+## Connecting agents
+
+`plug connect <client>` adds Plugboard to Claude Code, Codex, Cursor, Pi, or Claude Desktop as the
+stdio command `plug mcp`. Claude Desktop reads its settings only when it starts: if it was
+already open, `plug connect` says "restart to load", and `plug connect claude-desktop --restart`
+(or the Restart button in the app) quits and reopens it.
+
+Clients that connect by URL use the daemon directly. `plug connect --url` prints:
+
+- the URL, `http://127.0.0.1:4777/mcp`, with the header `Authorization: Bearer <key>`;
+- for clients that only take a URL, `http://127.0.0.1:4777/mcp/<key>`.
+
+The key is the token in `~/Library/Application Support/Plugboard/token`. Treat it like a
+password. It never appears in traces: those record the path as `/mcp/{token}`. Only this Mac can
+reach the daemon, so Claude's custom connectors (which connect from the internet) can't use it.
+
 ## Agents managing Plugboard
 
 Agents get Plugboard's own tools, found with search like any other: `plugboard__list_servers`,

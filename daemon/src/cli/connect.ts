@@ -1,8 +1,9 @@
-import { chmod, copyFile, mkdir } from "node:fs/promises";
+import { chmod, copyFile, mkdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { applyEdits, modify, parse } from "jsonc-parser";
 import { selfCommand } from "../paths.ts";
+import { readToken } from "../server/token.ts";
 import { parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { emit, table } from "./output.ts";
@@ -12,13 +13,17 @@ import { c, hint, sym } from "./style.ts";
  * `plug connect <client>`: add Plugboard to an agent's MCP config, as the stdio command `plug mcp`.
  * That command relays to the daemon when it runs, so the config never holds a token and works either
  * way. Every change backs up the client's file first; `--undo` removes only the Plugboard entry.
+ *
+ * Desktop apps read their config only at launch: an app already running when Plugboard was added
+ * shows "restart to load", and `--restart` quits and reopens it. `--url` prints the HTTP address
+ * for clients that connect by URL.
  */
 
 const NAME = "plugboard";
 
 type Client =
 	| { kind: "cli"; label: string; bin: string; add: (command: string[]) => string[]; remove: string[]; check: string[]; file: () => string }
-	| { kind: "json"; label: string; file: () => string };
+	| { kind: "json"; label: string; file: () => string; app?: { process: string; name: string } };
 
 const home = () => homedir();
 
@@ -43,7 +48,12 @@ const CLIENTS: Record<string, Client> = {
 	},
 	cursor: { kind: "json", label: "Cursor", file: () => join(home(), ".cursor", "mcp.json") },
 	pi: { kind: "json", label: "Pi", file: () => join(home(), ".pi", "agent", "mcp.json") },
-	"claude-desktop": { kind: "json", label: "Claude Desktop", file: () => join(home(), "Library", "Application Support", "Claude", "claude_desktop_config.json") },
+	"claude-desktop": {
+		kind: "json",
+		label: "Claude Desktop",
+		file: () => join(home(), "Library", "Application Support", "Claude", "claude_desktop_config.json"),
+		app: { process: "Claude", name: "Claude" },
+	},
 };
 
 /** Where a client keeps its MCP servers (for `plug import`, which reads them). */
@@ -90,6 +100,47 @@ async function editJson(file: string, value: unknown): Promise<void> {
 	await Bun.write(file, edited);
 }
 
+/** A desktop app that has been running since before its config last changed: it hasn't loaded Plugboard yet. */
+async function needsRestart(client: Client): Promise<boolean> {
+	if (client.kind !== "json" || !client.app || process.env.PLUG_NO_APP) return false;
+	const pid = (await run("/usr/bin/pgrep", ["-x", client.app.process])).out.split("\n")[0]?.trim();
+	if (!pid || !/^\d+$/.test(pid)) return false;
+	const started = Date.parse((await run("/bin/ps", ["-o", "lstart=", "-p", pid])).out);
+	const changed = (await stat(client.file()).catch(() => undefined))?.mtimeMs;
+	return Number.isFinite(started) && changed !== undefined && started < changed;
+}
+
+/** Quit the app politely and open it again, so it reads its config. */
+async function restartApp(app: { name: string }): Promise<boolean> {
+	await run("/usr/bin/osascript", ["-e", `tell application "${app.name}" to quit`]);
+	for (let i = 0; i < 40; i++) {
+		if ((await run("/usr/bin/pgrep", ["-x", app.name])).code !== 0) break;
+		await Bun.sleep(250);
+	}
+	return (await run("/usr/bin/open", ["-a", app.name])).code === 0;
+}
+
+/** Plugboard's HTTP address: the URL with a bearer header, or the token in the path for URL-only clients. */
+async function urlCommand(ctx: Context): Promise<number> {
+	const { config } = await ctx.config();
+	const token = await readToken();
+	if (!token) throw new UsageError("No token yet: start the daemon once with plug daemon start");
+	const url = `http://127.0.0.1:${config.port}/mcp`;
+	emit(
+		ctx,
+		() =>
+			[
+				`${c.dim("URL     ")} ${c.bold(url)}`,
+				`${c.dim("Header  ")} Authorization: Bearer ${token}`,
+				`${c.dim("Or      ")} ${url}/${token}  ${c.dim("(for clients that only take a URL)")}`,
+				"",
+				hint("Treat both like a password. Only this Mac can reach them; the daemon must be running."),
+			].join("\n"),
+		{ url, headers: { Authorization: `Bearer ${token}` }, urlWithToken: `${url}/${token}` },
+	);
+	return 0;
+}
+
 async function isConnected(client: Client): Promise<boolean> {
 	if (client.kind === "json") return (await jsonEntry(client.file())) !== undefined;
 	return (await run(client.bin, client.check)).code === 0;
@@ -99,21 +150,33 @@ export async function connectCommand(ctx: Context, argv: string[]): Promise<numb
 	const args = parseArgs(argv);
 	const [name] = args.positionals;
 	const command = serverCommand();
+	if (args.booleans.has("url")) return urlCommand(ctx);
 
 	if (!name) {
 		const rows = await Promise.all(
 			Object.entries(CLIENTS).map(async ([id, client]) => {
 				const present = client.kind === "cli" ? Boolean(Bun.which(client.bin)) : await Bun.file(client.file()).exists();
-				return { id, label: client.label, present, connected: present ? await isConnected(client) : false };
+				const connected = present ? await isConnected(client) : false;
+				return { id, label: client.label, present, connected, ...(connected && (await needsRestart(client)) ? { needsRestart: true } : {}) };
 			}),
 		);
 		emit(
 			ctx,
 			() =>
 				`${table(
-					rows.map((r) => [c.bold(r.id), r.label, !r.present ? `${c.dim(sym.ring)} ${c.dim("not installed")}` : r.connected ? `${c.green(sym.dot)} ${c.green("connected")}` : `${c.dim(sym.dot)} not connected`]),
+					rows.map((r) => [
+						c.bold(r.id),
+						r.label,
+						!r.present
+							? `${c.dim(sym.ring)} ${c.dim("not installed")}`
+							: r.needsRestart
+								? `${c.yellow(sym.dot)} ${c.yellow(`connected · restart ${r.label} to load it`)}`
+								: r.connected
+									? `${c.green(sym.dot)} ${c.green("connected")}`
+									: `${c.dim(sym.dot)} not connected`,
+					]),
 					["CLIENT", "APP", "STATUS"],
-				)}\n\n${hint("plug connect <client>   (undo: plug connect <client> --undo)")}\n${hint(`any other MCP client: a stdio server that runs ${command.join(" ")}`)}`,
+				)}\n\n${hint("plug connect <client>   (undo: plug connect <client> --undo; --restart reopens a desktop app)")}\n${hint(`any other MCP client: a stdio server that runs ${command.join(" ")}, or by URL: plug connect --url`)}`,
 			{ clients: rows, command },
 		);
 		return 0;
@@ -138,7 +201,12 @@ export async function connectCommand(ctx: Context, argv: string[]): Promise<numb
 			if (result.code !== 0) throw new Error(`${client.bin} mcp add failed: ${result.out}`);
 		}
 	}
-	const restart = client.kind === "json" || name === "claude-code" ? ` Restart ${client.label} (or start a new session) to load it.` : "";
+	// Desktop apps read their config at launch: reopen one only when asked.
+	let restart = client.kind === "json" || name === "claude-code" ? ` Restart ${client.label} (or start a new session) to load it.` : "";
+	if (!undo && client.kind === "json" && client.app && (await needsRestart(client))) {
+		if (args.booleans.has("restart")) restart = (await restartApp(client.app)) ? ` Reopened ${client.label}, so it loads Plugboard now.` : ` Couldn't reopen ${client.label}; quit and open it yourself.`;
+		else restart = ` ${client.label} is running: quit and reopen it to load Plugboard (or run plug connect ${name} --restart).`;
+	}
 	emit(
 		ctx,
 		undo
