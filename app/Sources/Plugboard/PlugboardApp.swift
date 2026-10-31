@@ -106,7 +106,7 @@ struct MenuBarMenu: View {
 
 	private func show(_ section: Page, highlight: String? = nil) {
 		store.section = section
-		store.highlight(highlight)
+		if let highlight { store.selectedServer = highlight }
 		openWindow(id: "main")
 		NSApp.activate()
 	}

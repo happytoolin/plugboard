@@ -20,7 +20,7 @@ struct MainWindow: View {
 				DaemonOffline()
 			case .online:
 				switch store.section ?? .servers {
-				case .servers: NavigationStack(path: $store.serverPath) { ServersView() }
+				case .servers: ServersView()
 				case .activity: ActivityView()
 				case .agents: AgentsView()
 				case .discover: DiscoverView()

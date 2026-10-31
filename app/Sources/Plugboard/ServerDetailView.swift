@@ -2,7 +2,7 @@ import SwiftUI
 
 /// One server, every control in one place, laid out like a System Settings pane: what it is and
 /// its state, who may use it, what it connects to, each tool with its own switch and approval
-/// level, and Remove on its own at the end.
+/// level, and Remove on its own at the end. Short labels on the page; explanations in tooltips.
 struct ServerDetailView: View {
 	@Environment(Store.self) private var store
 	let name: String
@@ -36,17 +36,14 @@ struct ServerDetailView: View {
 			Section { header(server) }
 
 			Section {
-				Toggle(isOn: Binding(get: { server.enabled }, set: { on in Task { await store.setEnabled(name, on) } })) {
-					Text("On")
-					Text(server.enabled ? "Agents can use this server." : "Agents don’t see this server. Nothing is deleted.")
+				Toggle("On", isOn: Binding(get: { server.enabled }, set: { on in Task { await store.setEnabled(name, on) } }))
+					.help(server.enabled ? "Agents can use this server." : "Agents don’t see this server. Nothing is deleted.")
+				Toggle("Read-only", isOn: Binding(get: { server.readOnly }, set: { on in Task { await store.setReadOnly(name, on) } }))
+					.help("Tools the server marks read-only run. Anything else asks you first, call by call.")
+				TextField(text: $note, prompt: Text("For agents")) {
+					Text("Note")
 				}
-				Toggle(isOn: Binding(get: { server.readOnly }, set: { on in Task { await store.setReadOnly(name, on) } })) {
-					Text("Read-only")
-					Text("Tools the server marks read-only run. Anything else asks you first, call by call.")
-				}
-				TextField(text: $note, prompt: Text("Which account this is, or how to treat it")) {
-					Text("Note for agents")
-				}
+				.help("Agents read this: which account it is, or how careful to be.")
 				.onSubmit { Task { await store.setNote(name, note) } }
 				if note != (server.note ?? "") {
 					HStack {
@@ -55,26 +52,19 @@ struct ServerDetailView: View {
 						Button("Save Note") { Task { await store.setNote(name, note) } }.keyboardShortcut(.defaultAction)
 					}
 				}
-			} header: {
-				Text("Access")
 			}
 
-			Section("Connection") {
+			Section {
 				if let target = server.url ?? server.command {
-					LabeledContent("Connects to") {
-						Text(target).font(.callout.monospaced()).textSelection(.enabled).lineLimit(1).truncationMode(.middle).help(target)
+					LabeledContent(server.kind == "stdio" ? "Runs" : "URL") {
+						Text(target).font(.callout.monospaced()).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+							.help(server.era.map { "\(target)\nMCP \($0.protocolVersion)" } ?? target)
 					}
 				}
-				LabeledContent("Kind", value: server.kind == "stdio" ? "Local command" : "Remote server")
-				if let era = server.era {
-					LabeledContent("Protocol", value: era.era == "modern" ? "MCP \(era.protocolVersion)" : "MCP \(era.protocolVersion) (older)")
-				}
 				if server.kind == "http" {
-					LabeledContent {
-						Button("Add Another Account…") { addingAccount = true }
-					} label: {
-						Text("More accounts")
-						Text("Connect a second \(name) account, workspace, or project as its own server.")
+					LabeledContent("Accounts") {
+						Button("Add Another…") { addingAccount = true }
+							.help("Connect a second \(name) account, workspace, or project as its own server.")
 					}
 				}
 			}
@@ -98,11 +88,7 @@ struct ServerDetailView: View {
 					}
 				} header: {
 					Text("Safety review")
-				} footer: {
-					Text("Plugboard reads each tool’s labels and looks for what they miss: tools that run any code, SQL, or command, and tools that may reveal secrets. Suggestions only make things stricter.")
-						.multilineTextAlignment(.leading)
-						.frame(maxWidth: .infinity, alignment: .leading)
-						.foregroundStyle(.secondary)
+						.help("Plugboard reads each tool’s labels and looks for what they miss: tools that run any code, SQL, or command, and tools that may reveal secrets. Suggestions only make things stricter.")
 				}
 			}
 
@@ -110,7 +96,7 @@ struct ServerDetailView: View {
 				if tools.isEmpty {
 					HStack(spacing: 8) {
 						if !server.needsUser { ProgressView().controlSize(.small) }
-						Text(server.needsUser ? "Sign in or fix the server to see its tools." : "Loading tools…").foregroundStyle(.secondary)
+						Text(server.needsUser ? "Sign in to see its tools." : "Loading…").foregroundStyle(.secondary)
 					}
 				} else if shown.isEmpty {
 					Text("No tools match “\(query)”.").foregroundStyle(.secondary)
@@ -143,7 +129,6 @@ struct ServerDetailView: View {
 
 			Section {
 				HStack {
-					Text("Its tools, settings, and sign-in are deleted.").foregroundStyle(.secondary)
 					Spacer()
 					Button("Remove \(name)…", role: .destructive) { confirmingRemove = true }
 				}
@@ -157,10 +142,7 @@ struct ServerDetailView: View {
 		.sheet(isPresented: $askingSecret) { SecretSheet(server: server) }
 		.confirmationDialog("Remove \(name)?", isPresented: $confirmingRemove) {
 			Button("Remove", role: .destructive) {
-				Task {
-					await store.removeServer(name)
-					store.highlight(nil)
-				}
+				Task { await store.removeServer(name) }
 			}
 		} message: {
 			Text("Its tools and sign-in are deleted. Agents can no longer use it.")
@@ -178,9 +160,6 @@ struct ServerDetailView: View {
 						Image(systemName: "lock.fill").foregroundStyle(.secondary).help("Read-only")
 					}
 				}
-				if let note = server.note, !note.isEmpty {
-					Text(note).foregroundStyle(.secondary)
-				}
 				HStack(spacing: 6) {
 					StatusLabel(text: server.enabled ? server.statusText : "Off", color: server.enabled ? server.color : .secondary, prominent: server.needsUser || server.status == "error")
 					if let total = server.tools, total > 0 {
@@ -188,7 +167,8 @@ struct ServerDetailView: View {
 						Text(plural(total, "tool")).foregroundStyle(.secondary)
 					}
 				}
-				if server.enabled, server.needsUser || server.status == "error", let message = server.message, !message.isEmpty {
+				// "Needs sign-in" already says it; other problems need their message.
+				if server.enabled, !server.canSignIn, server.needsUser || server.status == "error", let message = server.message, !message.isEmpty {
 					Text(message.prefix(1).uppercased() + message.dropFirst())
 						.font(.callout)
 						.foregroundStyle(.secondary)
@@ -197,10 +177,7 @@ struct ServerDetailView: View {
 			}
 			Spacer(minLength: 12)
 			if store.signingIn.contains(name) {
-				HStack(spacing: 8) {
-					ProgressView().controlSize(.small)
-					Text("Waiting for the browser…").font(.callout).foregroundStyle(.secondary)
-				}
+				ProgressView().controlSize(.small).help("Waiting for the browser")
 			} else if server.canSignIn {
 				Button(server.status == "auth-expired" ? "Sign In Again" : "Sign In") { Task { await store.signIn(name) } }
 					.buttonStyle(.borderedProminent)
@@ -247,28 +224,30 @@ private struct ToolRow: View {
 			VStack(alignment: .leading, spacing: 2) {
 				HStack(spacing: 8) {
 					Text(tool.title ?? tool.name)
-					if tool.destructive {
-						Label("Changes data", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-					} else if tool.readOnly {
-						Label("Reads only", systemImage: "eye").foregroundStyle(.secondary)
-					}
-					if let offBy = tool.offBy, offBy.contains("*") {
-						Label("Off by \(offBy)", systemImage: "line.3.horizontal.decrease").foregroundStyle(.secondary)
-					}
-					ForEach(tool.flags ?? [], id: \.self) { flag in
-						switch flag.type {
-						case "anything": Label("Can do anything", systemImage: "exclamationmark.octagon").foregroundStyle(.red).help(flag.text)
-						case "secrets": Label("May reveal secrets", systemImage: "key").foregroundStyle(.orange).help(flag.text)
-						default: Label("Label may be wrong", systemImage: "questionmark.circle").foregroundStyle(.secondary).help(flag.text)
+					Group {
+						if tool.destructive {
+							Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).help("Changes data")
+						} else if tool.readOnly {
+							Image(systemName: "eye").foregroundStyle(.secondary).help("Reads only")
+						}
+						if let offBy = tool.offBy, offBy.contains("*") {
+							Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary).help("Off by \(offBy)")
+						}
+						ForEach(tool.flags ?? [], id: \.self) { flag in
+							switch flag.type {
+							case "anything": Image(systemName: "exclamationmark.octagon").foregroundStyle(.red).help("Can do anything. \(flag.text)")
+							case "secrets": Image(systemName: "key").foregroundStyle(.orange).help("May reveal secrets. \(flag.text)")
+							default: Image(systemName: "questionmark.circle").foregroundStyle(.secondary).help("Label may be wrong. \(flag.text)")
+							}
 						}
 					}
+					.font(.caption)
 				}
-				.labelStyle(HintLabelStyle())
 				if !tool.description.isEmpty {
-					Text(tool.description).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+					Text(tool.description).font(.callout).foregroundStyle(.secondary).lineLimit(1)
 				}
 			}
-			.help(tool.id)
+			.help(tool.description.isEmpty ? tool.id : "\(tool.id)\n\n\(tool.description)")
 		}
 		.opacity(tool.on ? 1 : 0.5)
 		.animation(Motion.quick, value: tool.on)
@@ -286,17 +265,6 @@ private struct SuggestionLabelStyle: LabelStyle {
 			configuration.icon.foregroundStyle(.tint)
 			configuration.title.fixedSize(horizontal: false, vertical: true)
 		}
-	}
-}
-
-/// A small inline hint after a tool's name: glyph and word, in caption size.
-private struct HintLabelStyle: LabelStyle {
-	func makeBody(configuration: Configuration) -> some View {
-		HStack(spacing: 3) {
-			configuration.icon
-			configuration.title
-		}
-		.font(.caption)
 	}
 }
 

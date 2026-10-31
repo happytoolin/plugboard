@@ -1,5 +1,7 @@
 import SwiftUI
 
+/// Servers: the list on the left, the selected server's page on the right, as in Mail. Rows are an
+/// icon, a name, and a status dot; the details live on the page and in tooltips.
 struct ServersView: View {
 	@Environment(Store.self) private var store
 	// PLUGBOARD_SHEET=add|import opens a sheet at launch (for snapshots).
@@ -7,130 +9,106 @@ struct ServersView: View {
 	@State private var importing = ProcessInfo.processInfo.environment["PLUGBOARD_SHEET"] == "import"
 
 	var body: some View {
-		ScrollViewReader { proxy in
-			List {
-				header
-					.listRowSeparator(.hidden)
-					.listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 16))
-				if store.servers.isEmpty {
-					emptyState.listRowSeparator(.hidden)
-				}
-				let attention = store.needsUser
-				if !attention.isEmpty {
-					SwiftUI.Section {
-						ForEach(attention) { link($0) }
-					} header: {
-						Label("Needs your attention", systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+		@Bindable var store = store
+		Group {
+			if store.servers.isEmpty {
+				NavigationStack {
+					ContentUnavailableView {
+						Label("No servers yet", systemImage: "server.rack")
+					} description: {
+						Text("Add one, or import the ones your agents use.")
+					} actions: {
+						Button("Import from Agents") { importing = true }
+						Button("Add Server") { adding = true }.buttonStyle(.borderedProminent)
 					}
+					.navigationTitle("Servers")
+					.toolbar { toolbar }
 				}
-				let ready = store.servers.filter { $0.enabled && !$0.needsUser }
-				if !ready.isEmpty {
-					SwiftUI.Section("Ready") {
-						ForEach(ready) { link($0) }
+			} else {
+				HStack(spacing: 0) {
+					List(selection: $store.selectedServer) {
+						if !store.needsUser.isEmpty {
+							SwiftUI.Section("Needs you") { ForEach(store.needsUser) { ServerListRow(server: $0) } }
+						}
+						SwiftUI.Section("Ready") { ForEach(store.servers.filter { $0.enabled && !$0.needsUser }) { ServerListRow(server: $0) } }
+						let off = store.servers.filter { !$0.enabled }
+						if !off.isEmpty { SwiftUI.Section("Off") { ForEach(off) { ServerListRow(server: $0) } } }
 					}
-				}
-				let off = store.servers.filter { !$0.enabled }
-				if !off.isEmpty {
-					SwiftUI.Section("Off") {
-						ForEach(off) { link($0) }
+					.listStyle(.sidebar)
+					.frame(width: 240)
+					Divider()
+					NavigationStack {
+						Group {
+							if let name = store.selectedServer, store.servers.contains(where: { $0.name == name }) {
+								ServerDetailView(name: name).id(name)
+							} else {
+								ContentUnavailableView("No server selected", systemImage: "server.rack")
+							}
+						}
+						.toolbar { toolbar }
 					}
+					.frame(maxWidth: .infinity)
 				}
-			}
-			.listStyle(.inset)
-			.onChange(of: store.highlighted) { _, name in
-				guard let name else { return }
-				withAnimation { proxy.scrollTo(name, anchor: .center) }
-			}
-		}
-		.navigationTitle("Servers")
-		.navigationDestination(for: String.self) { name in ServerDetailView(name: name) }
-		.toolbar {
-			ToolbarItemGroup {
-				Button { importing = true } label: { Label("Import", systemImage: "square.and.arrow.down") }
-					.help("Add servers you already set up in Claude Code, Cursor, Codex, and others")
-				Button { adding = true } label: { Label("Add Server", systemImage: "plus") }
-					.help("Add an MCP server")
 			}
 		}
 		.sheet(isPresented: $adding) { AddServerSheet() }
 		.sheet(isPresented: $importing) { ImportSheet() }
+		.onAppear(perform: keepSelection)
+		.onChange(of: store.servers) { keepSelection() }
 	}
 
-	/// A row that opens the server's page.
-	private func link(_ server: Server) -> some View {
-		NavigationLink(value: server.name) { ServerRow(server: server) }.id(server.name)
-	}
-
-	private var header: some View {
-		HStack(spacing: 12) {
-			SummaryTile(value: store.readyServers.count, label: "Ready", symbol: "checkmark", color: .green)
-			SummaryTile(value: store.needsUser.count, label: "To fix", symbol: "exclamationmark", color: store.needsUser.isEmpty ? .gray : .orange)
-			SummaryTile(value: store.readyServers.compactMap(\.tools).reduce(0, +), label: "Tools", symbol: "wrench.adjustable.fill", color: .blue)
-			SummaryTile(value: store.connectedAgents.count, label: store.connectedAgents.count == 1 ? "Agent" : "Agents", symbol: "sparkles", color: .purple)
+	@ToolbarContentBuilder private var toolbar: some ToolbarContent {
+		ToolbarItemGroup {
+			Button { importing = true } label: { Label("Import", systemImage: "square.and.arrow.down") }
+				.help("Add servers you already use in Claude Code, Cursor, Codex, and others")
+			Button { adding = true } label: { Label("Add Server", systemImage: "plus") }
+				.help("Add an MCP server")
 		}
 	}
 
-	private var emptyState: some View {
-		ContentUnavailableView {
-			Label("No servers yet", systemImage: "server.rack")
-		} description: {
-			Text("Add an MCP server, or import the ones your agents already use.")
-		} actions: {
-			Button("Import from Agents") { importing = true }
-			Button("Add Server") { adding = true }.buttonStyle(.borderedProminent)
-		}
+	/// Always show a server: the one that needs the user first, else the first in the list.
+	private func keepSelection() {
+		if let name = store.selectedServer, store.servers.contains(where: { $0.name == name }) { return }
+		store.selectedServer = store.needsUser.first?.name ?? store.servers.first?.name
 	}
 }
 
-struct ServerRow: View {
+/// One server in the list: icon, name, a lock when read-only, and a status dot. Status and tool count
+/// are in the tooltip; actions are in the context menu.
+private struct ServerListRow: View {
 	@Environment(Store.self) private var store
 	let server: Server
-	@State private var askingSecret = false
 	@State private var confirmingRemove = false
 	@State private var addingAccount = false
 
+	private var loud: Bool { server.enabled && (server.needsUser || server.status == "error") }
+	private var dot: Color { server.enabled ? server.color : Color.secondary.opacity(0.6) }
+
 	var body: some View {
-		HStack(spacing: 12) {
-			ServerIcon(name: server.name, kind: server.kind, size: 36)
-			VStack(alignment: .leading, spacing: 2) {
-				HStack(spacing: 5) {
-					Text(server.name).font(.headline).lineLimit(1)
-					if server.readOnly {
-						Image(systemName: "lock.fill")
-							.font(.caption)
-							.foregroundStyle(.secondary)
-							.help("Read-only: agents can only run tools the server marks read-only")
-					}
-				}
-				if let note = server.note, !note.isEmpty {
-					Text(note).foregroundStyle(.secondary).lineLimit(1).help(note)
-				}
-				HStack(spacing: 6) {
-					StatusLabel(text: server.enabled ? server.statusText : "Off", color: server.enabled ? server.color : .secondary, prominent: server.needsUser || server.status == "error")
-					if let detail {
-						Text("·").foregroundStyle(.tertiary)
-						Text(detail).foregroundStyle(.secondary).lineLimit(1).help(detail)
-					}
-				}
+		HStack(spacing: 10) {
+			ServerIcon(name: server.name, kind: server.kind, size: 24)
+			Text(server.name).lineLimit(1)
+			if server.readOnly { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary) }
+			Spacer(minLength: 4)
+			if store.signingIn.contains(server.name) {
+				ProgressView().controlSize(.mini)
+			} else {
+				Circle().fill(dot).frame(width: 7, height: 7)
 			}
-			.font(.callout)
-			Spacer(minLength: 12)
-			action
 		}
-		.padding(.vertical, 5)
+		.padding(.vertical, 2)
 		.opacity(server.enabled ? 1 : 0.55)
 		.animation(Motion.quick, value: server.enabled)
-		.listRowBackground(store.highlighted == server.name ? Color.accentColor.opacity(0.15) : nil)
+		.help(tooltip)
+		.tag(server.name)
 		.contextMenu {
 			if server.canSignIn { Button("Sign In…") { Task { await store.signIn(server.name) } } }
 			Button(server.enabled ? "Turn Off" : "Turn On") { Task { await store.setEnabled(server.name, !server.enabled) } }
 			if server.kind == "http" { Button("Add Another Account…") { addingAccount = true } }
-			if let fix = server.fix { Button("Copy “\(fix)”") { copy(fix) } }
 			Button("Copy Name") { copy(server.name) }
 			Divider()
 			Button("Remove \(server.name)…", role: .destructive) { confirmingRemove = true }
 		}
-		.sheet(isPresented: $askingSecret) { SecretSheet(server: server) }
 		.sheet(isPresented: $addingAccount) {
 			AddServerSheet(prefillURL: server.url, prefillName: nextAccountName(), notePrompt: "Which account is this? e.g. Personal workspace")
 		}
@@ -141,14 +119,10 @@ struct ServerRow: View {
 		}
 	}
 
-	/// After the status: what went wrong when the status alone does not say, else the tool count.
-	private var detail: String? {
-		if server.enabled, ["error", "needs-secret"].contains(server.status), let message = server.message, !message.isEmpty {
-			return message.prefix(1).uppercased() + message.dropFirst()
-		}
-		guard let tools = server.tools, tools > 0 else { return server.kind == "stdio" ? "Local" : nil }
-		let off = server.toolsOff ?? 0
-		return off > 0 ? "\((tools - off).formatted()) of \(plural(tools, "tool")) on" : plural(tools, "tool")
+	private var tooltip: String {
+		let status = server.enabled ? server.statusText : "Off"
+		guard let tools = server.tools, tools > 0, !loud else { return status }
+		return "\(status) · \(plural(tools, "tool"))"
 	}
 
 	private func nextAccountName() -> String {
@@ -156,23 +130,6 @@ struct ServerRow: View {
 		var n = 2
 		while store.servers.contains(where: { $0.name == "\(base)-\(n)" }) { n += 1 }
 		return "\(base)-\(n)"
-	}
-
-	@ViewBuilder private var action: some View {
-		if store.signingIn.contains(server.name) {
-			HStack(spacing: 8) {
-				ProgressView().controlSize(.small)
-				Text("Waiting for the browser…").font(.callout).foregroundStyle(.secondary)
-			}
-			.transition(.opacity)
-		} else if server.canSignIn {
-			Button(server.status == "auth-expired" ? "Sign In Again" : "Sign In") {
-				Task { await store.signIn(server.name) }
-			}
-			.buttonStyle(.borderedProminent)
-		} else if server.status == "needs-secret" {
-			Button("Set Secret…") { askingSecret = true }.buttonStyle(.borderedProminent)
-		}
 	}
 }
 

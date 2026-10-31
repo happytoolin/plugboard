@@ -60,10 +60,8 @@ final class Store {
 	var alert: String?
 	/// Where the window is: the sidebar selection, and a server to point at (after a sign-in).
 	var section: Page? = ProcessInfo.processInfo.environment["PLUGBOARD_SECTION"].flatMap { Page(rawValue: $0.capitalized) } ?? .servers
-	/// A server row to point at for a moment (after a sign-in, or picked in the menu bar).
-	private(set) var highlighted: String?
-	/// The server page open on top of the list, if any (PLUGBOARD_SERVER opens one at launch).
-	var serverPath: [String] = ProcessInfo.processInfo.environment["PLUGBOARD_SERVER"].map { [$0] } ?? []
+	/// The server whose page shows beside the list (PLUGBOARD_SERVER picks one at launch).
+	var selectedServer: String? = ProcessInfo.processInfo.environment["PLUGBOARD_SERVER"]
 
 	private var client: DaemonClient?
 	private var loop: Task<Void, Never>?
@@ -388,15 +386,10 @@ final class Store {
 		if let approval = approvals.first(where: { $0.id == id }) { await self.answer(approval, answer) }
 	}
 
-	/// Tint a server's row, then fade the tint out, like a search result flashing in Xcode.
-	func highlight(_ name: String?) {
-		highlighted = name
-		guard let name else { return }
-		Task {
-			try? await Task.sleep(for: .seconds(1.6))
-			guard highlighted == name else { return }
-			withAnimation(Motion.reduceMotion ? nil : .easeOut(duration: 0.5)) { highlighted = nil }
-		}
+	/// Open the Servers page on one server.
+	func show(server name: String) {
+		section = .servers
+		selectedServer = name
 	}
 
 	/// plugboard://servers/<name>, from the sign-in result page.
@@ -404,10 +397,8 @@ final class Store {
 		guard url.scheme == "plugboard" else { return }
 		if url.host() == "servers" {
 			section = .servers
-			let name = url.pathComponents.dropFirst().first
-			highlight(name)
 			// Back from a sign-in: open that server's page.
-			if let name { serverPath = [name] }
+			if let name = url.pathComponents.dropFirst().first { selectedServer = name }
 		} else if url.host() == "activity" {
 			section = .activity
 		} else if url.host() == "approvals" {

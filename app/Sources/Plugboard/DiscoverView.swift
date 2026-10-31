@@ -134,8 +134,7 @@ private struct DiscoverCard: View {
 				if let added = entry.added, let first = added.first {
 					Menu {
 						Button("Open \(first)") {
-							store.section = .servers
-							store.serverPath = [first]
+							store.show(server: first)
 						}
 						Button("Add Another…", action: add)
 					} label: {
@@ -292,8 +291,7 @@ private struct DiscoverAddSheet: View {
 		await store.update()
 		dismiss()
 		// Open the new server's page: its safety review is the first thing to see.
-		store.section = .servers
-		store.serverPath = [name]
+		store.show(server: name)
 		// A remote that wants OAuth shows up as needing sign-in: start it now.
 		if let added = store.servers.first(where: { $0.name == name }), added.canSignIn { await store.signIn(name) }
 	}
