@@ -119,6 +119,7 @@ export async function addCommand(ctx: Context, argv: string[]): Promise<number> 
 	const args = parseArgs(argv, { values: ["header", "auth", "client-id", "note", "env", "cwd", "idle", "json"] });
 	const [name, url, ...extra] = args.positionals;
 	if (!name || extra.length > 0) throw new UsageError(ADD_USAGE);
+	if (name === "plugboard") throw new UsageError('"plugboard" is reserved for Plugboard\'s own tools. Pick another name.');
 	const { config, path } = await ctx.config();
 	if (config.servers[name]) throw new UsageError(`Server "${name}" already exists. Remove it first: plug rm ${name}`);
 

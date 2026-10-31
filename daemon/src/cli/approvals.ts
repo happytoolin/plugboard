@@ -58,9 +58,9 @@ async function answer(ctx: Context, positionals: string[], kind: "once" | "alway
 	}
 	const daemon = await requireDaemon(ctx);
 	const response = await daemon.fetch(`/api/approvals/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ answer: kind, channel: "cli" }) });
-	const body = (await response.json().catch(() => ({}))) as { error?: string };
+	const body = (await response.json().catch(() => ({}))) as { error?: string; savedRule?: boolean };
 	if (!response.ok) throw new UsageError(body.error ?? `The daemon answered ${response.status}.`);
-	const done = kind === "deny" ? `${sym.ok()} Denied ${c.bold(id)}.` : `${sym.ok()} Approved ${c.bold(id)}${kind === "always" ? ", and allowed that tool from now on" : ""}.`;
+	const done = kind === "deny" ? `${sym.ok()} Denied ${c.bold(id)}.` : `${sym.ok()} Approved ${c.bold(id)}${body.savedRule ? ", and allowed that tool from now on" : kind === "always" ? c.dim(" (once: Plugboard's own changes are never allowed for good)") : ""}.`;
 	emit(ctx, done, { id, answer: kind });
 	return 0;
 }

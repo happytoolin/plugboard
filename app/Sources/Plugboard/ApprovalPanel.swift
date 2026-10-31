@@ -66,17 +66,23 @@ private struct ApprovalCard: View {
 	let waiting: Int
 
 	private var kind: String { store.servers.first { $0.name == approval.server }?.kind ?? "http" }
+	/// Plugboard's own tools: a change to Plugboard itself, not a call to a server.
+	private var isPlugboard: Bool { approval.server == "plugboard" }
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 14) {
 			HStack(alignment: .top, spacing: 12) {
-				ServerIcon(name: approval.server, kind: kind, size: 40)
+				if isPlugboard {
+					Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 40, height: 40)
+				} else {
+					ServerIcon(name: approval.server, kind: kind, size: 40)
+				}
 				VStack(alignment: .leading, spacing: 3) {
 					Text("\(approval.client) wants to run \(approval.title ?? approval.tool)")
 						.font(.headline)
 						.fixedSize(horizontal: false, vertical: true)
 					HStack(spacing: 6) {
-						Text("on \(approval.server)").foregroundStyle(.secondary)
+						Text(isPlugboard ? "in Plugboard’s settings" : "on \(approval.server)").foregroundStyle(.secondary)
 						if approval.destructive {
 							Label("Changes data", systemImage: "exclamationmark.triangle.fill")
 								.labelStyle(.titleAndIcon)
@@ -113,8 +119,11 @@ private struct ApprovalCard: View {
 				Spacer()
 				Button("Deny") { Task { await store.answer(approval, "deny") } }
 					.keyboardShortcut(.cancelAction)
-				Button("Always Allow") { Task { await store.answer(approval, "always") } }
-					.help("Allow \(approval.toolId) now and from now on. You can change it on the server’s page.")
+				// Plugboard's own changes are approved one at a time, never for good.
+				if approval.permanent != false {
+					Button("Always Allow") { Task { await store.answer(approval, "always") } }
+						.help("Allow \(approval.toolId) now and from now on. You can change it on the server’s page.")
+				}
 				// No Return shortcut: allowing takes a deliberate click.
 				Button("Allow Once") { Task { await store.answer(approval, "once") } }
 					.buttonStyle(.borderedProminent)
@@ -202,6 +211,7 @@ extension Approval {
 		args: "{\n  \"idOrName\": \"workflows-staging\",\n  \"teamId\": \"questom-ai\"\n}",
 		script: "const projects = await tools.vercel__list_projects({ teamId: \"questom-ai\" });\nconst stale = projects.filter((p) => p.name.endsWith(\"-staging\"));\nfor (const p of stale) await tools.vercel__delete_project({ idOrName: p.name, teamId: \"questom-ai\" });",
 		destructive: true,
+		permanent: true,
 		createdAt: Date.now.timeIntervalSince1970 * 1000,
 		expiresAt: (Date.now.timeIntervalSince1970 + 104) * 1000
 	)

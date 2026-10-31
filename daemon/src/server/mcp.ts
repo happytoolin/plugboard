@@ -118,7 +118,31 @@ export function serverInstructions(config: PlugConfig, catalog: Catalog): string
 		"",
 		"Tool ids look like server__tool. Find tools with search, read their types with describe, then run them with execute (a script that can make many calls and filter results) or call (one call).",
 		"Follow each server's note above; it comes from the user.",
+		"Plugboard's own tools (plugboard__list_servers, review_server, search_registry, add_server, change_server, change_tool, remove_server, sign_in) manage these servers. Tightening runs at once; adding a server or loosening a setting asks the user. Never pass secret values to them.",
 		"Servers can stop working (an expired sign-in, a missing secret). Search with an empty query to see which work right now and what the user must do for the others; results also tag tools that will fail. Do not retry a call that failed for those reasons.",
+	].join("\n");
+}
+
+const REVIEW_PROMPT = {
+	name: "review",
+	title: "Review a server's tools",
+	description: "Check which of a Plugboard server's tools are safe, and tighten or loosen them (loosening asks the user).",
+	arguments: [{ name: "server", description: "The server to review, e.g. linear.", required: true }],
+};
+
+/** What the review prompt asks the agent to do: read, judge, then change settings the safe way. */
+export function reviewPromptText(server: string): string {
+	return [
+		`Review the tools of the Plugboard server "${server}" for safety.`,
+		"",
+		`1. Call plugboard__review_server with {"server": "${server}"}. It shows how the server labels its tools and what Plugboard flagged.`,
+		"2. For the flagged and unlabeled tools, read their declarations with describe.",
+		"3. Decide for each: only reads, changes data, can do anything (runs code, SQL, commands, or any API request), or may reveal secrets. Labels are hints from the server and can be wrong either way.",
+		'4. To make a tool stricter, call plugboard__change_tool with policy "ask" or "deny", or on false. That applies at once.',
+		"5. To loosen one (a tool that only reads, but asks or is blocked), call plugboard__change_tool with a reason. The user approves it in Plugboard, seeing your reason.",
+		"6. Finish with a short summary: what you changed, and what is left for the user to decide.",
+		"",
+		"Don't call the server's own tools during the review, and never pass secret values.",
 	].join("\n");
 }
 
@@ -143,8 +167,19 @@ function clientName(server: Server, ctx: ServerContext): string {
 export function createPlugboardServer(deps: ServerDeps): Server {
 	const server = new Server(
 		{ name: "plugboard", title: "Plugboard", version: pkg.version },
-		{ capabilities: { tools: {} }, instructions: serverInstructions(deps.config(), deps.catalog) },
+		{ capabilities: { tools: {}, ...(deps.approvals ? { prompts: {} } : {}) }, instructions: serverInstructions(deps.config(), deps.catalog) },
 	);
+
+	// The daemon offers a prompt to review a server's tools; Claude Code shows it as /mcp__plugboard__review.
+	if (deps.approvals) {
+		server.setRequestHandler("prompts/list", async () => ({ prompts: [REVIEW_PROMPT] }) as never);
+		server.setRequestHandler("prompts/get", async (request) => {
+			const params = request.params as { name: string; arguments?: Record<string, string> };
+			if (params.name !== REVIEW_PROMPT.name) throw new Error(`Unknown prompt ${params.name}`);
+			const name = params.arguments?.server?.trim() ?? "";
+			return { description: REVIEW_PROMPT.description, messages: [{ role: "user", content: { type: "text", text: reviewPromptText(name) } }] } as never;
+		});
+	}
 
 	/**
 	 * MCP server spans (OpenTelemetry MCP conventions). Over HTTP the daemon's request span is already

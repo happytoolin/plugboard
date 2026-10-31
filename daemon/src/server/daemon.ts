@@ -13,6 +13,7 @@ import { emitEvent, extractContext, inSpan } from "../trace/telemetry.ts";
 import { Context } from "../cli/context.ts";
 import { refreshServer } from "../cli/servers.ts";
 import { loadConfig, setPolicyRule, watchConfig } from "../config/file.ts";
+import { BUILTIN_SERVER, BUILTIN_TOOLS, Builtin } from "../manage/builtin.ts";
 import { type Answer, ApprovalBroker } from "../policy/approvals.ts";
 import { beginSignIn, completeSignIn, type SignIn } from "../upstream/sign-in.ts";
 import { decide, toolOffBy } from "../policy/policy.ts";
@@ -87,7 +88,25 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			if (!watched) openApp();
 		},
 	});
-	const runner = await ctx.runner(false, approvals.approver({ client: "plugboard" }));
+	// Plugboard's own tools for agents, in the catalog as server "plugboard" so search finds them.
+	ctx.catalog.replaceServerTools(BUILTIN_SERVER, BUILTIN_TOOLS, { fetchedAt: Date.now() });
+	const pool = await ctx.pool();
+	const builtin = new Builtin({
+		config: () => ctx.currentConfig(),
+		configPath: ctx.path,
+		catalog: ctx.catalog,
+		health: (name) => pool.get(name)?.health,
+		signIn: async (name) => {
+			const started = await startSignIn(name);
+			if (process.platform === "darwin" && !process.env.PLUG_NO_APP) Bun.spawn(["/usr/bin/open", started.startUrl], { stdout: "ignore", stderr: "ignore" });
+			return started.startUrl;
+		},
+		reload: async () => {
+			const next = await loadConfig(ctx.path);
+			if (!next.errors.length) ctx.reloadConfig(next);
+		},
+	});
+	const runner = await ctx.runner(false, approvals.approver({ client: "plugboard" }), builtin);
 	const flows = new Map<string, Flow>();
 
 	const mcp = createMcpHandler(() =>
@@ -127,6 +146,26 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 	};
 
 	const json = (value: unknown, status = 200) => Response.json(value, { status });
+
+	/** Begin an OAuth sign-in. The browser opens startUrl: Plugboard's page says where the user is going first. */
+	const startSignIn = async (name: string, clientId?: string) => {
+		const signIn = await beginSignIn(ctx, name, clientId);
+		// The id is in the browser pages' URLs, so it must not be guessable.
+		const id = randomBytes(16).toString("hex");
+		for (const [key, flow] of flows) if (Date.now() - flow.createdAt > FLOW_TTL_MS) flows.delete(key);
+		// A new sign-in replaces any unfinished one for the same server (a closed tab, a retry).
+		for (const flow of flows.values()) {
+			if (flow.signIn.server === signIn.server && flow.status === "pending") {
+				flow.status = "error";
+				flow.error = "superseded by a newer sign-in";
+				flow.finish();
+			}
+		}
+		const { promise: finished, resolve: finish } = Promise.withResolvers<void>();
+		flows.set(id, { id, signIn, status: "pending", createdAt: Date.now(), finished, finish });
+		emitEvent("plugboard.auth.started", { [PB.server]: signIn.server, flow: id });
+		return { flowId: id, startUrl: `http://127.0.0.1:${server.port}/oauth/start/${id}`, authorizationUrl: signIn.authorizationUrl.href };
+	};
 
 	const api = async (request: Request, url: URL): Promise<Response> => {
 		const pool = await ctx.pool();
@@ -177,8 +216,10 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 		if (approvalMatch && request.method === "POST") {
 			const body = (await request.json().catch(() => ({}))) as { answer?: string; channel?: string };
 			if (!["once", "always", "deny"].includes(String(body.answer))) return json({ error: 'answer must be "once", "always", or "deny"' }, 400);
+			// Plugboard's own changes never become a standing rule, whatever the answer says.
+			const savedRule = body.answer === "always" && approvals.list().find((p) => p.id === approvalMatch[1])?.permanent === true;
 			const answered = await approvals.answer(approvalMatch[1] as string, body.answer as Answer, body.channel === "cli" ? "cli" : "app");
-			return answered ? json({ ok: true }) : json({ error: "That request is no longer waiting: it was answered, timed out, or cancelled." }, 404);
+			return answered ? json({ ok: true, savedRule }) : json({ error: "That request is no longer waiting: it was answered, timed out, or cancelled." }, 404);
 		}
 		if (url.pathname === "/api/review" && request.method === "GET") {
 			const config = ctx.currentConfig();
@@ -193,23 +234,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			const body = (await request.json().catch(() => ({}))) as { server?: string; clientId?: string };
 			if (!body.server) return json({ error: "server is required" }, 400);
 			try {
-				const signIn = await beginSignIn(ctx, body.server, body.clientId);
-				// The id is in the browser pages' URLs, so it must not be guessable.
-				const id = randomBytes(16).toString("hex");
-				for (const [key, flow] of flows) if (Date.now() - flow.createdAt > FLOW_TTL_MS) flows.delete(key);
-				// A new sign-in replaces any unfinished one for the same server (a closed tab, a retry).
-				for (const flow of flows.values()) {
-					if (flow.signIn.server === signIn.server && flow.status === "pending") {
-						flow.status = "error";
-						flow.error = "superseded by a newer sign-in";
-						flow.finish();
-					}
-				}
-				const { promise: finished, resolve: finish } = Promise.withResolvers<void>();
-				flows.set(id, { id, signIn, status: "pending", createdAt: Date.now(), finished, finish });
-				emitEvent("plugboard.auth.started", { [PB.server]: signIn.server, flow: id });
-				// Open startUrl, not the provider: Plugboard's page says where the user is going first.
-				return json({ flowId: id, startUrl: `http://127.0.0.1:${server.port}/oauth/start/${id}`, authorizationUrl: signIn.authorizationUrl.href });
+				return json(await startSignIn(body.server, body.clientId));
 			} catch (error) {
 				return json({ error: error instanceof Error ? error.message : String(error) }, 400);
 			}

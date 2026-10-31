@@ -279,6 +279,8 @@ struct Approval: Decodable, Identifiable, Hashable, Sendable {
 	/// The script that made the call, when it came from execute.
 	let script: String?
 	let destructive: Bool
+	/// False for Plugboard's own changes (adding a server, loosening a setting): no "Always Allow".
+	let permanent: Bool?
 	let createdAt: Double
 	let expiresAt: Double
 

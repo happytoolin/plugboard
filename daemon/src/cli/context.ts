@@ -66,7 +66,8 @@ export class Context {
 		this.loading = undefined;
 		if (!loaded) return;
 		this.poolValue?.update(loaded.config);
-		for (const { server } of this.catalog.servers()) if (!loaded.config.servers[server]) this.catalog.removeServer(server);
+		// "plugboard" holds Plugboard's own tools, not a configured server (the name is reserved).
+		for (const { server } of this.catalog.servers()) if (server !== "plugboard" && !loaded.config.servers[server]) this.catalog.removeServer(server);
 	}
 
 	get db(): Database {
@@ -94,7 +95,7 @@ export class Context {
 	 * `ask` decisions prompt in the terminal (plug call, plug run); `plug mcp` passes false, since its
 	 * stdin carries the protocol. The daemon passes its approvals broker as `approver`.
 	 */
-	runner(interactive = false, approver?: Approver): Promise<CodeRunner> {
+	runner(interactive = false, approver?: Approver, builtin?: import("../manage/builtin.ts").Builtin): Promise<CodeRunner> {
 		this.runnerPromise ??= this.pool().then((pool) => new CodeRunner({
 			catalog: this.catalog,
 			pool,
@@ -102,6 +103,7 @@ export class Context {
 			log: this.log,
 			shapes: new ShapeStore(this.db),
 			...(approver ? { approver } : interactive && process.stdin.isTTY ? { approver: terminalApprover } : {}),
+			...(builtin ? { builtin } : {}),
 		}));
 		return this.runnerPromise;
 	}

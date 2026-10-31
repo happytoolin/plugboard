@@ -15,7 +15,7 @@ export interface Decision {
 	level: PolicyLevel;
 	reason: string;
 	/** What decided it, for explaining it to the user. */
-	kind?: "rule" | "read-only" | "destructive" | "read" | "default";
+	kind?: "rule" | "read-only" | "destructive" | "read" | "default" | "manage";
 }
 
 /** `*` matches any run of characters, including `__`. */

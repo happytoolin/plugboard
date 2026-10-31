@@ -59,6 +59,22 @@ make things stricter (ask before a tool runs), and never touch a tool you set a 
 the app, each server's page has a **Safety review** section with an Apply button per suggestion,
 and adding a server opens its page.
 
+## Agents managing Plugboard
+
+Agents get Plugboard's own tools, found with search like any other: `plugboard__list_servers`,
+`review_server`, `search_registry`, `add_server`, `change_server`, `change_tool`,
+`remove_server`, and `sign_in`. What decides is the direction of the change:
+
+- Reading, and changes that only tighten (turn off, read-only, ask, block), run at once.
+- Adding or removing a server, and anything that loosens (turn on, writable, allow, a new note),
+  asks you in the approval panel every time, with no "Always Allow". The panel says where a new
+  server connects or which program it runs, and shows the agent's reason marked as its claim.
+- Secret values never pass through an agent: it uses `${secret:NAME}` and asks you to set it.
+
+In Claude Code, `/mcp__plugboard__review <server>` asks the agent for a second opinion on a
+server's tools: it reads the review and the tool descriptions, tightens what should ask, and
+asks you before loosening anything.
+
 ## Approvals
 
 When a call needs your answer (a tool that changes data, a tool on a server you marked read-only

@@ -29,6 +29,8 @@ export interface PendingApproval {
 	/** The script that made the call, when it came from execute (cut when very long). */
 	script?: string;
 	destructive: boolean;
+	/** False for Plugboard's own changes (adding a server, loosening a setting): those never get "always allow". */
+	permanent: boolean;
 	createdAt: number;
 	expiresAt: number;
 }
@@ -80,6 +82,7 @@ export class ApprovalBroker {
 			args: cut(pretty(args), MAX_ARGS),
 			...(context.script ? { script: cut(context.script, MAX_SCRIPT) } : {}),
 			destructive: tool.annotations?.destructiveHint === true,
+			permanent: decision.kind !== "manage",
 			createdAt: now,
 			expiresAt: now + timeoutMs,
 		};
@@ -107,7 +110,7 @@ export class ApprovalBroker {
 		if (!entry) return false;
 		const where = channel === "app" ? "in the Plugboard app" : channel === "cli" ? "with plug approve" : `(${channel})`;
 		entry.settle({ approved: answer !== "deny", detail: answer === "deny" ? `declined ${where}` : `approved ${where}`, channel });
-		if (answer === "always") {
+		if (answer === "always" && entry.approval.permanent) {
 			try {
 				await this.options.allowAlways(entry.approval.toolId);
 			} catch (error) {
@@ -178,6 +181,8 @@ function why(tool: CatalogTool, decision: Decision): string {
 			return `Your rule ${decision.reason.replace(/^rule /, "")} asks before this tool runs.`;
 		case "default":
 			return "Your default setting asks before every tool call.";
+		case "manage":
+			return decision.reason;
 		default:
 			return decision.reason;
 	}

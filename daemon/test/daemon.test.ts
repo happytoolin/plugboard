@@ -330,3 +330,113 @@ describe("tool review API", () => {
 		expect((await fetch(`${base}/api/review?server=nope`, { headers: auth })).status).toBe(404);
 	});
 });
+
+describe("Plugboard's own tools for agents", () => {
+	const api = (path: string, init: RequestInit = {}) => fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...init.headers } });
+	type Pending = { id: string; toolId: string; why: string; permanent: boolean };
+	const pending = async () => ((await (await api("/api/approvals")).json()) as { pending: Pending[] }).pending;
+	const nextPending = async () => {
+		for (let i = 0; i < 100; i++) {
+			const [first] = await pending();
+			if (first) return first;
+			await Bun.sleep(50);
+		}
+		throw new Error("nothing asked");
+	};
+	const answer = (id: string, value: string) => api(`/api/approvals/${id}`, { method: "POST", body: JSON.stringify({ answer: value }) });
+	let client: McpClient;
+	const call = (tool: string, args: Record<string, unknown>) => client.callTool("call", { tool: `plugboard__${tool}`, args });
+	let toolId: string;
+
+	beforeAll(async () => {
+		client = new McpClient({ name: "managing-agent", version: "1", negotiation: "auto" });
+		await client.connect(new StreamableHttpTransport({ url: `${base}/mcp`, headers: { authorization: `Bearer ${token}` } }));
+		const tools = (await (await api("/api/tools?server=echo")).json()) as { id: string }[];
+		toolId = (tools.find((t) => t.id !== "echo__add") as { id: string }).id;
+	});
+
+	afterEach(async () => {
+		await Promise.all((await pending()).map((p) => answer(p.id, "deny")));
+	});
+
+	afterAll(async () => {
+		await client?.close();
+		await plug("rm", "echo2");
+		await plug("tools", "on", toolId);
+	});
+
+	it("finds them with search, and lists servers without asking", async () => {
+		const found = text(await client.callTool("search", { query: "add server" }));
+		expect(found).toContain("plugboard__add_server");
+		expect(found).toContain("[asks the user first]");
+		const listed = JSON.parse(text(await call("list_servers", {}))) as { name: string }[];
+		expect(listed.map((s) => s.name)).toContain("echo");
+	});
+
+	it("tightens at once: turning a tool off asks nobody", async () => {
+		expect(text(await call("change_tool", { tool: toolId, on: false }))).toContain("turned off");
+		expect(await pending()).toEqual([]);
+	});
+
+	it("loosens only after the user approves, and 'always' counts once", async () => {
+		const loosen = call("change_tool", { tool: toolId, on: true });
+		const approval = await nextPending();
+		expect(approval).toMatchObject({ toolId: "plugboard__change_tool", permanent: false, why: expect.stringContaining(`turns ${toolId} back on`) });
+		await answer(approval.id, "always");
+		expect(text(await loosen)).toContain("turned on");
+		const rules = JSON.parse((await plug("policy", "--json")).out) as { rules: Record<string, string> };
+		expect(rules.rules.plugboard__change_tool).toBeUndefined();
+	});
+
+	it("refuses secret values before asking anyone", async () => {
+		const refused = await call("add_server", { name: "echo2", command: [process.execPath, fixture, "legacy"], env: { API_TOKEN: "sk-live-abc123" } });
+		expect(refused.isError).toBe(true);
+		expect(text(refused)).toContain("${secret:echo2-api-token}");
+		expect(await pending()).toEqual([]);
+	});
+
+	it("adds a local server once the user approves, with what it runs in the request", async () => {
+		const adding = call("add_server", { name: "echo2", command: [process.execPath, fixture, "legacy"], note: "Test copy" });
+		const approval = await nextPending();
+		expect(approval.why).toContain("runs a program on this Mac");
+		expect(approval.why).toContain(fixture);
+		await answer(approval.id, "once");
+		const added = text(await adding);
+		expect(added).toContain("Added echo2.");
+		expect(added).toContain("3 tools:");
+	});
+
+	it("removes a server only after the user approves", async () => {
+		const removing = call("remove_server", { server: "echo2" });
+		await answer((await nextPending()).id, "deny");
+		expect((await removing).isError).toBe(true);
+		expect(JSON.parse(text(await call("list_servers", {}))).map((s: { name: string }) => s.name)).toContain("echo2");
+	});
+});
+
+describe("review prompt", () => {
+	it("offers a prompt that walks the agent through reviewing a server, and passes its reason to the user", async () => {
+		const client = new McpClient({ name: "reviewing-agent", version: "1", negotiation: "auto" });
+		await client.connect(new StreamableHttpTransport({ url: `${base}/mcp`, headers: { authorization: `Bearer ${token}` } }));
+		try {
+			const listed = await client.request<{ prompts: { name: string }[] }>("prompts/list", {});
+			expect(listed.prompts.map((p) => p.name)).toEqual(["review"]);
+			const prompt = await client.request<{ messages: { content: { text: string } }[] }>("prompts/get", { name: "review", arguments: { server: "echo" } });
+			expect(prompt.messages[0]?.content.text).toContain('plugboard__review_server with {"server": "echo"}');
+
+			const api = (path: string, init: RequestInit = {}) => fetch(`${base}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" } });
+			const removing = client.callTool("call", { tool: "plugboard__remove_server", args: { server: "echo", reason: "It is a test server nobody uses." } });
+			let why = "";
+			for (let i = 0; i < 100 && !why; i++) {
+				why = ((await (await api("/api/approvals")).json()) as { pending: { why: string }[] }).pending[0]?.why ?? "";
+				if (!why) await Bun.sleep(50);
+			}
+			expect(why).toContain("The agent says: “It is a test server nobody uses.”");
+			const { pending } = (await (await api("/api/approvals")).json()) as { pending: { id: string }[] };
+			await api(`/api/approvals/${pending[0]?.id}`, { method: "POST", body: JSON.stringify({ answer: "deny" }) });
+			expect((await removing).isError).toBe(true);
+		} finally {
+			await client.close();
+		}
+	});
+});

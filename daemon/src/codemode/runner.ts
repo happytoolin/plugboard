@@ -21,6 +21,7 @@ import {
 import { emitEvent, inSpan, payloadMode } from "../trace/telemetry.ts";
 import type { UpstreamPool } from "../upstream/pool.ts";
 import { describeForAgents, type ServerStatus, serverStatuses, unavailableTag } from "../upstream/status.ts";
+import type { Builtin } from "../manage/builtin.ts";
 import type { ExecutionLog } from "./log.ts";
 import { createSandbox } from "./sandbox.ts";
 import type { ShapeStore } from "./shape.ts";
@@ -45,6 +46,8 @@ export interface RunnerDeps {
 	shapes: ShapeStore;
 	/** Asks the human about `ask` decisions when a call brings no approver of its own. Without one, `ask` blocks. */
 	approver?: Approver;
+	/** Plugboard's own tools (server `plugboard`), in the daemon only. */
+	builtin?: Builtin;
 }
 
 export interface ExecuteOptions {
@@ -208,6 +211,7 @@ export class CodeRunner {
 	}
 
 	private visible(config: PlugConfig, tool: CatalogTool): boolean {
+		if (tool.server === this.deps.builtin?.server) return true;
 		return config.servers[tool.server]?.enabled === true && toolOffBy(config, tool) === undefined;
 	}
 
@@ -250,12 +254,17 @@ export class CodeRunner {
 	}
 
 	private async invokeNow(tool: CatalogTool, args: unknown, signal: AbortSignal | undefined, span: Span, approver: Approver | undefined): Promise<CallToolResult> {
+		const builtin = tool.server === this.deps.builtin?.server ? this.deps.builtin : undefined;
 		// Every path checks visibility first; this is the backstop for a turned-off tool or server.
-		const offBy = toolOffBy(this.deps.config(), tool);
-		if (offBy !== undefined || this.deps.config().servers[tool.server]?.enabled !== true) {
+		const offBy = builtin ? undefined : toolOffBy(this.deps.config(), tool);
+		if (!builtin && (offBy !== undefined || this.deps.config().servers[tool.server]?.enabled !== true)) {
 			throw new PolicyBlockedError(tool.id, { level: "deny", reason: offBy ? `turned off by the user (${offBy})` : `${tool.server} is turned off` }, "The user turned it off; do not retry.");
 		}
-		const decision = decide(this.deps.config(), tool);
+		// A malformed request to Plugboard's own tools is refused before anyone is asked.
+		const problem = builtin?.check(tool, (args ?? {}) as Record<string, unknown>);
+		if (problem) return { content: [{ type: "text", text: problem }], isError: true };
+		// Plugboard's own tools decide by the change asked for: tightening runs, loosening asks.
+		const decision = builtin ? await builtin.decide(tool, (args ?? {}) as Record<string, unknown>) : decide(this.deps.config(), tool);
 		span.setAttributes({ [PB.policyLevel]: decision.level, [PB.policyReason]: decision.reason });
 		if (decision.level === "deny") {
 			throw new PolicyBlockedError(tool.id, decision, `To allow it: plug policy set ${tool.id} allow`);
@@ -276,6 +285,7 @@ export class CodeRunner {
 				);
 			}
 		}
+		if (builtin) return builtin.call(tool, (args ?? {}) as Record<string, unknown>);
 		const connection = this.deps.pool.get(tool.server);
 		if (!connection) throw new Error(`Server ${tool.server} is not configured`);
 		const result = await connection.callTool(tool.name, (args ?? {}) as Record<string, unknown>, signal ? { signal } : {});
@@ -310,6 +320,7 @@ export class CodeRunner {
 		const statuses = new Map((await this.statuses()).map((s) => [s.name, s]));
 		if (options.server && !notes[options.server]) return `No server named "${options.server}". Search with an empty query to list servers.`;
 		const tag = (tool: CatalogTool) => {
+			if (tool.server === this.deps.builtin?.server) return this.deps.builtin.tag(tool);
 			const unavailable = unavailableTag(statuses.get(tool.server));
 			if (unavailable) return ` [${unavailable}]`;
 			const decision = decide(config, tool);
