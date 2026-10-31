@@ -118,7 +118,7 @@ export function serverInstructions(config: PlugConfig, catalog: Catalog): string
 		"",
 		"Tool ids look like server__tool. Find tools with search, read their types with describe, then run them with execute (a script that can make many calls and filter results) or call (one call).",
 		"Follow each server's note above; it comes from the user.",
-		"Plugboard's own tools (plugboard__list_servers, review_server, search_registry, add_server, change_server, change_tool, remove_server, sign_in) manage these servers. Tightening runs at once; adding a server or loosening a setting asks the user. Never pass secret values to them.",
+		"You can change Plugboard's own settings: call plugboard__change_tool to disable or enable one tool (or allow, ask, deny it), plugboard__change_server to disable or enable a whole server or make it read-only, and plugboard__list_servers, review_server, search_registry, add_server, remove_server, or sign_in for the rest. They are found with search and run with call. Disabling and blocking happen at once; enabling, allowing, and adding a server ask the user. Never pass secret values to them.",
 		"Servers can stop working (an expired sign-in, a missing secret). Search with an empty query to see which work right now and what the user must do for the others; results also tag tools that will fail. Do not retry a call that failed for those reasons.",
 	].join("\n");
 }

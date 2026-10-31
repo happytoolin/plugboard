@@ -461,3 +461,21 @@ describe("connecting by URL", () => {
 		expect(out.urlWithToken).toBe(`${base}/mcp/${token}`);
 	});
 });
+
+describe("finding Plugboard's own tools", () => {
+	it("points searches about changing settings at them, and lists them in the overview", async () => {
+		const client = new McpClient({ name: "finding-agent", version: "1", negotiation: "auto" });
+		await client.connect(new StreamableHttpTransport({ url: `${base}/mcp`, headers: { authorization: `Bearer ${token}` } }));
+		try {
+			const search = async (query: string) => text(await client.callTool("search", { query }));
+			for (const query of ["disable", "disable tools", "config", "settings", "enable a server"]) {
+				expect(await search(query)).toContain("plugboard__change_tool");
+			}
+			// Ordinary searches are left alone.
+			expect(await search("add two numbers")).not.toContain("To change Plugboard itself");
+			expect(await search("")).toContain("plugboard__change_server");
+		} finally {
+			await client.close();
+		}
+	});
+});

@@ -31,7 +31,7 @@ export const BUILTIN_TOOLS: Tool[] = [
 	{
 		name: "list_servers",
 		title: "List Plugboard servers",
-		description: "Every server in Plugboard: whether it is on, read-only, its note, its status (ready, needs sign-in, needs a secret, error), and its tool count.",
+		description: "Plugboard's own settings and config: every connected MCP server, whether it is on (enabled) or off (disabled), read-only, its note, its status (ready, needs sign-in, needs a secret, error), and its tool count.",
 		inputSchema: { type: "object", properties: {} },
 		annotations: { readOnlyHint: true, openWorldHint: false },
 	},
@@ -76,8 +76,8 @@ export const BUILTIN_TOOLS: Tool[] = [
 	},
 	{
 		name: "change_server",
-		title: "Change a server",
-		description: "Turn a server on or off, make it read-only or writable, or change its note. Turning off and making read-only happen at once; turning on, making writable, and new notes ask the user first.",
+		title: "Turn a server on or off",
+		description: "Change Plugboard's settings for a whole MCP server: enable or disable it (turn it on or off, hiding all its tools), make it read-only or writable, or change its note. Disabling and making read-only happen at once; enabling, making writable, and new notes ask the user first.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -93,9 +93,9 @@ export const BUILTIN_TOOLS: Tool[] = [
 	},
 	{
 		name: "change_tool",
-		title: "Change a tool",
+		title: "Turn a tool on or off",
 		description:
-			'Turn one tool on or off, or set what happens when an agent calls it: "allow", "ask" (the user approves each call), "deny", or "default" (remove the tool\'s own rule). Changes that make a tool stricter happen at once; the others ask the user first.',
+			'Change Plugboard\'s settings for one tool: enable or disable it (turn it on or off; a disabled tool is hidden from every agent), or set its permission when an agent calls it: "allow", "ask" (the user approves each call), "deny" (block it), or "default" (remove the tool\'s own rule). Disabling, blocking, and asking happen at once; the others ask the user first.',
 		inputSchema: {
 			type: "object",
 			properties: {

@@ -309,6 +309,12 @@ export class CodeRunner {
 		return serverStatuses(this.deps.config().servers, this.deps.catalog, (name) => this.deps.pool.get(name)?.health);
 	}
 
+	/** Where an agent learns it can change Plugboard itself: the overview, and searches that sound like it. */
+	private manageNote(): string {
+		if (!this.deps.builtin) return "";
+		return "\n\nTo change Plugboard itself, call its own tools with call: plugboard__change_tool turns one tool on or off (enable, disable) or sets allow, ask, or deny; plugboard__change_server turns a whole server on or off or makes it read-only; plugboard__list_servers, review_server, search_registry, add_server, remove_server, and sign_in do the rest. Disabling and blocking happen at once; enabling, allowing, and adding ask the user.";
+	}
+
 	/**
 	 * The `search` tool's text. An empty query lists servers with their status (or one server's tools);
 	 * otherwise matching tools, each tagged when the policy blocks it or its server cannot be used now,
@@ -332,7 +338,7 @@ export class CodeRunner {
 		if (!query.trim()) {
 			if (!options.server) {
 				const overview = describeForAgents([...statuses.values()]);
-				return overview ? `Servers:\n${overview}\n\nSearch with a query, e.g. search({ query: "list issues" }), or list one server's tools with search({ query: "", server: "linear" }).` : "No servers are configured.";
+				return overview ? `Servers:\n${overview}\n\nSearch with a query, e.g. search({ query: "list issues" }), or list one server's tools with search({ query: "", server: "linear" }).${this.manageNote()}` : `No servers are configured.${this.manageNote()}`;
 			}
 			const all = this.deps.catalog.tools(options.server);
 			const tools = all.filter((tool) => this.visible(config, tool));
@@ -348,15 +354,18 @@ export class CodeRunner {
 			.search(query, { ...(options.server ? { server: options.server } : {}), limit: limit + 20 })
 			.filter((hit) => this.visible(config, hit))
 			.slice(0, limit);
-		if (hits.length === 0) return `No tools match "${query}". Try other words, or search with an empty query to list servers.`;
+		// A search about changing settings gets pointed at Plugboard's own tools, whatever ranked first.
+		const aboutPlugboard = /\b(disabl|enabl|turn(ing)? (on|off)|hide|unhide|config|setting|plugboard|read.?only|writable|approv|permission|polic|(add|remov|install|uninstall|connect)\w* (a |an |the |new )?(mcp )?servers?|(allow|block|deny)\w* (a |the |this )?tools?)/i.test(query);
+		const note = aboutPlugboard ? this.manageNote() : "";
+		if (hits.length === 0) return `No tools match "${query}". Try other words, or search with an empty query to list servers.${note}`;
 		const tags = new Map(hits.map((hit) => [hit.id, tag(hit)]));
 		const lines = hits.map((hit) => `- ${signature(hit)}${tags.get(hit.id)}: ${firstLine(hit.description)}`);
 		// Declarations only for tools that can run: they are what the model will try next.
 		const fails = (hit: CatalogTool) => Boolean(tags.get(hit.id)?.startsWith(" [blocked") || tags.get(hit.id)?.includes(" unavailable: "));
 		const top = hits.filter((hit) => !fails(hit)).slice(0, 3).map((hit) => this.sandboxTool(hit));
 		const blocked = hits.filter(fails).length;
-		const note = blocked ? "\n\nTools tagged [blocked] or [… unavailable] will fail if called; do not retry them." : "";
-		return `${lines.join("\n")}${note}${top.length ? `\n\nDeclarations of the top ${top.length}:\n\`\`\`ts\n${renderDeclarations({ tools: top })}\n\`\`\`` : ""}`;
+		const blockedNote = blocked ? "\n\nTools tagged [blocked] or [… unavailable] will fail if called; do not retry them." : "";
+		return `${lines.join("\n")}${blockedNote}${top.length ? `\n\nDeclarations of the top ${top.length}:\n\`\`\`ts\n${renderDeclarations({ tools: top })}\n\`\`\`` : ""}${note}`;
 	}
 
 	/** The `describe` tool's text: declarations, observed result shapes, and server notes. */
