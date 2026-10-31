@@ -93,7 +93,9 @@ struct ServerDetailView: View {
 			}
 
 			Section {
-				if tools.isEmpty {
+				if let error = store.toolsError[name], tools.isEmpty {
+					LoadFailure(title: "Couldn’t load the tools", detail: error) { await store.loadTools(name) }
+				} else if tools.isEmpty {
 					HStack(spacing: 8) {
 						if !server.needsUser { ProgressView().controlSize(.small) }
 						Text(server.needsUser ? "Sign in to see its tools." : "Loading…").foregroundStyle(.secondary)

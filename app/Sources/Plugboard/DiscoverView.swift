@@ -44,7 +44,6 @@ struct DiscoverList: Decodable, Sendable {
 /// Browse the official MCP Registry: popular services first, search for anything else, add in a click.
 struct DiscoverView: View {
 	@Environment(Store.self) private var store
-	@State private var query = ""
 	@State private var entries: [DiscoverEntry] = []
 	@State private var loading = false
 	@State private var error: String?
@@ -56,14 +55,14 @@ struct DiscoverView: View {
 			VStack(alignment: .leading, spacing: 16) {
 				HStack {
 					VStack(alignment: .leading, spacing: 2) {
-						Text(query.isEmpty ? "Popular servers" : "Results for “\(query)”").font(.title2.weight(.semibold))
+						Text(store.discoverQuery.isEmpty ? "Popular servers" : "Results for “\(store.discoverQuery)”").font(.title2.weight(.semibold))
 						Text("From the official MCP Registry").font(.callout).foregroundStyle(.secondary)
 					}
 					Spacer()
 					Toggle("Official only", isOn: $officialOnly).toggleStyle(.switch).controlSize(.small)
 				}
 				if let error {
-					Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+					LoadFailure(title: "Couldn’t reach the MCP Registry", detail: error) { await load() }
 				}
 				if loading && entries.isEmpty {
 					ProgressView("Asking the registry…").frame(maxWidth: .infinity).padding(.top, 40)
@@ -77,10 +76,10 @@ struct DiscoverView: View {
 			.padding(20)
 		}
 		.navigationTitle("Discover")
-		.searchable(text: $query, prompt: "Search the MCP Registry")
-		.task(id: query) {
+		.searchable(text: Bindable(store).discoverQuery, prompt: "Search the MCP Registry")
+		.task(id: store.discoverQuery) {
 			// Wait for typing to pause before asking the registry.
-			if !query.isEmpty { try? await Task.sleep(for: .milliseconds(400)) }
+			if !store.discoverQuery.isEmpty { try? await Task.sleep(for: .milliseconds(400)) }
 			guard !Task.isCancelled else { return }
 			await load()
 		}
@@ -91,11 +90,11 @@ struct DiscoverView: View {
 		loading = true
 		defer { loading = false }
 		do {
-			let list = try await plugJSON(["discover"] + (query.isEmpty ? [] : [query]), as: DiscoverList.self)
+			let list = try await plugJSON(["discover"] + (store.discoverQuery.isEmpty ? [] : [store.discoverQuery]), as: DiscoverList.self)
 			entries = list.entries
 			error = nil
 		} catch {
-			self.error = error.localizedDescription
+			self.error = describe(error)
 		}
 	}
 }
@@ -132,7 +131,7 @@ private struct DiscoverCard: View {
 				if let added = entry.added, let first = added.first {
 					Menu {
 						Button("Open \(first)") {
-							store.show(server: first)
+							store.navigate(to: .servers(first))
 						}
 						Button("Add Another…", action: add)
 					} label: {
@@ -289,7 +288,7 @@ private struct DiscoverAddSheet: View {
 		await store.update()
 		dismiss()
 		// Open the new server's page: its safety review is the first thing to see.
-		store.show(server: name)
+		store.navigate(to: .servers(name))
 		// A remote that wants OAuth shows up as needing sign-in: start it now.
 		if let added = store.servers.first(where: { $0.name == name }), added.canSignIn { await store.signIn(name) }
 	}

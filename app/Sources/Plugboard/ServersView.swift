@@ -4,9 +4,6 @@ import SwiftUI
 /// icon, a name, and a status dot; the details live on the page and in tooltips.
 struct ServersView: View {
 	@Environment(Store.self) private var store
-	// PLUGBOARD_SHEET=add|import opens a sheet at launch (for snapshots).
-	@State private var adding = ProcessInfo.processInfo.environment["PLUGBOARD_SHEET"] == "add"
-	@State private var importing = ProcessInfo.processInfo.environment["PLUGBOARD_SHEET"] == "import"
 
 	var body: some View {
 		@Bindable var store = store
@@ -18,8 +15,8 @@ struct ServersView: View {
 					} description: {
 						Text("Add one, or import the ones your agents use.")
 					} actions: {
-						Button("Import from Agents") { importing = true }
-						Button("Add Server") { adding = true }.buttonStyle(.borderedProminent)
+						Button("Import from Agents") { store.sheet = .importServers }
+						Button("Add Server") { store.sheet = .addServer }.buttonStyle(.borderedProminent)
 					}
 					.navigationTitle("Servers")
 					.toolbar { toolbar }
@@ -51,18 +48,16 @@ struct ServersView: View {
 				}
 			}
 		}
-		.sheet(isPresented: $adding) { AddServerSheet() }
-		.sheet(isPresented: $importing) { ImportSheet() }
 		.onAppear(perform: keepSelection)
 		.onChange(of: store.servers) { keepSelection() }
 	}
 
 	@ToolbarContentBuilder private var toolbar: some ToolbarContent {
 		ToolbarItemGroup {
-			Button { importing = true } label: { Label("Import", systemImage: "square.and.arrow.down") }
-				.help("Add servers you already use in Claude Code, Cursor, Codex, and others")
-			Button { adding = true } label: { Label("Add Server", systemImage: "plus") }
-				.help("Add an MCP server")
+			Button { store.sheet = .importServers } label: { Label("Import", systemImage: "square.and.arrow.down") }
+				.help("Add servers you already use in Claude Code, Cursor, Codex, and others (⇧⌘I)")
+			Button { store.sheet = .addServer } label: { Label("Add Server", systemImage: "plus") }
+				.help("Add an MCP server (⌘N)")
 		}
 	}
 

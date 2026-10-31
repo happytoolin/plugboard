@@ -8,8 +8,16 @@ struct AgentsView: View {
 	var body: some View {
 		List {
 			SwiftUI.Section("Your agents") {
+				if let error = store.agentsError {
+					LoadFailure(title: "Couldn’t list your agents", detail: error) { await store.loadAgents() }
+				}
 				ForEach(store.agents) { AgentRow(agent: $0) }
-				if store.agents.isEmpty { Text("Looking for agents…").foregroundStyle(.secondary) }
+				if store.agents.isEmpty && store.agentsError == nil {
+					HStack(spacing: 8) {
+						ProgressView().controlSize(.small)
+						Text("Looking for agents…").foregroundStyle(.secondary)
+					}
+				}
 			}
 			SwiftUI.Section {
 				ConnectDetail(label: "Command", detail: "A stdio server named “plugboard”", value: store.agentCommand.joined(separator: " "))

@@ -10,13 +10,20 @@ struct ActivityView: View {
 			if store.activity.isEmpty {
 				ContentUnavailableView("Nothing has run yet", systemImage: "waveform.path.ecg")
 			} else {
-				List {
-					ForEach(Array(store.activity.enumerated()), id: \.element.id) { index, run in
-						// PLUGBOARD_EXPAND opens the first run (for snapshots of the detail).
-						RunRow(run: run, startExpanded: index == 0 && ProcessInfo.processInfo.environment["PLUGBOARD_EXPAND"] != nil)
+				ScrollViewReader { proxy in
+					List {
+						ForEach(Array(store.activity.enumerated()), id: \.element.id) { index, run in
+							// PLUGBOARD_EXPAND opens the first run (for snapshots of the detail); a link opens its run.
+							RunRow(run: run, startExpanded: run.id == store.focusedRun || (index == 0 && ProcessInfo.processInfo.environment["PLUGBOARD_EXPAND"] != nil))
+								.id(run.id)
+						}
+					}
+					.listStyle(.inset)
+					.task(id: store.focusedRun) {
+						guard let run = store.focusedRun else { return }
+						withAnimation(Motion.standard) { proxy.scrollTo(run, anchor: .top) }
 					}
 				}
-				.listStyle(.inset)
 			}
 		}
 		.navigationTitle("Activity")
@@ -33,6 +40,11 @@ struct RunRow: View {
 		_expanded = State(initialValue: startExpanded)
 	}
 
+	/// A link to this run opens it, even when the row is already on screen.
+	private func openIfFocused() {
+		if store.focusedRun == run.id, !expanded { withAnimation(Motion.standard) { expanded = true } }
+	}
+
 	var body: some View {
 		VStack(alignment: .leading, spacing: 10) {
 			Button {
@@ -46,7 +58,9 @@ struct RunRow: View {
 			}
 		}
 		.padding(.vertical, 6)
+		.onChange(of: store.focusedRun) { openIfFocused() }
 		.contextMenu {
+			Button("Copy Link") { copy(Route.activity(run.id).url.absoluteString) }
 			if let trace = run.traceId { Button("Copy “plug trace show \(trace.prefix(8))”") { copy("plug trace show \(trace.prefix(8))") } }
 			Button("Copy Script") { copy(run.code) }
 		}
@@ -149,6 +163,8 @@ struct RunDetail: View {
 				}
 				if let trace = store.traces[traceId] {
 					TraceOutline(trace: trace, showAll: showAll)
+				} else if let error = store.traceErrors[traceId] {
+					LoadFailure(title: "Couldn’t load the steps", detail: error) { await store.retryTrace(traceId) }
 				} else {
 					ProgressView().controlSize(.small).task { await store.loadTrace(traceId) }
 				}

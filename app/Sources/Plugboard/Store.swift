@@ -56,12 +56,36 @@ final class Store {
 	private(set) var busyAgents: Set<String> = []
 	/// Tool calls waiting for the user's answer, oldest first (long-polled from the daemon).
 	private(set) var approvals: [Approval] = []
-	/// The last action that failed, shown once.
-	var alert: String?
-	/// Where the window is: the sidebar selection, and a server to point at (after a sign-in).
-	var section: Page? = ProcessInfo.processInfo.environment["PLUGBOARD_SECTION"].flatMap { Page(rawValue: $0.capitalized) } ?? .servers
-	/// The server whose page shows beside the list (PLUGBOARD_SERVER picks one at launch).
-	var selectedServer: String? = ProcessInfo.processInfo.environment["PLUGBOARD_SERVER"]
+	/// The last thing that failed, shown as a banner until dismissed or timed out.
+	var problem: Problem?
+	/// Loads that failed, shown in place with Try Again.
+	private(set) var toolsError: [String: String] = [:]
+	private(set) var traceErrors: [String: String] = [:]
+	private(set) var agentsError: String?
+
+	/// Where the window is: the sidebar page, restored at launch (PLUGBOARD_SECTION overrides it).
+	var section: Page? = Store.restoredSection() {
+		didSet { UserDefaults.standard.set(section?.rawValue, forKey: "lastSection") }
+	}
+	/// The server whose page shows beside the list, restored at launch (PLUGBOARD_SERVER overrides it).
+	var selectedServer: String? = ProcessInfo.processInfo.environment["PLUGBOARD_SERVER"] ?? UserDefaults.standard.string(forKey: "lastServer") {
+		didSet { UserDefaults.standard.set(selectedServer, forKey: "lastServer") }
+	}
+	/// A sheet to open on the main window, from a menu command or a button anywhere.
+	var sheet: AppSheet? = ProcessInfo.processInfo.environment["PLUGBOARD_SHEET"].flatMap { ["add": AppSheet.addServer, "import": .importServers][$0] }
+	/// Discover's search, so a link can open it already searching.
+	var discoverQuery = ""
+	/// A run to open on the Activity page, from a link.
+	var focusedRun: String?
+	/// Set by a link to Settings; the main window opens the Settings window and clears it.
+	var settingsRequested = false
+
+	private static func restoredSection() -> Page {
+		if let forced = ProcessInfo.processInfo.environment["PLUGBOARD_SECTION"].flatMap({ Page(rawValue: $0.capitalized) }) { return forced }
+		return UserDefaults.standard.string(forKey: "lastSection").flatMap(Page.init(rawValue:)) ?? .servers
+	}
+
+	private static let mismatch = "This app and the Plugboard daemon donât match"
 
 	private var client: DaemonClient?
 	private var loop: Task<Void, Never>?
@@ -84,6 +108,10 @@ final class Store {
 		approvalsLoop = Task { await watchApprovals() }
 		// PLUGBOARD_DEMO_APPROVAL shows a sample request (for snapshots of the panel).
 		if ProcessInfo.processInfo.environment["PLUGBOARD_DEMO_APPROVAL"] != nil { approvals = [Approval.demo]; ApprovalPanel.shared.show() }
+		// PLUGBOARD_DEMO_PROBLEM shows a sample banner (for snapshots).
+		if ProcessInfo.processInfo.environment["PLUGBOARD_DEMO_PROBLEM"] != nil {
+			problem = Problem(title: "Couldn’t turn off linear", detail: "The daemon didn’t answer in time.", action: Problem.Action(label: "Try Again") {})
+		}
 		loop = Task {
 			await loadAgents()
 			while !Task.isCancelled {
@@ -120,10 +148,54 @@ final class Store {
 				Task { await loadIcon(server.name) }
 			}
 		} catch {
+			Log.daemon.error("Status failed: \(describe(error), privacy: .public)")
+			if error is DecodingError {
+				// It runs, but speaks a different version: say so once and keep what is on screen.
+				if problem?.title != Self.mismatch { report(Self.mismatch, describe(error)) }
+				return
+			}
 			// Stopped, or restarted with a new token: find it again next time.
 			self.client = nil
 			daemon = .offline
 		}
+	}
+
+	// MARK: Problems and navigation
+
+	/// Show what failed as a banner, with a way to try again when there is one, and log it.
+	func report(_ title: String, _ detail: String?, label: String = "Try Again", retry: (@MainActor () async -> Void)? = nil) {
+		Log.actions.error("\(title, privacy: .public): \(detail ?? "", privacy: .public)")
+		withAnimation(Motion.standard) {
+			problem = Problem(title: title, detail: detail, action: retry.map { Problem.Action(label: label, run: $0) })
+		}
+	}
+
+	func dismissProblem() {
+		withAnimation(Motion.standard) { problem = nil }
+	}
+
+	/// Go to a place in the app. Every link, menu command, and button that moves the window uses this.
+	func navigate(to route: Route) {
+		Log.app.info("Navigate to \(route.url.absoluteString, privacy: .public)")
+		if let page = route.page { section = page }
+		switch route {
+		case let .servers(name): if let name { selectedServer = name }
+		case let .activity(run): focusedRun = run
+		case let .discover(query): discoverQuery = query ?? ""
+		case .agents: break
+		case .approvals: if !approvals.isEmpty { ApprovalPanel.shared.show() }
+		case .settings: settingsRequested = true
+		}
+	}
+
+	/// A plugboard:// link, from a sign-in page, a notification, or another app.
+	func open(_ url: URL) {
+		guard let route = Route(url: url) else {
+			Log.app.error("Unknown link \(url.absoluteString, privacy: .public)")
+			return
+		}
+		navigate(to: route)
+		Task { await update() }
 	}
 
 	private func loadIcon(_ name: String) async {
@@ -156,7 +228,7 @@ final class Store {
 		do {
 			let _: [RefreshOutcome] = try await client.post("api/refresh")
 		} catch {
-			alert = error.localizedDescription
+			report("Couldnât refresh the servers", describe(error)) { await self.refresh() }
 		}
 		// Servers that had no icon may have one now (a new sign-in, a server back up).
 		iconsAsked = Set(icons.keys)
@@ -166,7 +238,18 @@ final class Store {
 
 	func loadTrace(_ id: String) async {
 		guard traces[id] == nil, let client else { return }
-		if let trace: Trace = try? await client.get("api/traces/\(id)") { traces[id] = trace }
+		do {
+			traces[id] = try await client.get("api/traces/\(id)") as Trace
+			traceErrors[id] = nil
+		} catch {
+			Log.daemon.error("Trace \(id, privacy: .public) failed: \(describe(error), privacy: .public)")
+			traceErrors[id] = describe(error)
+		}
+	}
+
+	func retryTrace(_ id: String) async {
+		traceErrors[id] = nil
+		await loadTrace(id)
 	}
 
 	// MARK: Turning things on and off
@@ -174,30 +257,38 @@ final class Store {
 	func loadTools(_ server: String) async {
 		guard let client else { return }
 		let query = [URLQueryItem(name: "server", value: server)]
-		if let list: [ToolInfo] = try? await client.get("api/tools", query: query) {
-			tools[server] = list
+		do {
+			tools[server] = try await client.get("api/tools", query: query) as [ToolInfo]
+			toolsError[server] = nil
+		} catch {
+			Log.daemon.error("Tools of \(server, privacy: .public) failed: \(describe(error), privacy: .public)")
+			toolsError[server] = describe(error)
+			return
 		}
-		if let review: ServerReview = try? await client.get("api/review", query: query) {
-			reviews[server] = review
+		do {
+			reviews[server] = try await client.get("api/review", query: query) as ServerReview
+		} catch {
+			// The review is extra: the page works without it.
+			Log.daemon.error("Review of \(server, privacy: .public) failed: \(describe(error), privacy: .public)")
 		}
 	}
 
 	/// Apply review suggestions (all, or the ones named). Each only makes a tool stricter.
 	func applySuggestions(_ server: String, ids: [String] = []) async {
-		await change(["review", server, "--apply"] + ids, tools: server)
+		await change(["review", server, "--apply"] + ids, tools: server, failure: "Couldnât apply the suggestion")
 	}
 
 	func setEnabled(_ server: String, _ on: Bool) async {
-		await change([on ? "enable" : "disable", server], tools: server)
+		await change([on ? "enable" : "disable", server], tools: server, failure: on ? "Couldnât turn on \(server)" : "Couldnât turn off \(server)")
 	}
 
 	func setReadOnly(_ server: String, _ on: Bool) async {
-		await change(["edit", server, on ? "--read-only" : "--writable"], tools: server)
+		await change(["edit", server, on ? "--read-only" : "--writable"], tools: server, failure: on ? "Couldnât make \(server) read-only" : "Couldnât make \(server) writable")
 	}
 
 	func setNote(_ server: String, _ note: String) async {
 		let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-		await change(trimmed.isEmpty ? ["edit", server, "--no-note"] : ["edit", server, "--note", trimmed], tools: nil)
+		await change(trimmed.isEmpty ? ["edit", server, "--no-note"] : ["edit", server, "--note", trimmed], tools: nil, failure: "Couldnât save the note")
 	}
 
 	/// One tool, or several ids and patterns (server__delete_*), on or off.
@@ -207,28 +298,28 @@ final class Store {
 			for index in list.indices where ids.contains(list[index].id) { list[index].on = on }
 			tools[server] = list
 		}
-		await change(["tools", on ? "on" : "off"] + ids, tools: server)
+		await change(["tools", on ? "on" : "off"] + ids, tools: server, failure: on ? "Couldnât turn the tool on" : "Couldnât turn the tool off")
 	}
 
 	/// A rule for exactly this tool, or nil to remove it and fall back to the default.
 	func setPolicy(_ tool: ToolInfo, server: String, level: String?) async {
 		if let level {
-			await change(["policy", "set", tool.id, level], tools: server)
+			await change(["policy", "set", tool.id, level], tools: server, failure: "Couldnât change \(tool.title ?? tool.name)")
 		} else if tool.rule != nil {
-			await change(["policy", "rm", tool.id], tools: server)
+			await change(["policy", "rm", tool.id], tools: server, failure: "Couldnât change \(tool.title ?? tool.name)")
 		}
 	}
 
 	func setDefaultPolicy(_ level: String) async {
-		await change(["policy", "default", level], tools: nil)
+		await change(["policy", "default", level], tools: nil, failure: "Couldnât change the default")
 		for server in tools.keys { await loadTools(server) }
 	}
 
 	/// Run a `plug` command that edits the config, then read the result back from the daemon,
 	/// which reloads the file a moment after it changes.
-	private func change(_ arguments: [String], tools server: String?) async {
+	private func change(_ arguments: [String], tools server: String?, failure title: String) async {
 		let result = await runPlug(arguments)
-		if !result.ok { alert = result.message }
+		if !result.ok { report(title, result.message) { await self.change(arguments, tools: server, failure: title) } }
 		try? await Task.sleep(for: .milliseconds(450))
 		await update()
 		if let server { await loadTools(server) }
@@ -255,7 +346,7 @@ final class Store {
 			}
 		} catch is CancellationError {
 		} catch {
-			alert = error.localizedDescription
+			report("Couldnât sign in to \(server)", describe(error)) { await self.signIn(server) }
 		}
 		iconsAsked.remove(server)
 		await update()
@@ -264,11 +355,12 @@ final class Store {
 	/// Saves through `plug secret set`, which also reconnects the servers that use the secret.
 	func setSecret(_ name: String, value: String) async {
 		let result = await runPlug(["secret", "set", name], input: value)
-		if !result.ok { alert = result.message }
+		// No Try Again: the value isn't kept around.
+		if !result.ok { report("Couldnât save \(name)", result.message) }
 		await update()
 	}
 
-	/// `plug add …`; returns the CLI's message when it failed.
+	/// `plug add â¦`; returns the CLI's message when it failed.
 	func addServer(_ arguments: [String]) async -> String? {
 		let result = await runPlug(["add"] + arguments)
 		await update()
@@ -277,7 +369,7 @@ final class Store {
 
 	func removeServer(_ name: String) async {
 		let result = await runPlug(["rm", name])
-		if !result.ok { alert = result.message }
+		if !result.ok { report("Couldnât remove \(name)", result.message) { await self.removeServer(name) } }
 		await update()
 	}
 
@@ -286,7 +378,7 @@ final class Store {
 		defer { startingDaemon = false }
 		let installed = FileManager.default.fileExists(atPath: Paths.launchAgent.path(percentEncoded: false))
 		let result = await runPlug(["daemon", installed ? "start" : "install"])
-		if !result.ok { alert = result.message }
+		if !result.ok { report("Couldnât start Plugboard", result.message) { await self.startDaemon() } }
 		client = nil
 		await update()
 	}
@@ -294,9 +386,14 @@ final class Store {
 	// MARK: Agents and import
 
 	func loadAgents() async {
-		if let list = try? await plugJSON(["connect"], as: AgentList.self) {
+		do {
+			let list = try await plugJSON(["connect"], as: AgentList.self)
 			agents = list.clients
 			agentCommand = list.command
+			agentsError = nil
+		} catch {
+			Log.actions.error("Agents failed: \(describe(error), privacy: .public)")
+			agentsError = describe(error)
 		}
 	}
 
@@ -304,7 +401,10 @@ final class Store {
 		busyAgents.insert(id)
 		defer { busyAgents.remove(id) }
 		let result = await runPlug(["connect", id] + (connected ? [] : ["--undo"]))
-		if !result.ok { alert = result.message }
+		if !result.ok {
+			let label = agents.first { $0.id == id }?.label ?? id
+			report(connected ? "Couldnât connect \(label)" : "Couldnât disconnect \(label)", result.message) { await self.setAgent(id, connected: connected) }
+		}
 		await loadAgents()
 	}
 
@@ -318,7 +418,11 @@ final class Store {
 		for _ in 0..<40 where !NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty {
 			try? await Task.sleep(for: .milliseconds(250))
 		}
-		_ = try? await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+		do {
+			_ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+		} catch {
+			report("Couldnât reopen \(agent.label)", describe(error)) { await self.restartAgent(agent) }
+		}
 		try? await Task.sleep(for: .seconds(1))
 		await loadAgents()
 	}
@@ -378,34 +482,12 @@ final class Store {
 		do {
 			let _: Answered = try await client.post("api/approvals/\(approval.id)", ["answer": answer, "channel": "app"])
 		} catch {
-			alert = error.localizedDescription
+			report("Couldnât answer \(approval.client)âs request", describe(error))
 		}
 	}
 
 	func answer(id: String, _ answer: String) async {
 		if let approval = approvals.first(where: { $0.id == id }) { await self.answer(approval, answer) }
-	}
-
-	/// Open the Servers page on one server.
-	func show(server name: String) {
-		section = .servers
-		selectedServer = name
-	}
-
-	/// plugboard://servers/<name>, from the sign-in result page.
-	func open(_ url: URL) {
-		guard url.scheme == "plugboard" else { return }
-		if url.host() == "servers" {
-			section = .servers
-			// Back from a sign-in: open that server's page.
-			if let name = url.pathComponents.dropFirst().first { selectedServer = name }
-		} else if url.host() == "activity" {
-			section = .activity
-		} else if url.host() == "approvals" {
-			if !approvals.isEmpty { ApprovalPanel.shared.show() }
-			return
-		}
-		Task { await update() }
 	}
 
 	private struct RefreshOutcome: Decodable { let server: String }

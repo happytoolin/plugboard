@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MainWindow: View {
 	@Environment(Store.self) private var store
+	@Environment(\.openSettings) private var openSettings
 
 	var body: some View {
 		@Bindable var store = store
@@ -13,17 +14,29 @@ struct MainWindow: View {
 			.navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
 			.safeAreaInset(edge: .bottom) { daemonFooter }
 		} detail: {
-			switch store.daemon {
-			case .checking:
-				ProgressView()
-			case .offline:
-				DaemonOffline()
-			case .online:
-				switch store.section ?? .servers {
-				case .servers: ServersView()
-				case .activity: ActivityView()
-				case .agents: AgentsView()
-				case .discover: DiscoverView()
+			Group {
+				switch store.daemon {
+				case .checking:
+					ProgressView()
+				case .offline:
+					DaemonOffline()
+				case .online:
+					switch store.section ?? .servers {
+					case .servers: ServersView()
+					case .activity: ActivityView()
+					case .agents: AgentsView()
+					case .discover: DiscoverView()
+					}
+				}
+			}
+			// What failed shows at the bottom of the content and goes away by itself; it never blocks the window.
+			.overlay(alignment: .bottom) {
+				if let problem = store.problem {
+					ProblemBanner(problem: problem) { store.dismissProblem() }
+						.padding(.horizontal, 24)
+						.padding(.bottom, 20)
+						.transition(Motion.reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+						.id(problem.id)
 				}
 			}
 		}
@@ -48,10 +61,16 @@ struct MainWindow: View {
 				.disabled(store.daemon == .offline || store.refreshing)
 			}
 		}
-		.alert("Plugboard", isPresented: Binding(get: { store.alert != nil }, set: { if !$0 { store.alert = nil } })) {
-			Button("OK") { store.alert = nil }
-		} message: {
-			Text(store.alert ?? "")
+		.sheet(item: $store.sheet) { sheet in
+			switch sheet {
+			case .addServer: AddServerSheet()
+			case .importServers: ImportSheet()
+			}
+		}
+		.onChange(of: store.settingsRequested) { _, requested in
+			guard requested else { return }
+			store.settingsRequested = false
+			openSettings()
 		}
 	}
 
@@ -94,7 +113,7 @@ struct DaemonOffline: View {
 		ContentUnavailableView {
 			Label("Plugboard isn't running", systemImage: "powerplug")
 		} description: {
-			Text("The daemon connects your MCP servers and serves your agents. It starts at login once installed.")
+			Text("It connects your MCP servers and serves your agents.")
 		} actions: {
 			Button(store.startingDaemon ? "Starting…" : "Start Plugboard") {
 				Task { await store.startDaemon() }

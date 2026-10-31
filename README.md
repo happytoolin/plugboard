@@ -108,6 +108,17 @@ and the agent is told so. Agents never get a way to approve: they only hear whet
 ahead. An agent that can run any shell command as you can also edit Plugboard's config, so keep
 your agent's own permission prompts on for shell commands.
 
+- **Shortcuts:** ⌘1–⌘4 for Servers, Activity, Agents, and Discover; ⌘N adds a server, ⇧⌘I
+  imports, ⌘R refreshes. The window reopens on the page and server you left it on.
+- **Links:** `plugboard://servers/<name>`, `plugboard://activity/<run id>`, `plugboard://agents`,
+  `plugboard://discover?q=<search>`, `plugboard://approvals`, `plugboard://settings`. A run's
+  context menu copies its link.
+- **When something fails,** a banner at the bottom says what and why, with Try Again when it
+  helps; a list that didn't load says so in place. Nothing blocks the window.
+- **Logs:** the app writes to the system log (Console.app, subsystem `dev.plugboard.app`), or
+  `log stream --predicate 'subsystem == "dev.plugboard.app"'`.
+- **Tests:** `swift test --package-path app`.
+
 Sign-ins start on a Plugboard page that shows where you are going and what is asked, then
 continue to the provider; the redirect back shows the result and an Open Plugboard button.
 The app talks to the daemon's control API with the same token check as the CLI, and uses `plug`

@@ -18,7 +18,7 @@ struct PlugboardApp: App {
 			MainWindow()
 				.environment(store)
 				.frame(minWidth: 760, minHeight: 480)
-				// plugboard://servers/<name> from the sign-in result page.
+				// plugboard:// links: sign-in results, notifications, other apps (see Route).
 				.onOpenURL { url in
 					store.open(url)
 					NSApp.activate()
@@ -36,8 +36,47 @@ struct PlugboardApp: App {
 			Image(systemName: !store.approvals.isEmpty ? "hand.raised.fill" : store.daemon == .offline ? "powerplug" : "powerplug.fill")
 		}
 
+		.commands { PlugboardCommands(store: store) }
+
 		Settings {
 			SettingsView().environment(store)
+		}
+	}
+}
+
+/// The menu bar commands of a Mac app: New and Import in File, the pages and Refresh in View.
+struct PlugboardCommands: Commands {
+	let store: Store
+
+	var body: some Commands {
+		CommandGroup(replacing: .newItem) {
+			Button("Add Server…") { store.sheet = .addServer }
+				.keyboardShortcut("n")
+			Button("Import Servers…") { store.sheet = .importServers }
+				.keyboardShortcut("i", modifiers: [.command, .shift])
+		}
+		CommandGroup(before: .sidebar) {
+			ForEach(Array(Page.allCases.enumerated()), id: \.element) { index, page in
+				Button(page.rawValue) { store.navigate(to: page.route) }
+					.keyboardShortcut(KeyEquivalent(Character("\(index + 1)")))
+			}
+			Divider()
+			Button("Refresh") { Task { await store.refresh() } }
+				.keyboardShortcut("r")
+				.disabled(store.daemon == .offline)
+			Divider()
+		}
+	}
+}
+
+extension Page {
+	/// This page as a place to go.
+	var route: Route {
+		switch self {
+		case .servers: .servers(nil)
+		case .activity: .activity(nil)
+		case .agents: .agents
+		case .discover: .discover(nil)
 		}
 	}
 }
@@ -105,8 +144,7 @@ struct MenuBarMenu: View {
 	}
 
 	private func show(_ section: Page, highlight: String? = nil) {
-		store.section = section
-		if let highlight { store.selectedServer = highlight }
+		store.navigate(to: section == .servers ? .servers(highlight) : section.route)
 		openWindow(id: "main")
 		NSApp.activate()
 	}
@@ -190,7 +228,7 @@ struct SettingsView: View {
 			do {
 				if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
 			} catch {
-				store.alert = "Could not change the login item: \(error.localizedDescription)"
+				store.report(on ? "Couldn’t open Plugboard at login" : "Couldn’t stop opening Plugboard at login", describe(error))
 				openAtLogin = SMAppService.mainApp.status == .enabled
 			}
 		}
