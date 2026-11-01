@@ -8,6 +8,15 @@ import SwiftUI
 	static var standard: Animation? { reduceMotion ? nil : .smooth(duration: 0.3) }
 	/// Small changes in place: a status, a count, a row dimming.
 	static var quick: Animation { reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.2) }
+	/// Opening a page and going back to the list. With Reduce Motion, a short fade.
+	static var page: Animation { reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.3) }
+
+	/// A page coming in from one side, or leaving toward it: a short slide under a fade, so the way
+	/// in and the way back read as directions without the whole page sweeping across. With Reduce
+	/// Motion, only the fade.
+	static func pageTransition(from edge: HorizontalEdge) -> AnyTransition {
+		reduceMotion ? .opacity : .offset(x: edge == .leading ? -32 : 32).combined(with: .opacity)
+	}
 
 	static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 }

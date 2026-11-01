@@ -23,10 +23,9 @@ struct ServerDetailView: View {
 			}
 		}
 		.navigationTitle(name)
-		.task {
-			note = server?.note ?? ""
-			await store.loadTools(name)
-		}
+		// Before the first frame, so the field doesn't fill in while the page comes in.
+		.onAppear { note = server?.note ?? "" }
+		.task { await store.loadTools(name) }
 	}
 
 	private func content(_ server: Server) -> some View {

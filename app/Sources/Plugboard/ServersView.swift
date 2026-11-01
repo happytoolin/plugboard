@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Servers: every server across the page. Opening one splits the page, list on the left and the
-/// server's page on the right, as in Mail; Back or Esc returns to the full list. Arriving on the page
-/// always shows the full list.
+/// Servers: every server across the page. Opening one shows its page in the list's place, coming in
+/// from the right; Back (⌘[ or Esc) slides it away and the list returns from the left. Arriving on
+/// the page always shows the list.
 struct ServersView: View {
 	@Environment(Store.self) private var store
 
@@ -14,7 +14,7 @@ struct ServersView: View {
 
 	var body: some View {
 		NavigationStack {
-			Group {
+			ZStack {
 				if store.servers.isEmpty {
 					ContentUnavailableView {
 						Label("No servers yet", systemImage: "server.rack")
@@ -25,35 +25,33 @@ struct ServersView: View {
 						Button("Add Server") { store.sheet = .addServer }.buttonStyle(.borderedProminent)
 					}
 				} else if let name = open {
-					HStack(spacing: 0) {
-						list(wide: false).frame(width: 240)
-						Divider()
-						ServerDetailView(name: name).id(name).frame(maxWidth: .infinity)
-					}
-					.onExitCommand(perform: close)
+					ServerDetailView(name: name)
+						.id(name)
+						.transition(Motion.pageTransition(from: .trailing))
 				} else {
-					list(wide: true)
+					list.transition(Motion.pageTransition(from: .leading))
 				}
 			}
+			.animation(Motion.page, value: open)
 			.navigationTitle(open ?? "Servers")
 			.toolbar { toolbar }
+			.onExitCommand(perform: open == nil ? nil : { close() })
 		}
-		.animation(Motion.standard, value: open == nil)
 		// A removed server's page closes.
 		.onChange(of: store.servers) { if store.selectedServer != nil, open == nil { store.selectedServer = nil } }
 	}
 
-	@ViewBuilder private func list(wide: Bool) -> some View {
+	private var list: some View {
 		@Bindable var store = store
-		let rows = List(selection: $store.selectedServer) {
+		return List(selection: $store.selectedServer) {
 			if !store.needsUser.isEmpty {
-				SwiftUI.Section("Needs you") { ForEach(store.needsUser) { ServerListRow(server: $0, wide: wide) } }
+				SwiftUI.Section("Needs you") { ForEach(store.needsUser) { ServerListRow(server: $0) } }
 			}
-			SwiftUI.Section("Ready") { ForEach(store.servers.filter { $0.enabled && !$0.needsUser }) { ServerListRow(server: $0, wide: wide) } }
+			SwiftUI.Section("Ready") { ForEach(store.servers.filter { $0.enabled && !$0.needsUser }) { ServerListRow(server: $0) } }
 			let off = store.servers.filter { !$0.enabled }
-			if !off.isEmpty { SwiftUI.Section("Off") { ForEach(off) { ServerListRow(server: $0, wide: wide) } } }
+			if !off.isEmpty { SwiftUI.Section("Off") { ForEach(off) { ServerListRow(server: $0) } } }
 		}
-		if wide { rows.listStyle(.inset) } else { rows.listStyle(.sidebar) }
+		.listStyle(.inset)
 	}
 
 	private func close() {
@@ -64,7 +62,8 @@ struct ServersView: View {
 		if open != nil {
 			ToolbarItem(placement: .navigation) {
 				Button(action: close) { Label("All Servers", systemImage: "chevron.backward") }
-					.help("Back to all servers (Esc)")
+					.keyboardShortcut("[", modifiers: .command)
+					.help("Back to all servers (⌘[)")
 			}
 		}
 		ToolbarItemGroup {
@@ -76,13 +75,11 @@ struct ServersView: View {
 	}
 }
 
-/// One server in the list: icon, name, a lock when read-only, and a status dot. Across the full page
-/// it also shows its note and its status or tool count; beside a server's page those move to the
-/// tooltip. Actions are in the context menu.
+/// One server in the list: icon, name and note, a lock when read-only, the problem or the tool
+/// count, and a status dot. A click opens its page; the other actions are in the context menu.
 private struct ServerListRow: View {
 	@Environment(Store.self) private var store
 	let server: Server
-	var wide = false
 	@State private var confirmingRemove = false
 	@State private var addingAccount = false
 
@@ -90,33 +87,26 @@ private struct ServerListRow: View {
 	private var dot: Color { server.enabled ? server.color : Color.secondary.opacity(0.6) }
 
 	var body: some View {
-		HStack(spacing: wide ? 12 : 10) {
-			ServerIcon(name: server.name, kind: server.kind, size: wide ? 32 : 24)
-			if wide {
-				VStack(alignment: .leading, spacing: 1) {
-					HStack(spacing: 5) {
-						Text(server.name).fontWeight(.medium).lineLimit(1)
-						lock
-					}
-					if let note = server.note, !note.isEmpty {
-						Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-					}
+		HStack(spacing: 12) {
+			ServerIcon(name: server.name, kind: server.kind, size: 32)
+			VStack(alignment: .leading, spacing: 1) {
+				HStack(spacing: 5) {
+					Text(server.name).fontWeight(.medium).lineLimit(1)
+					if server.readOnly { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary).help("Read-only") }
 				}
-			} else {
-				Text(server.name).lineLimit(1)
-				lock
+				if let note = server.note, !note.isEmpty {
+					Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+				}
 			}
 			Spacer(minLength: 4)
-			if wide {
-				Text(summary).font(.callout).foregroundStyle(loud ? server.color : .secondary).lineLimit(1)
-			}
+			Text(summary).font(.callout).foregroundStyle(loud ? server.color : .secondary).lineLimit(1)
 			if store.signingIn.contains(server.name) {
 				ProgressView().controlSize(.mini)
 			} else {
 				Circle().fill(dot).frame(width: 7, height: 7)
 			}
 		}
-		.padding(.vertical, wide ? 4 : 2)
+		.padding(.vertical, 4)
 		.opacity(server.enabled ? 1 : 0.55)
 		.animation(Motion.quick, value: server.enabled)
 		.help(tooltip)
@@ -139,17 +129,13 @@ private struct ServerListRow: View {
 		}
 	}
 
-	@ViewBuilder private var lock: some View {
-		if server.readOnly { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary).help("Read-only") }
-	}
-
 	private var tooltip: String {
 		let status = server.enabled ? server.statusText : "Off"
 		guard let tools = server.tools, tools > 0, !loud else { return status }
 		return "\(status) · \(plural(tools, "tool"))"
 	}
 
-	/// What the full-width row says on the right: the problem when there is one, else the tool count.
+	/// What the row says on the right: the problem when there is one, else the tool count.
 	private var summary: String {
 		if !server.enabled { return "Off" }
 		if loud { return server.statusText }

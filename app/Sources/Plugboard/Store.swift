@@ -71,7 +71,7 @@ final class Store {
 			if section == .servers, oldValue != .servers { selectedServer = nil }
 		}
 	}
-	/// The server whose page is open beside the list. None at launch (PLUGBOARD_SERVER opens one, for snapshots).
+	/// The server whose page is open in place of the list. None at launch (PLUGBOARD_SERVER opens one, for snapshots).
 	var selectedServer: String? = ProcessInfo.processInfo.environment["PLUGBOARD_SERVER"]
 	/// A sheet to open on the main window, from a menu command or a button anywhere.
 	var sheet: AppSheet? = ProcessInfo.processInfo.environment["PLUGBOARD_SHEET"].flatMap { ["add": AppSheet.addServer, "import": .importServers][$0] }
