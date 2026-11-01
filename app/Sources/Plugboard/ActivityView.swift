@@ -118,7 +118,7 @@ struct RunRow: View {
 				.padding(.top, 4)
 			Image(systemName: statusIcon.0).foregroundStyle(statusIcon.1).font(.title3)
 			VStack(alignment: .leading, spacing: 5) {
-				Text(run.summary).font(.system(.body, design: .monospaced)).lineLimit(1)
+				Text(Highlight.attributed(run.summary, as: .javascript)).font(.system(.body, design: .monospaced)).lineLimit(1)
 				HStack(spacing: 6) {
 					Chip(text: run.client, symbol: "sparkles", color: .purple)
 					Text(run.date, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
@@ -228,12 +228,14 @@ struct RunDetail: View {
 					.frame(maxWidth: .infinity, alignment: .leading)
 					.background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
 			}
-			Collapsible("Script", detail: plural(run.lines, "line")) {
-				CodeBlock(text: run.code)
+			// PLUGBOARD_EXPAND=3 opens the script and output too (for snapshots of the code).
+			let openCode = ProcessInfo.processInfo.environment["PLUGBOARD_EXPAND"] == "3"
+			Collapsible(run.kind == "call" ? "Call" : "Script", detail: run.kind == "call" ? nil : plural(run.lines, "line"), open: openCode) {
+				CodeBlock(text: run.kind == "call" ? PrettyJSON.call(run.code) : run.code, language: .javascript)
 			}
 			if let output = run.outputPreview, !output.isEmpty {
-				Collapsible("Output", detail: plural(output.count, "character")) {
-					CodeBlock(text: output)
+				Collapsible("Output", detail: plural(output.count, "character"), open: openCode) {
+					CodeBlock(text: PrettyJSON.readable(output))
 				}
 			}
 			if let traceId = run.traceId {
@@ -259,10 +261,17 @@ struct RunDetail: View {
 
 /// Code or JSON in a scrolling box. Long text shows its first 20,000 characters, with Show All
 /// (up to 500,000) and Copy (all of it): laying out megabytes in one Text stalls the window.
+/// Code or JSON in a scrolling box, in Xcode's colors (see Highlight), with a copy button on hover.
+/// Long text shows its first 20,000 characters, with Show All (up to 500,000) and Copy All: laying
+/// out megabytes in one Text stalls the window.
 struct CodeBlock: View {
 	let text: String
+	/// What the text is; nil means JSON when it looks like JSON, else plain.
+	var language: Highlight.Language?
 	var maxHeight: CGFloat = 220
 	@State private var showAll = false
+	@State private var hovering = false
+	@State private var copied = false
 
 	private static let preview = 20_000
 	private static let most = 500_000
@@ -271,7 +280,7 @@ struct CodeBlock: View {
 		let long = text.utf8.count > Self.preview
 		VStack(alignment: .leading, spacing: 4) {
 			ScrollView(.vertical) {
-				Text(shortened(text, to: showAll ? Self.most : Self.preview))
+				Text(content(upTo: showAll ? Self.most : Self.preview))
 					.font(.system(.callout, design: .monospaced))
 					.textSelection(.enabled)
 					.frame(maxWidth: .infinity, alignment: .leading)
@@ -280,6 +289,28 @@ struct CodeBlock: View {
 			.frame(maxHeight: showAll ? maxHeight * 2 : maxHeight)
 			.fixedSize(horizontal: false, vertical: true)
 			.background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+			.overlay(alignment: .topTrailing) {
+				if hovering {
+					Button {
+						copy(text)
+						copied = true
+						Task {
+							try? await Task.sleep(for: .seconds(1.5))
+							copied = false
+						}
+					} label: {
+						Image(systemName: copied ? "checkmark" : "doc.on.doc")
+							.contentTransition(.symbolEffect(.replace))
+							.frame(width: 22, height: 22)
+					}
+					.buttonStyle(.borderless)
+					.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+					.padding(6)
+					.help("Copy")
+					.transition(.opacity)
+				}
+			}
+			.onHover { inside in withAnimation(Motion.quick) { hovering = inside } }
 			if long {
 				HStack(spacing: 12) {
 					Button(showAll ? "Show Less" : "Show All") { showAll.toggle() }
@@ -289,6 +320,19 @@ struct CodeBlock: View {
 				.font(.caption)
 			}
 		}
+	}
+
+	/// The first `limit` characters in color, then how much is left out, in gray (not colored as code).
+	private func content(upTo limit: Int) -> AttributedString {
+		let language = self.language ?? Highlight.guess(text)
+		guard text.utf8.count > limit, let end = text.index(text.startIndex, offsetBy: limit, limitedBy: text.endIndex), end < text.endIndex else {
+			return Highlight.attributed(text, as: language)
+		}
+		var shown = Highlight.attributed(String(text[..<end]), as: language)
+		var more = AttributedString("… (\(ByteCountFormatter.string(fromByteCount: Int64(text.utf8.count - text[..<end].utf8.count), countStyle: .file)) more)")
+		more.foregroundColor = .secondary
+		shown.append(more)
+		return shown
 	}
 }
 
@@ -616,7 +660,7 @@ private struct SpanDetail: View {
 			}
 			if let result = span.attributes?["gen_ai.tool.call.result"]?.string {
 				Text("Result").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-				CodeBlock(text: PrettyJSON.format(result), maxHeight: 200)
+				CodeBlock(text: PrettyJSON.readable(result), maxHeight: 200)
 			}
 			Collapsible("All attributes", detail: "\(span.attributes?.objectKeys.count ?? 0)") {
 				VStack(alignment: .leading, spacing: 2) {
@@ -655,6 +699,38 @@ enum PrettyJSON {
 		}
 		cache.setObject(formatted as NSString, forKey: text as NSString)
 		return formatted
+	}
+
+	/// A direct call as the daemon records it, `server__tool({…})` on one line, with its arguments
+	/// indented. Anything else (a script) is left as it is.
+	static func call(_ code: String) -> String {
+		let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard trimmed.hasSuffix(")"), let open = trimmed.firstIndex(of: "(") else { return code }
+		let name = trimmed[..<open]
+		guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || "_$.".contains($0) }) else { return code }
+		let arguments = String(trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)])
+		let pretty = format(arguments)
+		return pretty == arguments ? code : "\(name)(\(pretty))"
+	}
+
+	/// A tool's result made readable. MCP results wrap their text in content items
+	/// (`[{"type": "text", "text": "…"}]`, or the same under "content"), which shows as one long
+	/// string full of \n: this shows the text itself, with its line breaks, indented when it is
+	/// JSON too. Other JSON is indented; anything else comes as it is.
+	static func readable(_ text: String) -> String {
+		guard text.utf8.count <= 256 * 1024 else { return text }
+		let key = "readable\u{0}\(text)" as NSString
+		if let known = cache.object(forKey: key) { return known as String }
+		var result = format(text)
+		if let data = text.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) {
+			let items = (object as? [Any]) ?? ((object as? [String: Any])?["content"] as? [Any])
+			let texts = items?.compactMap { ($0 as? [String: Any])?["text"] as? String } ?? []
+			if let items, !items.isEmpty, texts.count == items.count {
+				result = texts.map(format).joined(separator: "\n\n")
+			}
+		}
+		cache.setObject(result as NSString, forKey: key)
+		return result
 	}
 }
 

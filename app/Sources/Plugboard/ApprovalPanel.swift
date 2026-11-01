@@ -106,11 +106,11 @@ private struct ApprovalCard: View {
 
 			VStack(alignment: .leading, spacing: 6) {
 				Text("Arguments").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-				CodeBlock(text: approval.args, maxHeight: 180)
+				CodeBlock(text: approval.args, language: .json, maxHeight: 180)
 			}
 			if let script = approval.script {
 				Collapsible("From this script", detail: plural(script.split(separator: "\n").count, "line")) {
-					CodeBlock(text: script, maxHeight: 160)
+					CodeBlock(text: script, language: .javascript, maxHeight: 160)
 				}
 			}
 
