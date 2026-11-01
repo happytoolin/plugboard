@@ -39,6 +39,16 @@ struct DiscoverEntry: Decodable, Identifiable, Sendable {
 struct DiscoverList: Decodable, Sendable {
 	let entries: [DiscoverEntry]
 	let source: String
+
+	private enum CodingKeys: String, CodingKey { case entries, source }
+
+	/// Entries read one by one, and each registry name once (the registry can list one twice).
+	init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		var seen = Set<String>()
+		entries = try container.decode(Lossy<DiscoverEntry>.self, forKey: .entries).items.filter { seen.insert($0.id).inserted }
+		source = (try? container.decode(String.self, forKey: .source)) ?? "search"
+	}
 }
 
 /// A registry list as the app keeps it: when it was read, and with which servers configured.
@@ -134,11 +144,11 @@ private struct DiscoverCard: View {
 				}
 				Spacer(minLength: 0)
 			}
-			Text(entry.description)
+			Text(shortened(entry.description, to: 400))
 				.font(.callout)
 				.foregroundStyle(.secondary)
 				.lineLimit(2, reservesSpace: true)
-				.help(entry.description)
+				.help(shortened(entry.description, to: 1_000))
 			HStack(spacing: 6) {
 				Chip(text: entry.install.kind == "remote" ? "Remote" : (entry.install.registryType ?? "Local"), symbol: entry.install.kind == "remote" ? "globe" : "shippingbox")
 				if entry.install.inputs.contains(where: { $0.required && $0.secret }) { Chip(text: "Needs a key", symbol: "key.fill") }

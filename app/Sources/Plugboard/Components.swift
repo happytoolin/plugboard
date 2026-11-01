@@ -85,7 +85,7 @@ extension NSImage {
 	}
 }
 
-/// A page of rows, laid out as Activity lays out its runs: a plain stack in a scroll view on one flat
+/// A page of rows, laid out as Activity lays out its runs: a lazy stack in a scroll view on one flat
 /// background, sections under quiet titles that scroll with the page, and a hairline under each row.
 /// Pages use it instead of List, whose background takes the desktop's tint on macOS 26 and whose
 /// section titles stick under the toolbar in a lighter band of their own.
@@ -94,7 +94,8 @@ struct RowsPage<Content: View>: View {
 
 	var body: some View {
 		ScrollView {
-			VStack(alignment: .leading, spacing: 0) { content() }
+			// Lazy: rows are made as they scroll into view, so hundreds of servers open as fast as ten.
+			LazyVStack(alignment: .leading, spacing: 0) { content() }
 				.padding(.horizontal, 20)
 				.padding(.bottom, 20)
 		}
@@ -109,15 +110,19 @@ struct RowsSection<Content: View>: View {
 	var help: String?
 	@ViewBuilder let content: () -> Content
 
+	// A Section, not a VStack: in the page's lazy stack a section's rows are made as they scroll into
+	// view, where a VStack would make all of them at once.
 	var body: some View {
-		VStack(alignment: .leading, spacing: 0) {
+		Section {
+			content()
+		} header: {
 			Text(title)
 				.font(.subheadline.weight(.semibold))
 				.foregroundStyle(.secondary)
 				.help(help ?? title)
 				.padding(.top, 18)
 				.padding(.bottom, 4)
-			content()
+				.frame(maxWidth: .infinity, alignment: .leading)
 		}
 	}
 }
@@ -226,7 +231,8 @@ struct ServerIcon: View {
 	private var monogramColor: Color {
 		let palette: [Color] = [.blue, .purple, .pink, .orange, .teal, .indigo, .mint, .cyan]
 		let hash = name.unicodeScalars.reduce(5381) { ($0 &* 33) &+ Int($1.value) }
-		return palette[abs(hash) % palette.count]
+		// magnitude, not abs: abs(Int.min) traps.
+		return palette[Int(hash.magnitude % UInt(palette.count))]
 	}
 }
 
@@ -275,13 +281,15 @@ struct Chip: View {
 	var body: some View {
 		HStack(spacing: 4) {
 			if let symbol { Image(systemName: symbol) }
-			Text(text)
+			Text(text).lineLimit(1)
 		}
 		.font(.caption)
 		.padding(.horizontal, 7)
 		.padding(.vertical, 2)
 		.background(.quaternary.opacity(0.6), in: Capsule())
 		.foregroundStyle(color)
+		// A chip keeps its words on one line rather than wrapping inside the capsule.
+		.fixedSize()
 	}
 }
 
@@ -321,7 +329,8 @@ struct Collapsible<Content: View>: View {
 	}
 }
 
-/// Where a span sits on its trace's time line: a track with a bar.
+/// Where a span sits on its trace's time line: a track with a bar. A fixed width, so no geometry
+/// reader per row (a trace can have thousands of rows); out-of-range or broken numbers are clamped.
 struct WaterfallBar: View {
 	/// Start and length as fractions of the trace.
 	let start: Double
@@ -329,19 +338,19 @@ struct WaterfallBar: View {
 	let color: Color
 	var dashed = false
 
+	private static let width: CGFloat = 140
+
 	var body: some View {
-		GeometryReader { geometry in
-			let width = geometry.size.width
-			ZStack(alignment: .leading) {
-				Capsule().fill(.quaternary.opacity(0.5)).frame(height: 4)
-				Capsule()
-					.fill(color.opacity(dashed ? 0.45 : 1))
-					.frame(width: max(3, width * min(1, length)), height: 6)
-					.offset(x: width * min(max(0, start), 0.99))
-			}
-			.frame(maxHeight: .infinity)
+		let start = start.isFinite ? min(max(0, start), 0.99) : 0
+		let length = length.isFinite ? min(max(0, length), 1) : 0
+		ZStack(alignment: .leading) {
+			Capsule().fill(.quaternary.opacity(0.5)).frame(height: 4)
+			Capsule()
+				.fill(color.opacity(dashed ? 0.45 : 1))
+				.frame(width: max(3, Self.width * length), height: 6)
+				.offset(x: Self.width * start)
 		}
-		.frame(width: 140, height: 14)
+		.frame(width: Self.width, height: 14, alignment: .leading)
 	}
 }
 
@@ -349,13 +358,32 @@ extension Server {
 	var color: Color { Color(nsColor: statusColor) }
 }
 
-/// 840µs, 12ms, 1.2s, 2m03s.
+/// 840µs, 12ms, 1.2s, 2m03s, 3h05m. Negative, broken, or absurd values (clock skew, a corrupt
+/// record) read as "?" instead of crashing on the conversion to a whole number.
 func formatMicroseconds(_ us: Double) -> String {
+	guard us.isFinite, us >= 0, us < 1e15 else { return "?" }
 	if us < 1000 { return "\(Int(us.rounded()))µs" }
 	if us < 1_000_000 { return "\(Int((us / 1000).rounded()))ms" }
 	if us < 60_000_000 { return String(format: "%.1fs", us / 1_000_000) }
 	let seconds = Int((us / 1_000_000).rounded())
-	return String(format: "%dm%02ds", seconds / 60, seconds % 60)
+	if seconds < 3600 { return String(format: "%dm%02ds", seconds / 60, seconds % 60) }
+	return String(format: "%dh%02dm", seconds / 3600, seconds % 3600 / 60)
+}
+
+/// A whole number as text, when the value is one and fits; nil for fractions, NaN, and numbers too
+/// big for an Int (converting those would crash).
+func wholeNumberText(_ value: Double) -> String? {
+	guard value.isFinite, value.rounded() == value, abs(value) < 9e15 else { return nil }
+	return String(Int(value))
+}
+
+/// Text cut to `limit` characters, saying how much was left out. Drawing megabytes of text in one
+/// Text stalls the window, and the full value stays available to copy.
+func shortened(_ text: String, to limit: Int) -> String {
+	// The byte count is free; counting characters in a megabyte is not.
+	guard text.utf8.count > limit, let end = text.index(text.startIndex, offsetBy: limit, limitedBy: text.endIndex), end < text.endIndex else { return text }
+	let rest = ByteCountFormatter.string(fromByteCount: Int64(text.utf8.count - text[..<end].utf8.count), countStyle: .file)
+	return "\(text[..<end])… (\(rest) more)"
 }
 
 /// Durations: quick ones quiet, slow ones loud.

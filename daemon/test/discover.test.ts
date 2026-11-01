@@ -225,6 +225,14 @@ describe("plug discover", () => {
 		}
 	});
 
+	it("takes a search after -- as it is, dashes and all", async () => {
+		requests = [];
+		const result = await plug(["discover", "--json", "--", "--refresh", "-x"]);
+		expect(result.code).toBe(0);
+		expect(JSON.parse(result.out).source).toBe("search");
+		expect(new URL(`http://x${requests[0]}`).searchParams.get("search")).toBe("--refresh -x");
+	});
+
 	it("limits the list", async () => {
 		expect(entriesOf(await plug(["discover", "--json", "--limit", "2"]))).toHaveLength(2);
 		expect((await plug(["discover", "--limit", "0"])).code).toBe(2);

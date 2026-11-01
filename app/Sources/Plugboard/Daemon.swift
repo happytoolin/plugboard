@@ -19,6 +19,25 @@ enum Paths {
 
 // MARK: - API models
 
+/// A list read item by item: an item the app can't read (a newer daemon's shape, a corrupt record)
+/// is left out, instead of failing the whole list and the screen with it.
+struct Lossy<Element: Decodable>: Decodable {
+	var items: [Element] = []
+
+	init(from decoder: Decoder) throws {
+		var container = try decoder.unkeyedContainer()
+		items.reserveCapacity(container.count ?? 0)
+		while !container.isAtEnd {
+			if let item = try? container.decode(Element.self) {
+				items.append(item)
+			} else if (try? container.decode(JSONValue.self)) == nil {
+				// Not even JSON: stop rather than loop on the same item.
+				break
+			}
+		}
+	}
+}
+
 struct DaemonStatus: Decodable, Sendable {
 	let version: String
 	let servers: [Server]
@@ -29,6 +48,15 @@ struct DaemonStatus: Decodable, Sendable {
 		let level: String
 		let rules: Int
 		enum CodingKeys: String, CodingKey { case level = "default", rules }
+	}
+
+	private enum CodingKeys: String, CodingKey { case version, servers, policy }
+
+	init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		version = try container.decode(String.self, forKey: .version)
+		servers = try container.decode(Lossy<Server>.self, forKey: .servers).items
+		policy = try? container.decodeIfPresent(Policy.self, forKey: .policy)
 	}
 }
 
@@ -64,7 +92,7 @@ struct Server: Decodable, Identifiable, Hashable, Sendable {
 	var toolPrefix: String { name.replacingOccurrences(of: "-", with: "_") + "__" }
 }
 
-struct Execution: Decodable, Identifiable, Sendable {
+struct Execution: Decodable, Identifiable, Sendable, Equatable {
 	let id: String
 	let kind: String
 	let client: String
@@ -76,31 +104,79 @@ struct Execution: Decodable, Identifiable, Sendable {
 	let durationMs: Double
 	let outputPreview: String?
 	let traceId: String?
+	/// Worked out once, when read, not on every redraw: a script can be megabytes and make
+	/// thousands of calls.
+	let summary: String
+	let lines: Int
+	let failedCalls: Int
+	let callGroups: [CallGroup]
 
-	struct Call: Decodable, Sendable {
+	struct Call: Decodable, Sendable, Equatable {
 		/// The tool id, for example linear__list_issues.
 		let id: String
 		let ok: Bool
 		let ms: Double
 	}
 
-	var date: Date { Date(timeIntervalSince1970: startedAt / 1000) }
-	var failedCalls: Int { calls.filter { !$0.ok }.count }
-	/// The script's first meaningful line.
-	var summary: String {
-		code.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty && !$0.hasPrefix("// @options") } ?? kind
+	/// One tool's calls in a run: the run at a glance.
+	struct CallGroup: Sendable, Equatable {
+		let tool: String
+		let count: Int
+		let failed: Int
 	}
 
-	/// Calls grouped by tool, most used first: the run at a glance.
-	var callGroups: [(tool: String, count: Int, failed: Int)] {
-		var groups: [String: (count: Int, failed: Int)] = [:]
+	var date: Date { Date(timeIntervalSince1970: startedAt.isFinite ? startedAt / 1000 : 0) }
+
+	private enum CodingKeys: String, CodingKey { case id, kind, client, code, ok, error, calls, startedAt, durationMs, outputPreview, traceId }
+
+	/// Only the id is required; anything else missing or of the wrong type reads as empty.
+	init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		id = try container.decode(String.self, forKey: .id)
+		kind = (try? container.decode(String.self, forKey: .kind)) ?? "execute"
+		client = (try? container.decode(String.self, forKey: .client)) ?? "unknown"
+		code = (try? container.decode(String.self, forKey: .code)) ?? ""
+		ok = (try? container.decode(Bool.self, forKey: .ok)) ?? false
+		error = try? container.decodeIfPresent(String.self, forKey: .error)
+		calls = (try? container.decode(Lossy<Call>.self, forKey: .calls))?.items ?? []
+		startedAt = (try? container.decode(Double.self, forKey: .startedAt)) ?? 0
+		durationMs = (try? container.decode(Double.self, forKey: .durationMs)) ?? 0
+		outputPreview = try? container.decodeIfPresent(String.self, forKey: .outputPreview)
+		traceId = try? container.decodeIfPresent(String.self, forKey: .traceId)
+		summary = Self.summary(of: code, kind: kind)
+		lines = code.utf8.reduce(1) { $1 == 10 ? $0 + 1 : $0 }
+		failedCalls = calls.reduce(0) { $1.ok ? $0 : $0 + 1 }
+		callGroups = Self.groups(calls)
+	}
+
+	/// The script's first meaningful line, short enough for one row. Stops at the first line rather
+	/// than splitting the whole script.
+	static func summary(of code: String, kind: String) -> String {
+		var found: String?
+		code.enumerateLines { line, stop in
+			let trimmed = line.trimmingCharacters(in: .whitespaces)
+			if !trimmed.isEmpty, !trimmed.hasPrefix("// @options") {
+				found = trimmed
+				stop = true
+			}
+		}
+		return found.map { String($0.prefix(240)) } ?? kind
+	}
+
+	/// Calls grouped by tool, most used first.
+	static func groups(_ calls: [Call]) -> [CallGroup] {
+		var counts: [String: (count: Int, failed: Int)] = [:]
 		var order: [String] = []
 		for call in calls {
-			if groups[call.id] == nil { order.append(call.id) }
-			groups[call.id, default: (0, 0)].count += 1
-			if !call.ok { groups[call.id, default: (0, 0)].failed += 1 }
+			if counts[call.id] == nil { order.append(call.id) }
+			counts[call.id, default: (0, 0)].count += 1
+			if !call.ok { counts[call.id, default: (0, 0)].failed += 1 }
 		}
-		return order.map { (tool: $0, count: groups[$0]?.count ?? 0, failed: groups[$0]?.failed ?? 0) }.sorted { $0.count > $1.count }
+		// Ties keep the order of first use, so the same run always reads the same.
+		return order.enumerated()
+			.map { (index: $0.offset, group: CallGroup(tool: $0.element, count: counts[$0.element]?.count ?? 0, failed: counts[$0.element]?.failed ?? 0)) }
+			.sorted { $0.group.count != $1.group.count ? $0.group.count > $1.group.count : $0.index < $1.index }
+			.map(\.group)
 	}
 }
 
@@ -175,7 +251,7 @@ indirect enum JSONValue: Decodable, Sendable, Hashable {
 	var string: String? {
 		switch self {
 		case let .string(value): value
-		case let .number(value): value.rounded() == value ? String(Int(value)) : String(value)
+		case let .number(value): wholeNumberText(value) ?? String(value)
 		case let .bool(value): String(value)
 		default: nil
 		}
@@ -191,6 +267,15 @@ struct Trace: Decodable, Sendable {
 	let traceId: String
 	let spans: [Span]
 	let events: [Event]
+
+	private enum CodingKeys: String, CodingKey { case traceId, spans, events }
+
+	init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		traceId = try container.decode(String.self, forKey: .traceId)
+		spans = (try? container.decode(Lossy<Span>.self, forKey: .spans))?.items ?? []
+		events = (try? container.decode(Lossy<Event>.self, forKey: .events))?.items ?? []
+	}
 
 	struct Span: Decodable, Sendable, Identifiable {
 		var id: String { span_id }
@@ -242,6 +327,14 @@ struct AgentClient: Decodable, Identifiable, Sendable {
 struct AgentList: Decodable, Sendable {
 	let clients: [AgentClient]
 	let command: [String]
+
+	private enum CodingKeys: String, CodingKey { case clients, command }
+
+	init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		clients = try container.decode(Lossy<AgentClient>.self, forKey: .clients).items
+		command = (try? container.decode([String].self, forKey: .command)) ?? []
+	}
 }
 
 /// A server found in another agent's config: `plug import --json`.
@@ -259,6 +352,14 @@ struct ImportCandidate: Decodable, Identifiable, Sendable {
 struct ImportList: Decodable, Sendable {
 	let candidates: [ImportCandidate]
 	let warnings: [String]?
+
+	private enum CodingKeys: String, CodingKey { case candidates, warnings }
+
+	init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		candidates = try container.decode(Lossy<ImportCandidate>.self, forKey: .candidates).items
+		warnings = try? container.decodeIfPresent([String].self, forKey: .warnings)
+	}
 }
 
 // MARK: - Daemon API
@@ -292,6 +393,14 @@ struct Approval: Decodable, Identifiable, Hashable, Sendable {
 struct ApprovalList: Decodable, Sendable {
 	let version: Int
 	let pending: [Approval]
+
+	private enum CodingKeys: String, CodingKey { case version, pending }
+
+	init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		version = try container.decode(Int.self, forKey: .version)
+		pending = try container.decode(Lossy<Approval>.self, forKey: .pending).items
+	}
 }
 
 struct DaemonClient: Sendable {
@@ -346,9 +455,22 @@ struct DaemonClient: Sendable {
 		try await send("GET", path, query: query, body: nil)
 	}
 
+	/// A name or id as one part of an API path. Everything but ASCII letters, digits, and -._~ is
+	/// escaped, "/" and "%" included, so a server named "a b" or "a/b" stays one part.
+	static func part(_ value: String) -> String {
+		value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
+	}
+
+	private static let unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+
 	private func send(_ method: String, _ path: String, query: [URLQueryItem], body: Data?, timeout: TimeInterval? = nil) async throws -> Data {
-		var url = base.appending(path: path)
-		if !query.isEmpty { url = url.appending(queryItems: query) }
+		// Not appending(path:): it escapes again what `part` already escaped ("a b" became a%2520b).
+		guard var parts = URL(string: path, relativeTo: base).flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: true) }) else {
+			throw DaemonError(message: "That isn’t a path Plugboard’s API has.")
+		}
+		// Escaped by hand: URLComponents leaves "+" alone, which the daemon reads as a space.
+		if !query.isEmpty { parts.percentEncodedQueryItems = query.map { URLQueryItem(name: Self.part($0.name), value: $0.value.map(Self.part)) } }
+		guard let url = parts.url else { throw DaemonError(message: "That isn’t a path Plugboard’s API has.") }
 		var request = URLRequest(url: url, timeoutInterval: timeout ?? (method == "POST" ? 60 : 15))
 		request.httpMethod = method
 		request.httpBody = body
@@ -475,9 +597,17 @@ private final class DataBox: @unchecked Sendable {
 	var data = Data()
 }
 
+/// The arguments with `--json` added before any "--": what follows "--" is taken as it is (a search
+/// like "-x"), flags included.
+func withJSONFlag(_ arguments: [String]) -> [String] {
+	var arguments = arguments
+	arguments.insert("--json", at: arguments.firstIndex(of: "--") ?? arguments.endIndex)
+	return arguments
+}
+
 /// `plug <arguments> --json`, decoded.
 func plugJSON<T: Decodable>(_ arguments: [String], as type: T.Type = T.self) async throws -> T {
-	let result = await runPlug(arguments + ["--json"])
+	let result = await runPlug(withJSONFlag(arguments))
 	guard result.ok else { throw DaemonError(message: result.message) }
 	return try JSONDecoder().decode(T.self, from: Data(result.stdout.utf8))
 }

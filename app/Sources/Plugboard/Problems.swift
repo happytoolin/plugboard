@@ -58,9 +58,9 @@ struct ProblemBanner: View {
 				.foregroundStyle(.orange)
 				.font(.body.weight(.semibold))
 			VStack(alignment: .leading, spacing: 2) {
-				Text(problem.title).font(.headline)
+				Text(problem.title).font(.headline).lineLimit(2)
 				if let detail = problem.detail, !detail.isEmpty {
-					Text(detail)
+					Text(shortened(detail, to: 2_000))
 						.font(.callout)
 						.foregroundStyle(.secondary)
 						.lineLimit(4)
@@ -112,8 +112,8 @@ struct LoadFailure: View {
 		HStack(alignment: .firstTextBaseline, spacing: 10) {
 			Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
 			VStack(alignment: .leading, spacing: 2) {
-				Text(title)
-				Text(detail).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+				Text(title).lineLimit(2)
+				Text(shortened(detail, to: 2_000)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
 			}
 			Spacer(minLength: 8)
 			if retrying {

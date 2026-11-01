@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import Observation
 import SwiftUI
 
@@ -38,7 +39,27 @@ final class Store {
 	}
 
 	private(set) var daemon: DaemonState = .checking
-	private(set) var servers: [Server] = []
+	private(set) var servers: [Server] = [] {
+		didSet {
+			serversByName = Dictionary(servers.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+			serversByPrefix = Dictionary(servers.map { ($0.toolPrefix, $0) }, uniquingKeysWith: { first, _ in first })
+			// A name with "__" in it can't be found by the tool id's first "__".
+			oddlyNamed = servers.filter { $0.toolPrefix.dropLast(2).contains("__") }
+		}
+	}
+	private var serversByName: [String: Server] = [:]
+	private var serversByPrefix: [String: Server] = [:]
+	private var oddlyNamed: [Server] = []
+
+	/// A server by name, without scanning the list (trace rows ask once each).
+	func server(named name: String) -> Server? { serversByName[name] }
+
+	/// The server a tool id belongs to (linear__list_issues → linear), without scanning the list: a
+	/// page of runs asks for every tool chip.
+	func server(forTool id: String) -> Server? {
+		if let end = id.range(of: "__"), let server = serversByPrefix[String(id[..<end.upperBound])] { return server }
+		return oddlyNamed.first { id.hasPrefix($0.toolPrefix) }
+	}
 	private(set) var activity: [Execution] = []
 	private(set) var agents: [AgentClient] = []
 	/// The stdio command agents run to reach Plugboard (from `plug connect`).
@@ -51,6 +72,7 @@ final class Store {
 	/// Loaded traces, by trace id.
 	private(set) var traces: [String: Trace] = [:]
 	private var tracesLoading: Set<String> = []
+	private var traceOrder: [String] = []
 	/// MCP Registry lists by search, "" for the popular list. A list shows at once when Discover opens
 	/// and is read again in the background once it is old (see `loadRegistry`).
 	private(set) var registry: [String: RegistryList] = [:]
@@ -132,7 +154,7 @@ final class Store {
 		return UserDefaults.standard.string(forKey: "lastSection").flatMap(Page.init(rawValue:)) ?? .servers
 	}
 
-	private static let mismatch = "This app and the Plugboard daemon donât match"
+	private static let mismatch = "This app and the Plugboard daemon don’t match"
 
 	private var client: DaemonClient?
 	private var loop: Task<Void, Never>?
@@ -151,6 +173,10 @@ final class Store {
 
 	func start() {
 		guard loop == nil else { return }
+		if Fixtures.requested {
+			load(Fixtures.stress())
+			return
+		}
 		Notifier.setUp()
 		approvalsLoop = Task { await watchApprovals() }
 		// PLUGBOARD_DEMO_APPROVAL shows a sample request (for snapshots of the panel).
@@ -172,40 +198,62 @@ final class Store {
 		}
 	}
 
+	/// One poll. Each value is set only when it changed: setting an observed value redraws everything
+	/// that reads it, even when it is equal, and this runs every few seconds.
 	func update() async {
 		if client == nil { client = await DaemonClient.find() }
 		guard let client else {
-			daemon = .offline
+			if daemon != .offline { daemon = .offline }
 			return
 		}
 		do {
 			let status: DaemonStatus = try await client.get("api/status")
-			// A server that changes group (signed in, turned off) moves there instead of jumping.
-			if servers.isEmpty || servers == status.servers {
-				servers = status.servers
-			} else {
-				withAnimation(Motion.standard) { servers = status.servers }
+			failedPolls = 0
+			if status.servers != servers {
+				// A server that changes group (signed in, turned off) moves there instead of jumping.
+				if servers.isEmpty { servers = status.servers } else { withAnimation(Motion.standard) { servers = status.servers } }
 			}
-			if let policy = status.policy { policyDefault = policy.level }
-			let runs: [Execution] = try await client.get("api/log", query: [URLQueryItem(name: "limit", value: "50")])
-			// Not animated: sliding every row down for each new run moves the whole page.
-			activity = runs
-			daemon = .online(version: status.version)
+			if let level = status.policy?.level, level != policyDefault { policyDefault = level }
+			let online = DaemonState.online(version: status.version)
+			if daemon != online { daemon = online }
 			for server in servers where !iconsAsked.contains(server.name) {
 				iconsAsked.insert(server.name)
 				Task { await loadIcon(server.name) }
 			}
 		} catch {
-			Log.daemon.error("Status failed: \(describe(error), privacy: .public)")
-			if error is DecodingError {
-				// It runs, but speaks a different version: say so once and keep what is on screen.
-				if problem?.title != Self.mismatch { report(Self.mismatch, describe(error)) }
-				return
-			}
-			// Stopped, or restarted with a new token: find it again next time.
-			self.client = nil
-			daemon = .offline
+			pollFailed(error)
+			return
 		}
+		// Its own request: when the runs can't be read, the servers above still update.
+		do {
+			let runs = try await client.get("api/log", query: [URLQueryItem(name: "limit", value: "50")]) as Lossy<Execution>
+			var seen = Set<String>()
+			let unique = runs.items.filter { seen.insert($0.id).inserted }
+			// Not animated: sliding every row down for each new run moves the whole page.
+			if unique != activity { activity = unique }
+		} catch {
+			Log.daemon.error("Runs failed: \(describe(error), privacy: .public)")
+		}
+	}
+
+	/// Polls that failed in a row. A busy daemon can miss one; the window shows it as stopped only
+	/// when it refuses the connection or rejects the token, or after three misses.
+	private var failedPolls = 0
+
+	private func pollFailed(_ error: Error) {
+		Log.daemon.error("Status failed: \(describe(error), privacy: .public)")
+		if error is DecodingError {
+			// It runs, but speaks a different version: say so once and keep what is on screen.
+			if problem?.title != Self.mismatch { report(Self.mismatch, describe(error)) }
+			return
+		}
+		failedPolls += 1
+		let refused = (error as? URLError).map { [.cannotConnectToHost, .cannotFindHost, .networkConnectionLost].contains($0.code) } ?? false
+		let rejected = (error as? DaemonError)?.status == 401
+		guard refused || rejected || failedPolls >= 3 else { return }
+		// Stopped, or restarted with a new token: find it again next time.
+		client = nil
+		if daemon != .offline { daemon = .offline }
 	}
 
 	// MARK: Problems and navigation
@@ -249,10 +297,8 @@ final class Store {
 	}
 
 	private func loadIcon(_ name: String) async {
-		guard let client, let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return }
-		if let data = try? await client.data("api/icons/\(encoded)"), let image = NSImage(data: data) {
-			icons[name] = image
-		}
+		guard let client, let data = try? await client.data("api/icons/\(DaemonClient.part(name))"), let image = await Self.icon(from: data) else { return }
+		icons[name] = image
 	}
 
 	/// A registry entry's icon: its own icon URL when it has one, else its site's icon via the daemon.
@@ -262,13 +308,41 @@ final class Store {
 		siteIconsAsked.insert(key)
 		if let icon, let url = URL(string: icon), url.scheme == "https",
 		   let (data, response) = try? await URLSession.shared.data(from: url),
-		   (response as? HTTPURLResponse)?.statusCode == 200, data.count < 1_000_000, let image = NSImage(data: data) {
+		   (response as? HTTPURLResponse)?.statusCode == 200, data.count < 1_000_000, let image = await Self.icon(from: data) {
 			siteIcons[key] = image
 			return
 		}
-		if let site, let client, let data = try? await client.data("api/site-icon", query: [URLQueryItem(name: "url", value: site)]), let image = NSImage(data: data) {
+		if let site, let client, let data = try? await client.data("api/site-icon", query: [URLQueryItem(name: "url", value: site)]), let image = await Self.icon(from: data) {
 			siteIcons[key] = image
 		}
+	}
+
+	/// An icon at most 256 pixels across, decoded off the main thread: a server can send a huge
+	/// image, and every row would otherwise scale it on each redraw. What ImageIO can't read (SVG)
+	/// loads as it is.
+	static func icon(from data: Data) async -> NSImage? {
+		if let small = await Task.detached(priority: .utility, operation: { bitmap(data, maxPixels: 256) }).value {
+			return NSImage(cgImage: small.image, size: NSSize(width: small.image.width, height: small.image.height))
+		}
+		return data.count < 2_000_000 ? NSImage(data: data) : nil
+	}
+
+	/// A decoded bitmap, handed from a background thread to the main one.
+	struct Bitmap: @unchecked Sendable { let image: CGImage }
+
+	/// The largest picture in the file (an .ico holds several sizes), scaled down to `maxPixels`.
+	nonisolated static func bitmap(_ data: Data, maxPixels: Int) -> Bitmap? {
+		guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else { return nil }
+		let largest = (0..<CGImageSourceGetCount(source)).max { a, b in
+			func width(_ index: Int) -> Int { (CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any])?[kCGImagePropertyPixelWidth] as? Int ?? 0 }
+			return width(a) < width(b)
+		} ?? 0
+		let options: [CFString: Any] = [
+			kCGImageSourceCreateThumbnailFromImageAlways: true,
+			kCGImageSourceCreateThumbnailWithTransform: true,
+			kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+		]
+		return CGImageSourceCreateThumbnailAtIndex(source, largest, options as CFDictionary).map(Bitmap.init)
 	}
 
 	/// A registry list, kept here so Discover shows it at once on every visit. It is read again only
@@ -276,6 +350,7 @@ final class Store {
 	/// meanwhile the old one stays on screen. `plug discover` keeps its own copy on disk too, so even
 	/// a read after launch is quick.
 	func loadRegistry(_ query: String, force: Bool = false) async {
+		guard !usingFixtures else { return }
 		let names = Set(servers.map(\.name))
 		if !force, let known = registry[query], known.servers == names, known.fetched.timeIntervalSinceNow > -600 { return }
 		guard !registryLoading.contains(query) else { return }
@@ -283,7 +358,7 @@ final class Store {
 		registryErrors[query] = nil
 		defer { registryLoading.remove(query) }
 		do {
-			let list = try await plugJSON(["discover"] + (query.isEmpty ? [] : [query]), as: DiscoverList.self)
+			let list = try await plugJSON(["discover"] + (query.isEmpty ? [] : ["--", query]), as: DiscoverList.self)
 			registry[query] = RegistryList(entries: list.entries, fetched: .now, servers: names)
 		} catch {
 			registryErrors[query] = describe(error)
@@ -297,7 +372,7 @@ final class Store {
 		do {
 			let _: [RefreshOutcome] = try await client.post("api/refresh")
 		} catch {
-			report("Couldnât refresh the servers", describe(error)) { await self.refresh() }
+			report("Couldn’t refresh the servers", describe(error)) { await self.refresh() }
 		}
 		// Servers that had no icon may have one now (a new sign-in, a server back up).
 		iconsAsked = Set(icons.keys)
@@ -310,8 +385,11 @@ final class Store {
 		tracesLoading.insert(id)
 		defer { tracesLoading.remove(id) }
 		do {
-			traces[id] = try await client.get("api/traces/\(id)") as Trace
+			traces[id] = try await client.get("api/traces/\(DaemonClient.part(id))") as Trace
 			traceErrors[id] = nil
+			// A trace can be megabytes: keep the 40 loaded last.
+			traceOrder.append(id)
+			if traceOrder.count > 40 { traces[traceOrder.removeFirst()] = nil }
 		} catch {
 			Log.daemon.error("Trace \(id, privacy: .public) failed: \(describe(error), privacy: .public)")
 			traceErrors[id] = describe(error)
@@ -329,7 +407,10 @@ final class Store {
 		guard let client else { return }
 		let query = [URLQueryItem(name: "server", value: server)]
 		do {
-			tools[server] = try await client.get("api/tools", query: query) as [ToolInfo]
+			// Read one by one, and each id once: a server can list a tool twice.
+			let list = try await client.get("api/tools", query: query) as Lossy<ToolInfo>
+			var seen = Set<String>()
+			tools[server] = list.items.filter { seen.insert($0.id).inserted }
 			toolsError[server] = nil
 		} catch {
 			Log.daemon.error("Tools of \(server, privacy: .public) failed: \(describe(error), privacy: .public)")
@@ -346,20 +427,20 @@ final class Store {
 
 	/// Apply review suggestions (all, or the ones named). Each only makes a tool stricter.
 	func applySuggestions(_ server: String, ids: [String] = []) async {
-		await change(["review", server, "--apply"] + ids, tools: server, failure: "Couldnât apply the suggestion")
+		await change(["review", server, "--apply"] + ids, tools: server, failure: "Couldn’t apply the suggestion")
 	}
 
 	func setEnabled(_ server: String, _ on: Bool) async {
-		await change([on ? "enable" : "disable", server], tools: server, failure: on ? "Couldnât turn on \(server)" : "Couldnât turn off \(server)")
+		await change([on ? "enable" : "disable", server], tools: server, failure: on ? "Couldn’t turn on \(server)" : "Couldn’t turn off \(server)")
 	}
 
 	func setReadOnly(_ server: String, _ on: Bool) async {
-		await change(["edit", server, on ? "--read-only" : "--writable"], tools: server, failure: on ? "Couldnât make \(server) read-only" : "Couldnât make \(server) writable")
+		await change(["edit", server, on ? "--read-only" : "--writable"], tools: server, failure: on ? "Couldn’t make \(server) read-only" : "Couldn’t make \(server) writable")
 	}
 
 	func setNote(_ server: String, _ note: String) async {
 		let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-		await change(trimmed.isEmpty ? ["edit", server, "--no-note"] : ["edit", server, "--note", trimmed], tools: nil, failure: "Couldnât save the note")
+		await change(trimmed.isEmpty ? ["edit", server, "--no-note"] : ["edit", server, "--note", trimmed], tools: nil, failure: "Couldn’t save the note")
 	}
 
 	/// One tool, or several ids and patterns (server__delete_*), on or off.
@@ -369,20 +450,20 @@ final class Store {
 			for index in list.indices where ids.contains(list[index].id) { list[index].on = on }
 			tools[server] = list
 		}
-		await change(["tools", on ? "on" : "off"] + ids, tools: server, failure: on ? "Couldnât turn the tool on" : "Couldnât turn the tool off")
+		await change(["tools", on ? "on" : "off"] + ids, tools: server, failure: on ? "Couldn’t turn the tool on" : "Couldn’t turn the tool off")
 	}
 
 	/// A rule for exactly this tool, or nil to remove it and fall back to the default.
 	func setPolicy(_ tool: ToolInfo, server: String, level: String?) async {
 		if let level {
-			await change(["policy", "set", tool.id, level], tools: server, failure: "Couldnât change \(tool.title ?? tool.name)")
+			await change(["policy", "set", tool.id, level], tools: server, failure: "Couldn’t change \(tool.title ?? tool.name)")
 		} else if tool.rule != nil {
-			await change(["policy", "rm", tool.id], tools: server, failure: "Couldnât change \(tool.title ?? tool.name)")
+			await change(["policy", "rm", tool.id], tools: server, failure: "Couldn’t change \(tool.title ?? tool.name)")
 		}
 	}
 
 	func setDefaultPolicy(_ level: String) async {
-		await change(["policy", "default", level], tools: nil, failure: "Couldnât change the default")
+		await change(["policy", "default", level], tools: nil, failure: "Couldn’t change the default")
 		for server in tools.keys { await loadTools(server) }
 	}
 
@@ -410,14 +491,14 @@ final class Store {
 			let deadline = Date.now.addingTimeInterval(10 * 60)
 			while Date.now < deadline {
 				try await Task.sleep(for: .seconds(1))
-				let flow: SignInFlow = try await client.get("api/auth/flows/\(start.flowId)")
+				let flow: SignInFlow = try await client.get("api/auth/flows/\(DaemonClient.part(start.flowId))")
 				if flow.status == "done" { break }
 				// Cancelled on the page or failed: the page already said why.
 				if flow.status == "error" { break }
 			}
 		} catch is CancellationError {
 		} catch {
-			report("Couldnât sign in to \(server)", describe(error)) { await self.signIn(server) }
+			report("Couldn’t sign in to \(server)", describe(error)) { await self.signIn(server) }
 		}
 		iconsAsked.remove(server)
 		await update()
@@ -427,11 +508,11 @@ final class Store {
 	func setSecret(_ name: String, value: String) async {
 		let result = await runPlug(["secret", "set", name], input: value)
 		// No Try Again: the value isn't kept around.
-		if !result.ok { report("Couldnât save \(name)", result.message) }
+		if !result.ok { report("Couldn’t save \(name)", result.message) }
 		await update()
 	}
 
-	/// `plug add â¦`; returns the CLI's message when it failed.
+	/// `plug add …`; returns the CLI's message when it failed.
 	func addServer(_ arguments: [String]) async -> String? {
 		let result = await runPlug(["add"] + arguments)
 		await update()
@@ -440,7 +521,7 @@ final class Store {
 
 	func removeServer(_ name: String) async {
 		let result = await runPlug(["rm", name])
-		if !result.ok { report("Couldnât remove \(name)", result.message) { await self.removeServer(name) } }
+		if !result.ok { report("Couldn’t remove \(name)", result.message) { await self.removeServer(name) } }
 		await update()
 	}
 
@@ -449,7 +530,7 @@ final class Store {
 		defer { startingDaemon = false }
 		let installed = FileManager.default.fileExists(atPath: Paths.launchAgent.path(percentEncoded: false))
 		let result = await runPlug(["daemon", installed ? "start" : "install"])
-		if !result.ok { report("Couldnât start Plugboard", result.message) { await self.startDaemon() } }
+		if !result.ok { report("Couldn’t start Plugboard", result.message) { await self.startDaemon() } }
 		client = nil
 		await update()
 	}
@@ -457,6 +538,7 @@ final class Store {
 	// MARK: Agents and import
 
 	func loadAgents() async {
+		guard !usingFixtures else { return }
 		do {
 			let list = try await plugJSON(["connect"], as: AgentList.self)
 			agents = list.clients
@@ -474,7 +556,7 @@ final class Store {
 		let result = await runPlug(["connect", id] + (connected ? [] : ["--undo"]))
 		if !result.ok {
 			let label = agents.first { $0.id == id }?.label ?? id
-			report(connected ? "Couldnât connect \(label)" : "Couldnât disconnect \(label)", result.message) { await self.setAgent(id, connected: connected) }
+			report(connected ? "Couldn’t connect \(label)" : "Couldn’t disconnect \(label)", result.message) { await self.setAgent(id, connected: connected) }
 		}
 		await loadAgents()
 	}
@@ -492,7 +574,7 @@ final class Store {
 		do {
 			_ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
 		} catch {
-			report("Couldnât reopen \(agent.label)", describe(error)) { await self.restartAgent(agent) }
+			report("Couldn’t reopen \(agent.label)", describe(error)) { await self.restartAgent(agent) }
 		}
 		try? await Task.sleep(for: .seconds(1))
 		await loadAgents()
@@ -551,9 +633,9 @@ final class Store {
 		if approvals.isEmpty { ApprovalPanel.shared.hide() }
 		guard let client else { return }
 		do {
-			let _: Answered = try await client.post("api/approvals/\(approval.id)", ["answer": answer, "channel": "app"])
+			let _: Answered = try await client.post("api/approvals/\(DaemonClient.part(approval.id))", ["answer": answer, "channel": "app"])
 		} catch {
-			report("Couldnât answer \(approval.client)âs request", describe(error))
+			report("Couldn’t answer \(approval.client)’s request", describe(error))
 		}
 	}
 
@@ -565,6 +647,34 @@ final class Store {
 	private struct Answered: Decodable { let ok: Bool }
 	private struct SignInStart: Decodable { let flowId: String; let startUrl: String?; let authorizationUrl: String }
 	private struct SignInFlow: Decodable { let status: String; let error: String? }
+
+	// MARK: Fixtures
+
+	/// Set when the window shows made-up data (PLUGBOARD_FIXTURES): nothing asks the daemon or the CLI.
+	private(set) var usingFixtures = false
+
+	/// Made-up data in place of the daemon's, for trying the app at scale (see Fixtures).
+	private func load(_ fixtures: Fixtures.Load) {
+		usingFixtures = true
+		servers = fixtures.servers
+		activity = fixtures.runs
+		tools = fixtures.tools
+		reviews = fixtures.reviews
+		traces = fixtures.traces
+		traceOrder = Array(fixtures.traces.keys)
+		registry[""] = RegistryList(entries: fixtures.registry, fetched: .now, servers: Set(fixtures.servers.map(\.name)))
+		agents = fixtures.agents
+		agentCommand = ["/usr/local/bin/plug", "mcp"]
+		daemon = .online(version: "fixtures")
+		iconsAsked = Set(fixtures.servers.map(\.name))
+		for (name, data) in fixtures.icons {
+			Task { if let image = await Self.icon(from: data) { icons[name] = image } }
+		}
+		if !fixtures.approvals.isEmpty {
+			approvals = fixtures.approvals
+			ApprovalPanel.shared.show()
+		}
+	}
 }
 
 /// How a server's status reads and looks.

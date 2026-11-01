@@ -80,6 +80,7 @@ private struct ApprovalCard: View {
 				VStack(alignment: .leading, spacing: 3) {
 					Text("\(approval.client) wants to run \(approval.title ?? approval.tool)")
 						.font(.headline)
+						.lineLimit(3)
 						.fixedSize(horizontal: false, vertical: true)
 					HStack(spacing: 6) {
 						Text(isPlugboard ? "in Plugboard’s settings" : "on \(approval.server)").foregroundStyle(.secondary)
@@ -97,7 +98,11 @@ private struct ApprovalCard: View {
 				}
 			}
 
-			Text(approval.why).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+			Text(shortened(approval.why, to: 600)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+				// Cut by length, so Deny and Allow stay on screen; all of it in the tooltip. Not lineLimit: the
+				// panel sizes itself to its content, and a line-limited text can answer a different height on
+				// each pass, which resizes the window in a loop until AppKit gives up.
+				.help(shortened(approval.why, to: 4_000))
 
 			VStack(alignment: .leading, spacing: 6) {
 				Text("Arguments").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -135,7 +140,9 @@ private struct ApprovalCard: View {
 	}
 
 	private func remaining(at now: Date) -> String {
-		let seconds = max(0, Int(approval.expires.timeIntervalSince(now).rounded()))
+		let left = approval.expires.timeIntervalSince(now)
+		// Clamped: a broken expiry time must not crash the conversion.
+		let seconds = left.isFinite ? Int(min(max(0, left), 86_400).rounded()) : 0
 		return String(format: "%d:%02d", seconds / 60, seconds % 60)
 	}
 }
@@ -160,7 +167,7 @@ private struct ApprovalCard: View {
 				let content = UNMutableNotificationContent()
 				content.title = "\(approval.client) wants to run \(approval.title ?? approval.tool)"
 				content.subtitle = approval.server
-				content.body = approval.why
+				content.body = shortened(approval.why, to: 500)
 				content.categoryIdentifier = category
 				content.userInfo = ["id": approval.id]
 				content.sound = .default

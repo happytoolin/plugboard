@@ -561,7 +561,8 @@ function present(items: Listed[], servers: PlugConfig["servers"]): DiscoverEntry
 export async function discoverCommand(ctx: Context, argv: string[]): Promise<number> {
 	if (argv[0] === "add") return discoverAdd(ctx, argv.slice(1));
 	const args = parseArgs(argv, { values: ["limit"] });
-	const query = args.positionals.join(" ").trim();
+	// After "--" too, so a search can start with "-".
+	const query = [...args.positionals, ...args.rest].join(" ").trim();
 	const limit = Number(flag(args, "limit") ?? 20);
 	if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new UsageError("--limit must be a whole number from 1 to 100");
 

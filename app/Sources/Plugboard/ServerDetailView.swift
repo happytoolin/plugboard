@@ -7,12 +7,16 @@ struct ServerDetailView: View {
 	@Environment(Store.self) private var store
 	let name: String
 	@State private var query = ""
+	/// How many tools are listed. A form makes every row at once, each with a switch and a menu, so
+	/// a server with thousands of tools opens 50 at a time (and the filter searches them all). Zero
+	/// until the rest of the page is on screen, so the page appears at once and the tools follow.
+	@State private var toolLimit = 0
 	@State private var note = ""
 	@State private var addingAccount = false
 	@State private var confirmingRemove = false
 	@State private var askingSecret = false
 
-	private var server: Server? { store.servers.first { $0.name == name } }
+	private var server: Server? { store.server(named: name) }
 
 	var body: some View {
 		Group {
@@ -25,7 +29,12 @@ struct ServerDetailView: View {
 		.navigationTitle(name)
 		// Before the first frame, so the field doesn't fill in while the page comes in.
 		.onAppear { note = server?.note ?? "" }
-		.task { await store.loadTools(name) }
+		.task {
+			// One frame later, so the rest of the page is drawn first.
+			try? await Task.sleep(for: .milliseconds(16))
+			toolLimit = 50
+			await store.loadTools(name)
+		}
 	}
 
 	private func content(_ server: Server) -> some View {
@@ -70,17 +79,19 @@ struct ServerDetailView: View {
 
 			if let review = store.reviews[name], review.total > 0 {
 				Section {
-					Text(review.summary)
-					ForEach(review.suggestions) { suggestion in
+					Text(shortened(review.summary, to: 1_000)).lineLimit(4)
+					// The first 10: each has a button, and a big server can have hundreds. Apply All covers the rest.
+					ForEach(review.suggestions.prefix(10)) { suggestion in
 						LabeledContent {
 							Button("Apply") { Task { await store.applySuggestions(name, ids: [suggestion.id]) } }
 						} label: {
-							Label(suggestion.text, systemImage: "lightbulb")
+							Label(shortened(suggestion.text, to: 600), systemImage: "lightbulb")
 								.labelStyle(SuggestionLabelStyle())
 						}
 					}
 					if review.suggestions.count > 1 {
 						HStack {
+							if review.suggestions.count > 10 { Text("And \((review.suggestions.count - 10).formatted()) more.").foregroundStyle(.secondary) }
 							Spacer()
 							Button("Apply All \(review.suggestions.count)") { Task { await store.applySuggestions(name) } }
 						}
@@ -102,8 +113,15 @@ struct ServerDetailView: View {
 				} else if shown.isEmpty {
 					Text("No tools match “\(query)”.").foregroundStyle(.secondary)
 				}
-				ForEach(shown) { tool in
+				ForEach(shown.prefix(toolLimit)) { tool in
 					ToolRow(tool: tool, server: name)
+				}
+				if toolLimit > 0, shown.count > toolLimit {
+					HStack {
+						Text("Showing \(toolLimit.formatted()) of \(shown.count.formatted()). Filter to find one.").foregroundStyle(.secondary)
+						Spacer()
+						Button("Show \(min(50, shown.count - toolLimit)) More") { toolLimit += 50 }
+					}
 				}
 			} header: {
 				HStack(alignment: .firstTextBaseline) {
@@ -138,6 +156,7 @@ struct ServerDetailView: View {
 		.formStyle(.grouped)
 		.blurUnderToolbar()
 		.searchable(text: $query, placement: .toolbar, prompt: "Filter tools")
+		.onChange(of: query) { toolLimit = 50 }
 		.sheet(isPresented: $addingAccount) {
 			AddServerSheet(prefillURL: server.url, prefillName: nextName(), notePrompt: "Which account is this? e.g. Personal workspace")
 		}
@@ -225,7 +244,7 @@ private struct ToolRow: View {
 		} label: {
 			VStack(alignment: .leading, spacing: 2) {
 				HStack(spacing: 8) {
-					Text(tool.title ?? tool.name)
+					Text(tool.title ?? tool.name).lineLimit(1)
 					Group {
 						if tool.destructive {
 							Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).help("Changes data")
@@ -235,7 +254,7 @@ private struct ToolRow: View {
 						if let offBy = tool.offBy, offBy.contains("*") {
 							Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary).help("Off by \(offBy)")
 						}
-						ForEach(tool.flags ?? [], id: \.self) { flag in
+						ForEach(Array((tool.flags ?? []).enumerated()), id: \.offset) { _, flag in
 							switch flag.type {
 							case "anything": Image(systemName: "exclamationmark.octagon").foregroundStyle(.red).help("Can do anything. \(flag.text)")
 							case "secrets": Image(systemName: "key").foregroundStyle(.orange).help("May reveal secrets. \(flag.text)")
@@ -249,7 +268,7 @@ private struct ToolRow: View {
 					Text(tool.description).font(.callout).foregroundStyle(.secondary).lineLimit(1)
 				}
 			}
-			.help(tool.description.isEmpty ? tool.id : "\(tool.id)\n\n\(tool.description)")
+			.help(tool.description.isEmpty ? tool.id : "\(tool.id)\n\n\(shortened(tool.description, to: 1_500))")
 		}
 		.opacity(tool.on ? 1 : 0.5)
 		.animation(Motion.quick, value: tool.on)
