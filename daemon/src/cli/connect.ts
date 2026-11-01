@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { applyEdits, modify, parse } from "jsonc-parser";
 import { selfCommand } from "../paths.ts";
 import { readToken } from "../server/token.ts";
-import { parseArgs, UsageError } from "./args.ts";
+import { flag, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { emit, table } from "./output.ts";
 import { c, hint, sym } from "./style.ts";
@@ -75,7 +75,8 @@ async function run(bin: string, args: string[]): Promise<{ code: number; out: st
 	}
 }
 
-async function backup(ctx: Context, client: string, file: string): Promise<string | undefined> {
+/** Copy a client's config to Plugboard's backups folder before changing it. Shared with `plug import --move`. */
+export async function backup(ctx: Context, client: string, file: string): Promise<string | undefined> {
 	if (!(await Bun.file(file).exists())) return undefined;
 	const dir = join(dirname(ctx.path), "backups");
 	await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -108,6 +109,11 @@ async function needsRestart(client: Client): Promise<boolean> {
 	const started = Date.parse((await run("/bin/ps", ["-o", "lstart=", "-p", pid])).out);
 	const changed = (await stat(client.file()).catch(() => undefined))?.mtimeMs;
 	return Number.isFinite(started) && changed !== undefined && started < changed;
+}
+
+/** For `plug import --move`: a desktop client still running on its config from before the change. */
+export async function clientNeedsRestart(id: "claude-desktop"): Promise<boolean> {
+	return needsRestart(CLIENTS[id] as Client);
 }
 
 /** Quit the app politely and open it again, so it reads its config. */
@@ -147,9 +153,14 @@ async function isConnected(client: Client): Promise<boolean> {
 }
 
 export async function connectCommand(ctx: Context, argv: string[]): Promise<number> {
-	const args = parseArgs(argv);
+	const args = parseArgs(argv, { values: ["profile"] });
 	const [name] = args.positionals;
-	const command = serverCommand();
+	const profile = flag(args, "profile");
+	if (profile) {
+		const { config } = await ctx.config();
+		if (!config.profiles[profile]) throw new UsageError(`No profile named "${profile}". Profiles: ${Object.keys(config.profiles).join(", ") || "none yet (add them under \"profiles\" in the config)"}`);
+	}
+	const command = [...serverCommand(), ...(profile ? ["--profile", profile] : [])];
 	if (args.booleans.has("url")) return urlCommand(ctx);
 
 	if (!name) {

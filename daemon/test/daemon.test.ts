@@ -461,7 +461,7 @@ describe("review prompt", () => {
 		await client.connect(new StreamableHttpTransport({ url: `${base}/mcp`, headers: { authorization: `Bearer ${token}` } }));
 		try {
 			const listed = await client.request<{ prompts: { name: string }[] }>("prompts/list", {});
-			expect(listed.prompts.map((p) => p.name)).toEqual(["review"]);
+			expect(listed.prompts.map((p) => p.name)).toEqual(["review", "improve"]);
 			const prompt = await client.request<{ messages: { content: { text: string } }[] }>("prompts/get", { name: "review", arguments: { server: "echo" } });
 			expect(prompt.messages[0]?.content.text).toContain('plugboard__review_server with {"server": "echo"}');
 

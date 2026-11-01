@@ -12,7 +12,7 @@ import { ATTR_HTTP_REQUEST_METHOD, ATTR_HTTP_RESPONSE_STATUS_CODE, ATTR_MCP_METH
 import { emitEvent, extractContext, inSpan } from "../trace/telemetry.ts";
 import { Context } from "../cli/context.ts";
 import { refreshServer } from "../cli/servers.ts";
-import { loadConfig, setPolicyRule, watchConfig } from "../config/file.ts";
+import { loadConfig, setConfigValue, setPolicyRule, watchConfig } from "../config/file.ts";
 import { BUILTIN_SERVER, BUILTIN_TOOLS, Builtin } from "../manage/builtin.ts";
 import { type Answer, ApprovalBroker } from "../policy/approvals.ts";
 import { beginSignIn, completeSignIn, type SignIn } from "../upstream/sign-in.ts";
@@ -20,8 +20,10 @@ import { decide, toolOffBy } from "../policy/policy.ts";
 import { reviewServer, reviewTool } from "../policy/review.ts";
 import { serverStatus, serverStatuses } from "../upstream/status.ts";
 import { loadTrace, openTraces, resolveTrace, TraceNotFoundError, traceJson } from "../trace/query.ts";
+import { computeInsights, effectOf, windowMs } from "../improve/insights.ts";
+import { ImprovementError } from "../improve/store.ts";
 import { cachedIconDataUri, serverIcon, siteIcon } from "./icons.ts";
-import { createPlugboardServer } from "./mcp.ts";
+import { createPlugboardServer, profileFromRequest } from "./mcp.ts";
 import { cancelledPage, failurePage, finishingPage, startPage, successPage } from "./pages.ts";
 import { bearerMatches, ensureToken, healthProof } from "./token.ts";
 import { ApiError, errorResponse, jsonBody, query, Router } from "./router.ts";
@@ -41,6 +43,9 @@ import { ApiError, errorResponse, jsonBody, query, Router } from "./router.ts";
  *   /api/traces/      one trace's spans and events (for the app)    bearer token
  *   /api/approvals    calls waiting for the user (long poll), and answers  bearer token
  *   /api/review       a safety review of one server's tools             bearer token
+ *   /api/insights     what keeps failing, repeating, or returning too much  bearer token
+ *   /api/lock         whether agents may change settings (only the app sets it)  bearer token
+ *   /api/improvements proposed and approved notes, recipes, views; approve or remove  bearer token
  *   /oauth/start/     before the provider: where you are going      flow id (in the URL)
  *   /oauth/callback   the provider's redirect                       OAuth state
  *   /oauth/done/      the sign-in's result page                     flow id
@@ -108,13 +113,18 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			const next = await loadConfig(ctx.path);
 			if (!next.errors.length) ctx.reloadConfig(next);
 		},
+		improvements: ctx.improvements,
+		log: ctx.log,
+		usage: ctx.usage,
 	});
 	const runner = await ctx.runner(false, approvals.approver({ client: "plugboard" }), builtin);
 	const flows = new Map<string, Flow>();
 
-	const mcp = createMcpHandler(() =>
-		createPlugboardServer({ runner, catalog: ctx.catalog, log: ctx.log, config: () => ctx.currentConfig(), approvals: (context) => approvals.approver(context) }),
-	);
+	const mcp = createMcpHandler((request) => {
+		// Each request says which profile it uses (a header from plug mcp --profile, or ?profile=).
+		const profile = profileFromRequest(request.requestInfo);
+		return createPlugboardServer({ runner, catalog: ctx.catalog, log: ctx.log, config: () => ctx.currentConfig(), approvals: (context) => approvals.approver(context), ...(profile ? { profile } : {}) });
+	});
 
 	let stopped = false;
 	const refreshStale = async () => {
@@ -195,6 +205,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			return {
 				version: pkg.version,
 				pid: process.pid,
+				agentChanges: config.agentChanges,
 				policy: { default: config.policy.default, rules: Object.keys(config.policy.rules).length },
 				servers: Object.entries(config.servers).map(([name, server]) => ({
 					name,
@@ -250,6 +261,40 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			return reviewServer(ctx.currentConfig(), name, ctx.catalog.tools(name));
 		})
 		.get("/api/log", ({ url }) => ctx.log.recent(Math.min(Math.max(wholeNumber(url, "limit", 20) ?? 20, 1), 500)))
+		.get("/api/lock", () => ({ agentChanges: ctx.currentConfig().agentChanges }))
+		.post("/api/lock", async ({ request }) => {
+			// The app's switch: whether agents may change Plugboard's settings. The CLI has no command for it.
+			const body = await jsonBody<{ mode: unknown }>(request);
+			if (body.mode !== "open" && body.mode !== "ask" && body.mode !== "locked") throw ApiError.badRequest('"mode" must be "open", "ask", or "locked".');
+			ctx.reloadConfig(await setConfigValue(ctx.path, ["agentChanges"], body.mode === "open" ? undefined : body.mode));
+			emitEvent("plugboard.lock.changed", { mode: body.mode });
+			return { agentChanges: body.mode };
+		})
+		.get("/api/insights", ({ url }) => {
+			let since: number;
+			try {
+				since = Date.now() - windowMs(url.searchParams.get("since") ?? "7d");
+			} catch (error) {
+				throw ApiError.badRequest(error instanceof Error ? error.message : String(error));
+			}
+			const tool = url.searchParams.get("tool") ?? undefined;
+			return computeInsights({ log: ctx.log, usage: ctx.usage, improvements: ctx.improvements, catalog: ctx.catalog }, { since, ...(tool ? { tool } : {}) });
+		})
+		.get("/api/improvements", () => {
+			const runs = ctx.log.since(Date.now() - 14 * 86_400_000);
+			return ctx.improvements.all().map((item) => ({ ...item, ...(item.status === "approved" ? { effect: effectOf(item, runs) } : {}) }));
+		})
+		.post("/api/improvements/:id", async ({ request, params }) => {
+			const body = await jsonBody<{ action: unknown }>(request);
+			try {
+				if (body.action === "approve") return await ctx.improvements.approve(params.id as string, ctx.toolLookup);
+				if (body.action === "remove") return await ctx.improvements.remove(params.id as string);
+			} catch (error) {
+				if (error instanceof ImprovementError) throw error.message.startsWith("No proposal") ? ApiError.notFound(error.message) : ApiError.badRequest(error.message);
+				throw error;
+			}
+			throw ApiError.badRequest('"action" must be "approve" or "remove" (removing a pending proposal rejects it).');
+		})
 		.post("/api/auth/start", async ({ request }) => {
 			const body = await jsonBody<{ server: unknown; clientId: unknown }>(request);
 			if (typeof body.server !== "string" || !body.server) throw ApiError.badRequest('Pass "server": the name of the server to sign in to.');

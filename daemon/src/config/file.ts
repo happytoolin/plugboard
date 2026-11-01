@@ -155,6 +155,11 @@ export function setPolicyDefault(path: string, level: string): Promise<LoadedCon
 	return editConfig(path, (text) => applyEdits(text, modify(text, ["policy", "default"], level, { formattingOptions: FORMAT })));
 }
 
+/** Set any value by its path of keys (or remove it with `undefined`), keeping comments. The result must validate. */
+export function setConfigValue(path: string, keys: string[], value: unknown): Promise<LoadedConfig> {
+	return editConfig(path, (text) => applyEdits(text, modify(text, keys, value, { formattingOptions: FORMAT })));
+}
+
 export function setPolicyRule(path: string, pattern: string, level: string | undefined): Promise<LoadedConfig> {
 	return editConfig(path, (text) => applyEdits(text, modify(text, ["policy", "rules", pattern], level, { formattingOptions: FORMAT })));
 }

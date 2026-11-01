@@ -42,6 +42,8 @@ struct DaemonStatus: Decodable, Sendable {
 	let version: String
 	let servers: [Server]
 	let policy: Policy?
+	/// Whether agents may change Plugboard's settings: open, ask, or locked. Only the app sets it.
+	let agentChanges: String?
 
 	struct Policy: Decodable, Sendable {
 		/// auto, allow, ask, or deny: for tools no rule names.
@@ -50,14 +52,20 @@ struct DaemonStatus: Decodable, Sendable {
 		enum CodingKeys: String, CodingKey { case level = "default", rules }
 	}
 
-	private enum CodingKeys: String, CodingKey { case version, servers, policy }
+	private enum CodingKeys: String, CodingKey { case version, servers, policy, agentChanges }
 
 	init(from decoder: Decoder) throws {
 		let container = try decoder.container(keyedBy: CodingKeys.self)
 		version = try container.decode(String.self, forKey: .version)
 		servers = try container.decode(Lossy<Server>.self, forKey: .servers).items
 		policy = try? container.decodeIfPresent(Policy.self, forKey: .policy)
+		agentChanges = try? container.decodeIfPresent(String.self, forKey: .agentChanges)
 	}
+}
+
+/// The daemon's answer to setting the agent lock.
+struct LockState: Decodable, Sendable {
+	let agentChanges: String
 }
 
 struct Server: Decodable, Identifiable, Hashable, Sendable {

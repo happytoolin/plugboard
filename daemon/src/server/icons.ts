@@ -54,7 +54,7 @@ export function siteIcon(url: string): Promise<ServerIcon | undefined> {
 		return Promise.resolve(undefined);
 	}
 	if (parsed.protocol !== "https:") return Promise.resolve(undefined);
-	return serverIcon(`site-${parsed.hostname}`, { kind: "http", url: parsed.href, headers: {}, readOnly: false, enabled: true, disabledTools: [] });
+	return serverIcon(`site-${parsed.hostname}`, { kind: "http", url: parsed.href, headers: {}, readOnly: false, enabled: true, disabledTools: [], unwrap: false });
 }
 
 /** The cached icon as a data: URI, without fetching (for pages that must not wait). */

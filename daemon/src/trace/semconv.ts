@@ -69,6 +69,12 @@ export const PB = {
 	argsBytes: "plugboard.tool.args_bytes",
 	resultBytes: "plugboard.tool.result_bytes",
 	isError: "plugboard.tool.is_error",
+	/** The call was not sent: the same call kept failing (repeat guard). */
+	held: "plugboard.tool.held",
+	/** The connection's profile (PLAN.md §15a). */
+	profile: "plugboard.profile",
+	/** A direct call's result was cut to an overview or trimmed by a view before the model saw it. */
+	shaped: "plugboard.tool.shaped",
 	toolsAdded: "plugboard.catalog.added",
 	toolsRemoved: "plugboard.catalog.removed",
 	toolsChanged: "plugboard.catalog.changed",

@@ -22,6 +22,8 @@ export interface CatalogTool {
 	annotations?: ToolAnnotations;
 	/** sha256 of description, schemas, and annotations: detects upstream changes ("rug pulls"). */
 	hash: string;
+	/** A tool behind an unwrapped gateway: called as the gateway's `tool` with the inner `id` (see upstream/hub.ts). */
+	via?: { tool: string; id: string };
 }
 
 export interface CatalogSearchHit extends CatalogTool {
@@ -36,6 +38,8 @@ export interface ServerCatalogInfo {
 	fetchedAt: number;
 	/** From the server's cache hint (2026-07-28), if it sent one. */
 	ttlMs?: number;
+	/** What the server says about itself (MCP instructions). */
+	instructions?: string;
 }
 
 export interface CatalogDiff {

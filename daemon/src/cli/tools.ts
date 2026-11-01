@@ -4,6 +4,7 @@ import { parseDuration } from "../config/validate.ts";
 import { PolicyBlockedError, toolOffBy } from "../policy/policy.ts";
 import { UpstreamUnavailableError } from "../upstream/connection.ts";
 import { flag, parseArgs, UsageError } from "./args.ts";
+import { RECIPES_SERVER } from "../improve/store.ts";
 import type { Context } from "./context.ts";
 import { ago, emit, firstLine, table } from "./output.ts";
 import { c, hint, plural, toolId } from "./style.ts";
@@ -107,11 +108,18 @@ export async function callCommand(ctx: Context, argv: string[]): Promise<number>
 		throw new UsageError(`Arguments must be a JSON object, got: ${text.slice(0, 80)}`);
 	}
 	if (typeof toolArgs !== "object" || toolArgs === null || Array.isArray(toolArgs)) throw new UsageError("Arguments must be a JSON object");
+	// The same path as agents' calls: the policy applies, and `ask` prompts in the terminal.
+	const runner = await ctx.runner(true);
+	runner.syncRecipes();
 	const tool = await resolveTool(ctx, id);
 	const timeout = flag(args, "timeout");
 	const timeoutMs = timeout ? parseDuration(timeout) : undefined;
-	// The same path as agents' calls: the policy applies, and `ask` prompts in the terminal.
-	const runner = await ctx.runner(true);
+	if (tool.server === RECIPES_SERVER) {
+		// A recipe is a script: run it as one.
+		const outcome = await runner.execute(`return await recipes.${tool.name}(${JSON.stringify(toolArgs)});`, { client: "cli", ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) });
+		emit(ctx, outcome.text, outcome);
+		return outcome.ok ? 0 : 1;
+	}
 	try {
 		const result = await runner.invoke(tool, toolArgs, timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined);
 		emit(ctx, () => renderResult(result), result);

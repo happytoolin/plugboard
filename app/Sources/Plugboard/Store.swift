@@ -2,6 +2,7 @@ import AppKit
 import ImageIO
 import Observation
 import SwiftUI
+import LocalAuthentication
 
 /// The sections of the main window.
 enum Page: String, CaseIterable, Identifiable {
@@ -84,6 +85,8 @@ final class Store {
 	private(set) var reviews: [String: ServerReview] = [:]
 	/// The policy for tools no rule names: auto, allow, ask, or deny.
 	private(set) var policyDefault = "auto"
+	/// Whether agents may change Plugboard's settings: open, ask, or locked. Set only here, in the app.
+	private(set) var agentChanges = "open"
 	/// Servers with a browser sign-in in progress.
 	private(set) var signingIn: Set<String> = []
 	private(set) var refreshing = false
@@ -214,6 +217,7 @@ final class Store {
 				if servers.isEmpty { servers = status.servers } else { withAnimation(Motion.standard) { servers = status.servers } }
 			}
 			if let level = status.policy?.level, level != policyDefault { policyDefault = level }
+			if let mode = status.agentChanges, mode != agentChanges { agentChanges = mode }
 			let online = DaemonState.online(version: status.version)
 			if daemon != online { daemon = online }
 			for server in servers where !iconsAsked.contains(server.name) {
@@ -459,6 +463,30 @@ final class Store {
 			await change(["policy", "set", tool.id, level], tools: server, failure: "Couldn’t change \(tool.title ?? tool.name)")
 		} else if tool.rule != nil {
 			await change(["policy", "rm", tool.id], tools: server, failure: "Couldn’t change \(tool.title ?? tool.name)")
+		}
+	}
+
+	/// Change whether agents may change settings. Loosening it (locked to ask, ask to open) first asks
+	/// for Touch ID or the Mac's password, so it takes the person at the Mac, not a script.
+	func setAgentChanges(_ mode: String) async {
+		guard mode != agentChanges, let client else { return }
+		let strictness = ["open": 0, "ask": 1, "locked": 2]
+		if (strictness[mode] ?? 0) < (strictness[agentChanges] ?? 0) {
+			let context = LAContext()
+			do {
+				let reason = mode == "open" ? "let agents change Plugboard’s settings again" : "let agents ask to change Plugboard’s settings"
+				guard try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) else { return }
+			} catch {
+				// Cancelled, or no way to authenticate: the lock stays as it was.
+				if (error as? LAError)?.code != .userCancel { report("Couldn’t unlock", describe(error)) }
+				return
+			}
+		}
+		do {
+			let state: LockState = try await client.post("api/lock", ["mode": mode])
+			agentChanges = state.agentChanges
+		} catch {
+			report("Couldn’t change what agents may do", describe(error)) { await self.setAgentChanges(mode) }
 		}
 	}
 

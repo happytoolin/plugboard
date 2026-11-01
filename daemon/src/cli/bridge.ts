@@ -35,7 +35,7 @@ function isJsonRpc(value: unknown): boolean {
 	return message.jsonrpc === "2.0" && ("result" in message || "error" in message || typeof message.method === "string");
 }
 
-export async function bridgeStdio(daemon: DaemonHandle): Promise<number> {
+export async function bridgeStdio(daemon: DaemonHandle, options: { profile?: string } = {}): Promise<number> {
 	const inFlight = new Map<string | number, AbortController>();
 	let sessionId: string | undefined;
 	let legacyVersion: string | undefined;
@@ -83,6 +83,7 @@ export async function bridgeStdio(daemon: DaemonHandle): Promise<number> {
 		const version = typeof envelopeVersion === "string" ? envelopeVersion : legacyVersion;
 		if (version) span.setAttribute(ATTR_MCP_PROTOCOL_VERSION, version);
 		if (clientName) headers["x-plugboard-client"] = clientName;
+		if (options.profile) headers["x-plugboard-profile"] = options.profile;
 		if (typeof envelopeVersion === "string" && message.method) {
 			Object.assign(headers, standardHeaders(envelopeVersion, message.method, message.params));
 		} else {

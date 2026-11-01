@@ -61,6 +61,70 @@ make things stricter (ask before a tool runs), and never touch a tool you set a 
 the app, each server's page has a **Safety review** section with an Apply button per suggestion,
 and adding a server opens its page.
 
+## Profiles
+
+A profile decides what one agent sees and may call. Define them in the config:
+
+```jsonc
+"profiles": {
+  "desktop": { "servers": ["linear", "datadog"], "readOnly": true, "note": "Claude Desktop: look, don't touch." },
+  "codex": { "hideTools": ["vercel__delete_*", "plugboard__*"], "policy": { "linear__save_*": "ask" }, "maxOutputTokens": 6000 }
+}
+```
+
+- `servers`: the servers it sees (all when left out). `hideTools`: tool id patterns it doesn't see,
+  Plugboard's own tools and recipes included.
+- `readOnly`: tools not marked read-only ask first. `policy`: rules that can only tighten, since the
+  stricter of the global and the profile's decision wins.
+- `maxOutputTokens`: its own output budget. `note`: shown to the agent with the server list.
+
+Connect an agent with one: `plug connect claude-desktop --profile desktop`. Over HTTP, send the
+`x-plugboard-profile` header or add `?profile=desktop` to the URL. A connection without a profile
+sees everything; one naming a profile that doesn't exist gets no tools and a message saying so.
+
+## Tool settings
+
+Settings for the tools matching an id pattern, in the config or with `plug set`:
+
+```sh
+plug set linear__save_issue defaults '{"team": "ENG"}'
+plug set linear__save_issue rules '[{"if": {"team": {"not": "ENG"}}, "then": "deny", "reason": "ENG only"}]'
+plug set "supabase__*" mask '["email", "user.phone", "/sk-[A-Za-z0-9]+/"]'
+plug set "slack__send_*" limit 20/h
+plug set vercel__get_runtime_logs description "Logs of one deployment. Pass the deployment id, not the URL."
+plug settings
+```
+
+- **defaults** are filled in when a call leaves them out, and shown to agents as defaults.
+- **rules** look at the arguments: a value, or `in`, `notIn`, `not`, `matches`, `contains`, `missing`.
+  The first rule that matches decides, and rules only tighten (they can't allow what the policy asks
+  or blocks).
+- **mask** hides a key anywhere, a path, or text matching `/regex/`, as the result arrives, so neither
+  scripts, the model, nor traces see it.
+- **limit** caps calls per second, minute, hour, or day. **description** replaces what agents read.
+
+Add `--profile NAME` to set them for one profile only; they apply on top of the global ones.
+
+## Agents can configure Plugboard
+
+Agents change Plugboard's settings with its own tools: servers, tools, policies, profiles
+(`plugboard__set_profile`), tool settings (`plugboard__set_tool_settings`), and proposals. Changes
+that only tighten happen at once. Anything that loosens (turning on, allowing, a new default, a
+dropped rule or mask, a raised limit, a profile that sees more) asks you first, showing the agent's
+reason.
+
+Once things are set up, lock them: in the app, **Settings → Agents → Changes by agents**:
+
+- **Tightening at once, loosening asks** (the default).
+- **Ask me for every change.**
+- **Locked:** agents can read settings but not change them, and the tools that change things are
+  hidden from them.
+
+Only the app changes this; there is no CLI command, so an agent can't unlock it by running one. Making
+it looser asks for Touch ID or your password. It covers what agents do through Plugboard; an agent
+with an unrestricted shell can still edit files as you, which its own sandbox or permissions should
+prevent.
+
 ## Connecting agents
 
 `plug connect <client>` adds Plugboard to Claude Code, Codex, Cursor, Pi, or Claude Desktop as the
@@ -96,6 +160,88 @@ Agents get Plugboard's own tools, found with search like any other: `plugboard__
 In Claude Code, `/mcp__plugboard__review <server>` asks the agent for a second opinion on a
 server's tools: it reads the review and the tool descriptions, tightens what should ask, and
 asks you before loosening anything.
+
+## Scripts
+
+Agents write scripts against your servers as if each were a library:
+
+```js
+const [issues, monitors] = await Promise.all([
+  tools.linear.list_issues({ team: "ENG", state: "open" }),
+  tools.datadog.list_monitors({ status: "alert" }),
+]);
+return issues.filter((issue) => monitors.some((m) => m.name.includes(issue.identifier)));
+```
+
+- `tools.<server>.<tool>(args)`, or the flat id `tools.linear__list_issues(args)`. A misspelled
+  tool gets "did you mean" within its server.
+- Arguments are checked against the tool's schema before the call is sent: a missing or misspelled
+  argument, a wrong type, or a value outside its list fails at once and says what to change.
+- Results are typed. For tools that declare no result type, Plugboard learns one from real results
+  (fields seen only sometimes become optional) and shows it in `describe`.
+- Errors name the tool (`linear__get_issue: Entity not found`), and a script that misreads a result
+  ("cannot read properties of undefined") is shown the shapes it actually got.
+
+## Hubs and servers with code mode of their own
+
+Some MCP servers are hubs themselves. Plugboard recognizes two kinds:
+
+- **Gateways** (Executor in passthrough mode: `integrations`, `search`, `invoke`). `plug edit
+  executor --unwrap` lists every tool behind it as a Plugboard tool (`executor__linear__list_issues`),
+  each called through Executor's `invoke`, with your policies, approvals, notes, and views like any
+  other tool. Accounts that don't answer are left out with a warning. `--no-unwrap` goes back.
+  Better still, move what Executor connects to into Plugboard (`plug import`, below).
+
+## Moving your agents' MCP servers into Plugboard
+
+`plug import` lists the MCP servers your agents (Claude Code, Codex, Cursor, Claude Desktop, Pi,
+Windsurf, VS Code) set up themselves, and the sources behind Executor. `plug import <name>…` or
+`--all` adds them to Plugboard; add `--move` to also turn them off where they came from, so no agent
+loads a server twice:
+
+- Codex (`enabled = false`) and Windsurf (`"disabled": true`) keep the entry, switched off.
+- Claude Code, Cursor, Claude Desktop, Pi, and VS Code have no off switch, so the entry is removed.
+- Servers that come with an agent (Codex's `computer-use` and `node_repl`) stay where they are.
+- Executor is replaced by its sources: each becomes a Plugboard server (one per account), signing in
+  with `plug auth <name>` or a key set with `plug secret set`, since sign-ins can't be copied out of
+  Executor. Executor itself is switched off only once all its sources are in Plugboard.
+
+Every changed file is backed up first, and `plug import --restore [name…]` puts it back.
+- **Code-mode tools** (an `execute` that takes a script: Executor's code mode, Cloudflare's, another
+  Plugboard). Search tags them and `describe` tells the agent to send its script straight to the
+  tool with `call`, with what the server says about its own script API, instead of nesting one
+  script inside another.
+
+`describe` also shows what each server says about itself (its MCP instructions).
+
+## Improving tools
+
+Plugboard records every script and call. Your own agent reads those records and proposes fixes;
+you approve them. Plugboard itself runs no AI.
+
+- `plug insights` shows what keeps going wrong: failing tools and their errors, the same call
+  failing again and again, slow tools, large results and which of their fields scripts read,
+  scripts that keep repeating, searches that found nothing, and how approved changes worked out.
+- In Claude Code, `/mcp__plugboard__improve` asks the agent to study these and propose, with
+  evidence: **notes** on a tool ("`project` takes the slug, not the id"), **recipes** (a script that
+  keeps being written, saved under a name with typed params), and **views** (the fields a direct
+  call returns from a tool with large results).
+- `plug improve` lists proposals; `plug improve show <id>`, `approve`, `reject`, and `rm` do the rest.
+  Nothing changes for agents until you approve it. Each approved change shows how it did since,
+  against the week before.
+
+Approved notes appear next to the tool in search and describe, and after its error when a call
+fails. Recipes are found by search and run with `call` or `recipes.<name>(args)` in a script; every
+call inside one follows your policies and approvals. A view trims direct calls only; scripts still
+get everything.
+
+Plugboard also keeps agents out of trouble on its own:
+
+- The same call (same tool, same arguments) that failed 3 times in 10 minutes is held for 2
+  minutes and fails at once with its last error. Changed arguments go through.
+- A result too large for the agent's context comes back as an overview: its shape, how long each
+  list is, a sample, and a one-line script that reads it. The full result is kept for 30 minutes;
+  the agent reads the parts it needs with `execute` and `input_ref`, or `loadRef(ref)`.
 
 ## Approvals
 

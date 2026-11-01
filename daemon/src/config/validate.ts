@@ -1,4 +1,5 @@
-import { DEFAULTS, type PlugConfig, type PolicyLevel, type ServerConfig } from "./types.ts";
+import { parseLimit } from "../policy/tool-settings.ts";
+import { type AgentChanges, type ArgRule, DEFAULTS, type PlugConfig, type PolicyLevel, type Profile, type ServerConfig, type ToolSettings } from "./types.ts";
 
 export interface ValidationResult {
 	config: PlugConfig;
@@ -12,7 +13,8 @@ export interface ValidationResult {
  */
 const SERVER_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,47}$/;
 const LEVELS: readonly string[] = ["allow", "ask", "deny"];
-const TOP_LEVEL = new Set(["$schema", "servers", "mcpServers", "policy", "codemode", "approvals", "port", "trace"]);
+const TOP_LEVEL = new Set(["$schema", "servers", "mcpServers", "policy", "codemode", "approvals", "port", "trace", "profiles", "tools", "agentChanges"]);
+const PROFILE_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,47}$/;
 /** Keys other clients put in `mcpServers` entries that mean nothing here. */
 const IGNORED_SERVER_KEYS = new Set(["type", "transport", "timeout", "autoApprove", "alwaysAllow", "description", "trust"]);
 
@@ -45,7 +47,7 @@ function validateServer(name: string, raw: unknown, errors: string[], warnings: 
 		errors.push(`${at} must be an object`);
 		return undefined;
 	}
-	const known = new Set(["url", "headers", "auth", "clientId", "clientSecret", "command", "args", "env", "cwd", "idleTimeout", "note", "readOnly", "enabled", "disabled", "disabledTools"]);
+	const known = new Set(["url", "headers", "auth", "clientId", "clientSecret", "command", "args", "env", "cwd", "idleTimeout", "note", "readOnly", "enabled", "disabled", "disabledTools", "unwrap"]);
 	for (const key of Object.keys(raw)) {
 		if (!known.has(key) && !IGNORED_SERVER_KEYS.has(key)) warnings.push(`${at}.${key} is not a Plugboard setting and is ignored`);
 	}
@@ -56,7 +58,9 @@ function validateServer(name: string, raw: unknown, errors: string[], warnings: 
 		readOnly: raw.readOnly === true,
 		enabled: raw.enabled === false || raw.disabled === true ? false : true,
 		disabledTools: Array.isArray(raw.disabledTools) ? raw.disabledTools.filter((name): name is string => typeof name === "string" && name.length > 0) : [],
+		unwrap: raw.unwrap === true,
 	};
+	if (raw.unwrap !== undefined && typeof raw.unwrap !== "boolean") errors.push(`${at}.unwrap must be true or false`);
 	if (raw.readOnly !== undefined && typeof raw.readOnly !== "boolean") errors.push(`${at}.readOnly must be true or false`);
 	if (raw.disabledTools !== undefined && (!Array.isArray(raw.disabledTools) || !raw.disabledTools.every((name) => typeof name === "string"))) {
 		errors.push(`${at}.disabledTools must be a list of tool names (\`*\` matches anything)`);
@@ -149,6 +153,10 @@ export function validateConfig(raw: unknown): ValidationResult {
 				continue;
 			}
 			const key = name.toLowerCase().replaceAll("-", "_");
+			if (key === "plugboard" || key === "recipes") {
+				errors.push(`Server name "${name}" is reserved for Plugboard's own tools and recipes; rename it`);
+				continue;
+			}
 			const clash = normalized.get(key);
 			if (clash) {
 				errors.push(`Server names "${clash}" and "${name}" would give the same tool ids; rename one`);
@@ -169,6 +177,11 @@ export function validateConfig(raw: unknown): ValidationResult {
 		if (!LEVELS.includes(String(level))) errors.push(`policy.rules["${pattern}"] must be "allow", "ask", or "deny"`);
 		else rules[pattern] = level as PolicyLevel;
 	}
+
+	const profiles = validateProfiles(root.profiles, servers, errors, warnings);
+	const tools = validateTools(root.tools, "tools", errors, warnings);
+	const agentChanges = root.agentChanges ?? "open";
+	if (!["open", "ask", "locked"].includes(String(agentChanges))) errors.push('agentChanges must be "open", "ask", or "locked"');
 
 	const codemode = isRecord(root.codemode) ? root.codemode : {};
 	const approvals = isRecord(root.approvals) ? root.approvals : {};
@@ -193,6 +206,9 @@ export function validateConfig(raw: unknown): ValidationResult {
 	return {
 		config: {
 			servers,
+			profiles,
+			tools,
+			agentChanges: (["open", "ask", "locked"].includes(String(agentChanges)) ? agentChanges : "open") as AgentChanges,
 			policy: { default: (defaultLevel === "auto" || LEVELS.includes(String(defaultLevel)) ? defaultLevel : "auto") as PlugConfig["policy"]["default"], rules },
 			codemode: {
 				timeoutMs: positiveInt(codemode.timeoutMs, DEFAULTS.codemode.timeoutMs, "codemode.timeoutMs", errors),
@@ -214,4 +230,128 @@ export function validateConfig(raw: unknown): ValidationResult {
 		errors,
 		warnings,
 	};
+}
+
+/** `profiles`: what each agent connection sees. Unknown servers are warned about, not refused. */
+function validateProfiles(raw: unknown, servers: Record<string, ServerConfig>, errors: string[], warnings: string[]): Record<string, Profile> {
+	const profiles: Record<string, Profile> = {};
+	if (raw === undefined) return profiles;
+	if (!isRecord(raw)) {
+		errors.push("profiles must map profile names to settings");
+		return profiles;
+	}
+	const strings = (value: unknown, at: string): string[] | undefined => {
+		if (value === undefined) return undefined;
+		if (!Array.isArray(value) || !value.every((item) => typeof item === "string" && item.length > 0)) {
+			errors.push(`${at} must be a list of names`);
+			return undefined;
+		}
+		return value as string[];
+	};
+	for (const [name, entry] of Object.entries(raw)) {
+		const at = `profiles.${name}`;
+		if (!PROFILE_NAME.test(name)) {
+			errors.push(`Profile name "${name}" must start with a letter and use only letters, digits, "-" and "_"`);
+			continue;
+		}
+		if (!isRecord(entry)) {
+			errors.push(`${at} must be an object`);
+			continue;
+		}
+		for (const key of Object.keys(entry)) if (!["note", "servers", "hideTools", "readOnly", "policy", "maxOutputTokens", "tools"].includes(key)) warnings.push(`${at}.${key} is not a profile setting and is ignored`);
+		const list = strings(entry.servers, `${at}.servers`);
+		for (const server of list ?? []) if (!servers[server]) warnings.push(`${at}.servers names "${server}", which is not a configured server`);
+		if (entry.readOnly !== undefined && typeof entry.readOnly !== "boolean") errors.push(`${at}.readOnly must be true or false`);
+		const policy: Record<string, PolicyLevel> = {};
+		if (entry.policy !== undefined && !isRecord(entry.policy)) errors.push(`${at}.policy must map tool patterns to levels`);
+		for (const [pattern, level] of Object.entries(isRecord(entry.policy) ? entry.policy : {})) {
+			if (!LEVELS.includes(String(level))) errors.push(`${at}.policy["${pattern}"] must be "allow", "ask", or "deny"`);
+			else policy[pattern] = level as PolicyLevel;
+		}
+		const maxOutputTokens = entry.maxOutputTokens === undefined ? undefined : positiveInt(entry.maxOutputTokens, 1, `${at}.maxOutputTokens`, errors);
+		profiles[name] = {
+			...(typeof entry.note === "string" && entry.note.trim() ? { note: entry.note.trim() } : {}),
+			...(list ? { servers: list } : {}),
+			hideTools: strings(entry.hideTools, `${at}.hideTools`) ?? [],
+			readOnly: entry.readOnly === true,
+			policy,
+			...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+			tools: validateTools(entry.tools, `${at}.tools`, errors, warnings),
+		};
+	}
+	return profiles;
+}
+
+const CONDITION_KEYS = new Set(["in", "notIn", "not", "matches", "contains", "missing"]);
+
+function regexError(source: string): string | undefined {
+	try {
+		new RegExp(source);
+		return undefined;
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+}
+
+/** `tools`: settings per tool id pattern (defaults, rules, mask, limit, description). */
+export function validateTools(raw: unknown, at: string, errors: string[], warnings: string[]): Record<string, ToolSettings> {
+	const tools: Record<string, ToolSettings> = {};
+	if (raw === undefined) return tools;
+	if (!isRecord(raw)) {
+		errors.push(`${at} must map tool id patterns to settings`);
+		return tools;
+	}
+	for (const [pattern, entry] of Object.entries(raw)) {
+		const where = `${at}["${pattern}"]`;
+		if (!/^[A-Za-z0-9_$*]+$/.test(pattern)) {
+			errors.push(`${where}: a tool id or pattern uses letters, digits, "_", and "*"`);
+			continue;
+		}
+		if (!isRecord(entry)) {
+			errors.push(`${where} must be an object`);
+			continue;
+		}
+		for (const key of Object.keys(entry)) if (!["defaults", "rules", "mask", "limit", "description"].includes(key)) warnings.push(`${where}.${key} is not a tool setting and is ignored`);
+		const settings: ToolSettings = { rules: [], mask: [] };
+		if (entry.defaults !== undefined) {
+			if (isRecord(entry.defaults)) settings.defaults = entry.defaults;
+			else errors.push(`${where}.defaults must map argument names to values`);
+		}
+		if (entry.rules !== undefined && !Array.isArray(entry.rules)) errors.push(`${where}.rules must be a list`);
+		for (const [i, rule] of (Array.isArray(entry.rules) ? entry.rules : []).entries()) {
+			const r = `${where}.rules[${i}]`;
+			if (!isRecord(rule) || !isRecord(rule.if) || !LEVELS.includes(String(rule.then))) {
+				errors.push(`${r} must be { "if": { "<argument>": <condition> }, "then": "allow" | "ask" | "deny", "reason"?: "…" }`);
+				continue;
+			}
+			let ok = true;
+			for (const [arg, condition] of Object.entries(rule.if)) {
+				if (!isRecord(condition)) continue;
+				for (const key of Object.keys(condition)) if (!CONDITION_KEYS.has(key)) ((ok = false), errors.push(`${r}.if.${arg}: "${key}" is not a condition (use in, notIn, not, matches, contains, missing)`));
+				if (typeof condition.matches === "string" && regexError(condition.matches)) ((ok = false), errors.push(`${r}.if.${arg}.matches is not a regular expression: ${regexError(condition.matches)}`));
+				if (condition.in !== undefined && !Array.isArray(condition.in)) ((ok = false), errors.push(`${r}.if.${arg}.in must be a list`));
+				if (condition.notIn !== undefined && !Array.isArray(condition.notIn)) ((ok = false), errors.push(`${r}.if.${arg}.notIn must be a list`));
+				if (condition.contains !== undefined && typeof condition.contains !== "string") ((ok = false), errors.push(`${r}.if.${arg}.contains must be text`));
+				if (condition.missing !== undefined && typeof condition.missing !== "boolean") ((ok = false), errors.push(`${r}.if.${arg}.missing must be true or false`));
+			}
+			if (ok) settings.rules.push({ if: rule.if as ArgRule["if"], then: rule.then as PolicyLevel, ...(typeof rule.reason === "string" && rule.reason.trim() ? { reason: rule.reason.trim() } : {}) });
+		}
+		if (entry.mask !== undefined && !(Array.isArray(entry.mask) && entry.mask.every((m) => typeof m === "string" && m.length > 0))) errors.push(`${where}.mask must be a list of field names, paths, or /regex/`);
+		for (const mask of Array.isArray(entry.mask) ? (entry.mask as string[]) : []) {
+			const regex = /^\/(.+)\/([a-z]*)$/.exec(mask);
+			if (regex && regexError(regex[1] as string)) errors.push(`${where}.mask "${mask}" is not a regular expression: ${regexError(regex[1] as string)}`);
+			else settings.mask.push(mask);
+		}
+		if (entry.limit !== undefined) {
+			const limit = typeof entry.limit === "string" ? parseLimit(entry.limit) : undefined;
+			if (limit) settings.limit = limit;
+			else errors.push(`${where}.limit must look like "20/h" (calls per s, m, h, or d)`);
+		}
+		if (entry.description !== undefined) {
+			if (typeof entry.description === "string" && entry.description.trim()) settings.description = entry.description.trim();
+			else errors.push(`${where}.description must be text`);
+		}
+		tools[pattern] = settings;
+	}
+	return tools;
 }

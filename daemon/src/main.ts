@@ -11,17 +11,25 @@ Servers
   plug add <name> <url>           add a remote server   (--header K=V, --auth oauth, --note, --read-only)
   plug add <name> -- <cmd…>       add a local server     (--env K=V, --cwd, --idle 10m)
   plug add <name> --json '{…}'    add from a pasted mcpServers entry
-  plug import [name…|--all]       add servers found in other clients' configs (--as NEW, --no-connect)
+  plug import [name…|--all]       add servers found in other clients' configs and Executor (--as NEW, --no-connect)
+                                  --move then turns them off in those clients; plug import --restore undoes it
   plug discover [query]           browse the MCP Registry; plug discover add <registry name> adds one
   plug rm <name>                  remove a server and its tokens
   plug enable|disable <name>      turn a server on or off (nothing is deleted)
-  plug edit <name>                change its note or read-only (--note TEXT, --read-only, --writable)
+  plug edit <name>                change its note or read-only (--note TEXT, --read-only, --writable),
+                                  or list a gateway's tools here (--unwrap, --no-unwrap; Executor)
   plug auth <name>                sign in with OAuth (--client-id ID, --logout)
   plug refresh [name…]            reload tool lists into the catalog
   plug secret set|rm|ls [NAME]    manage secrets used as \${secret:NAME}
   plug policy [set|rm|check]      allow, ask, or deny tools (glob patterns on tool ids)
   plug approvals                  calls waiting for you; plug approve <id> [--always] or plug deny <id>
   plug review [server]            a safety review of a server's tools, with suggestions (--apply)
+
+Customize
+  plug set <tool> <setting> <v>   defaults, rules, mask, limit, or description for tools matching a pattern
+  plug unset <tool> [setting]     remove them (--profile NAME for a profile's own)
+  plug settings                   every tool setting, and whether agents may change settings
+  plug profile [set|rm]           what each agent connection sees (plug connect <client> --profile NAME)
 
 Tools
   plug tools [server] [-q query]  list or search tools (from the catalog; servers may sleep)
@@ -31,9 +39,13 @@ Tools
   plug log [-n 20]                recent scripts and calls
   plug trace [show|events|stats]  traces of everything above, for debugging (plug trace help)
 
+Improve (agents propose, you approve)
+  plug insights [--since 7d]      what keeps failing, repeating, running slowly, or returning too much
+  plug improve                    notes, recipes, and views agents proposed; show, approve, reject, rm
+
 Agents
-  plug connect [client]           add Plugboard to Claude Code, Codex, Cursor, Pi, Claude Desktop (--undo)
-  plug mcp                        MCP server over stdio; relays to the daemon when it runs (--standalone)
+  plug connect [client]           add Plugboard to Claude Code, Codex, Cursor, Pi, Claude Desktop (--undo, --profile NAME)
+  plug mcp                        MCP server over stdio; relays to the daemon when it runs (--standalone, --profile NAME)
 
 Daemon (one set of connections for every agent; HTTP on 127.0.0.1, see plug connect --url)
   plug daemon install|uninstall   run it at login through launchd
@@ -74,6 +86,13 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
 	log: async () => (await import("./cli/mcp.ts")).logCommand,
 	trace: async () => (await import("./cli/trace.ts")).traceCommand,
 	discover: async () => (await import("./cli/discover.ts")).discoverCommand,
+	insights: async () => (await import("./cli/improve.ts")).insightsCommand,
+	set: async () => (await import("./cli/settings.ts")).setCommand,
+	unset: async () => (await import("./cli/settings.ts")).unsetCommand,
+	settings: async () => (await import("./cli/settings.ts")).settingsCommand,
+	profile: async () => (await import("./cli/settings.ts")).profileCommand,
+
+	improve: async () => (await import("./cli/improve.ts")).improveCommand,
 };
 const ALIASES: Record<string, string> = { list: "ls", status: "ls", remove: "rm", search: "tools" };
 

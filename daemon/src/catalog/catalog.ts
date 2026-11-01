@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { migrate } from "../state/db.ts";
+import { VIA_META } from "../upstream/hub.ts";
 import { toolId } from "./ids.ts";
 import type { CatalogDiff, CatalogSearchHit, CatalogTool, ServerCatalogInfo, UpstreamTool } from "./types.ts";
 
@@ -34,6 +35,10 @@ const MIGRATIONS = [
 	`create trigger catalog_tools_ad after delete on catalog_tools begin
 		delete from catalog_fts where rowid = old.rowid;
 	end`,
+	// An unwrapped gateway's tool: the gateway tool to call and the inner tool's id (JSON).
+	"alter table catalog_tools add column via text",
+	// What the server says about itself (MCP instructions), shown with its code-mode tools.
+	"alter table catalog_servers add column instructions text",
 ];
 
 interface ToolRow {
@@ -46,6 +51,7 @@ interface ToolRow {
 	output_schema: string | null;
 	annotations: string | null;
 	hash: string;
+	via: string | null;
 }
 
 interface ServerRow {
@@ -53,6 +59,7 @@ interface ServerRow {
 	tool_count: number;
 	fetched_at: number;
 	ttl_ms: number | null;
+	instructions: string | null;
 }
 
 /** Splits `snake_case`, `camelCase`, `kebab-case`, and dotted names into lowercase words. */
@@ -115,6 +122,8 @@ function toCatalogTool(row: ToolRow): CatalogTool {
 	if (outputSchema) tool.outputSchema = outputSchema;
 	const annotations = parseJson<NonNullable<CatalogTool["annotations"]>>(row.annotations);
 	if (annotations) tool.annotations = annotations;
+	const via = parseJson<NonNullable<CatalogTool["via"]>>(row.via);
+	if (via) tool.via = via;
 	return tool;
 }
 
@@ -135,7 +144,7 @@ export class Catalog {
 	}
 
 	/** Replaces one server's tools in a single transaction and reports what changed, by tool id. */
-	replaceServerTools(server: string, tools: UpstreamTool[], meta: { fetchedAt: number; ttlMs?: number }): CatalogDiff {
+	replaceServerTools(server: string, tools: UpstreamTool[], meta: { fetchedAt: number; ttlMs?: number; instructions?: string }): CatalogDiff {
 		return this.db.transaction(() => this.replace(server, tools, meta))();
 	}
 
@@ -173,6 +182,7 @@ export class Catalog {
 			.map((row) => {
 				const info: ServerCatalogInfo = { server: row.server, toolCount: row.tool_count, fetchedAt: row.fetched_at };
 				if (row.ttl_ms !== null) info.ttlMs = row.ttl_ms;
+				if (row.instructions) info.instructions = row.instructions;
 				return info;
 			});
 	}
@@ -201,7 +211,7 @@ export class Catalog {
 		return rows.map((row) => ({ ...toCatalogTool(row), score: row.score }));
 	}
 
-	private replace(server: string, tools: UpstreamTool[], meta: { fetchedAt: number; ttlMs?: number }): CatalogDiff {
+	private replace(server: string, tools: UpstreamTool[], meta: { fetchedAt: number; ttlMs?: number; instructions?: string }): CatalogDiff {
 		const byName = new Map<string, UpstreamTool>();
 		for (const tool of tools) byName.set(tool.name, tool);
 
@@ -234,9 +244,9 @@ export class Catalog {
 		}
 
 		this.db.run(
-			`insert into catalog_servers (server, tool_count, fetched_at, ttl_ms) values (?, ?, ?, ?)
-			on conflict(server) do update set tool_count = excluded.tool_count, fetched_at = excluded.fetched_at, ttl_ms = excluded.ttl_ms`,
-			[server, byName.size, meta.fetchedAt, meta.ttlMs ?? null],
+			`insert into catalog_servers (server, tool_count, fetched_at, ttl_ms, instructions) values (?, ?, ?, ?, ?)
+			on conflict(server) do update set tool_count = excluded.tool_count, fetched_at = excluded.fetched_at, ttl_ms = excluded.ttl_ms, instructions = excluded.instructions`,
+			[server, byName.size, meta.fetchedAt, meta.ttlMs ?? null, meta.instructions?.slice(0, 8_000) ?? null],
 		);
 		return { added, removed, changed };
 	}
@@ -267,11 +277,11 @@ export class Catalog {
 	private upsertTool(server: string, tool: UpstreamTool, id: string, hash: string): void {
 		const row = this.db
 			.query<{ rowid: number }, (string | null)[]>(
-				`insert into catalog_tools (server, name, id, title, description, input_schema, output_schema, annotations, hash)
-				values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+				`insert into catalog_tools (server, name, id, title, description, input_schema, output_schema, annotations, hash, via)
+				values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				on conflict(server, name) do update set
 					title = excluded.title, description = excluded.description, input_schema = excluded.input_schema,
-					output_schema = excluded.output_schema, annotations = excluded.annotations, hash = excluded.hash
+					output_schema = excluded.output_schema, annotations = excluded.annotations, hash = excluded.hash, via = excluded.via
 				returning rowid`,
 			)
 			.get(
@@ -284,6 +294,7 @@ export class Catalog {
 				tool.outputSchema ? JSON.stringify(tool.outputSchema) : null,
 				tool.annotations ? JSON.stringify(tool.annotations) : null,
 				hash,
+				tool._meta?.[VIA_META] ? JSON.stringify(tool._meta[VIA_META]) : null,
 			);
 		const params = [...new Set(propertyNames(tool.inputSchema).flatMap(words))].join(" ");
 		this.db.run("insert into catalog_fts (rowid, name, server, params, description) values (?, ?, ?, ?, ?)", [

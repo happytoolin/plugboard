@@ -14,9 +14,11 @@ import { refreshServer } from "./servers.ts";
  * process. stdout carries the protocol, so nothing else may print there.
  */
 export async function mcpCommand(ctx: Context, argv: string[] = []): Promise<number> {
-	if (!parseArgs(argv).booleans.has("standalone")) {
+	const args = parseArgs(argv, { values: ["profile"] });
+	const profile = flag(args, "profile");
+	if (!args.booleans.has("standalone")) {
 		const daemon = await findDaemon(ctx.path);
-		if (daemon) return bridgeStdio(daemon);
+		if (daemon) return bridgeStdio(daemon, profile ? { profile } : {});
 	}
 	const loaded = await ctx.config();
 	const runner = await ctx.runner(false);
@@ -27,7 +29,7 @@ export async function mcpCommand(ctx: Context, argv: string[] = []): Promise<num
 			if (!outcome.ok) process.stderr.write(`plugboard: ${name}: ${outcome.error}\n`);
 		});
 	}
-	const handle = serveStdio(() => createPlugboardServer({ runner, catalog: ctx.catalog, log: ctx.log, config: () => ctx.currentConfig() }));
+	const handle = serveStdio(() => createPlugboardServer({ runner, catalog: ctx.catalog, log: ctx.log, config: () => ctx.currentConfig(), ...(profile ? { profile } : {}) }));
 	// Serve until the client closes stdin, then shut upstream connections down.
 	await new Promise<void>((resolve) => process.stdin.once("end", resolve).once("close", resolve));
 	await handle.close();

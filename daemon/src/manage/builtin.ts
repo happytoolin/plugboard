@@ -4,9 +4,17 @@ import type { Catalog } from "../catalog/catalog.ts";
 import type { CatalogTool } from "../catalog/types.ts";
 import { loadConfig } from "../config/file.ts";
 import type { PlugConfig, PolicyLevel } from "../config/types.ts";
+
+/** Plugboard's own tools that only read: they run whatever the lock says. */
+const READS = new Set(["list_servers", "review_server", "search_registry", "insights", "recent_runs"]);
 import { type Decision, decide, toolOffBy } from "../policy/policy.ts";
 import { reviewServer } from "../policy/review.ts";
 import { serverStatuses } from "../upstream/status.ts";
+import type { ExecutionLog } from "../codemode/log.ts";
+import { computeInsights, findRuns, renderInsights, renderRuns, windowMs } from "../improve/insights.ts";
+import { ImprovementError, type Improvements, type Proposal, RECIPES_SERVER } from "../improve/store.ts";
+import type { UsageStore } from "../improve/usage.ts";
+import { looserProfile, looserToolSettings } from "./changes.ts";
 
 /**
  * Plugboard's own tools, for agents: list and review servers, search the MCP Registry, add servers,
@@ -19,6 +27,9 @@ import { serverStatuses } from "../upstream/status.ts";
  * an agent that was talked into it by a web page can only ask. Secrets never pass through an agent.
  *
  * Changes run the same `plug` commands the app uses, so they get the same checks.
+ *
+ * Agents also study how tools are used (insights, recent_runs) and propose notes, recipes, and views.
+ * Proposals run at once because they change nothing: each waits until the user approves it.
  */
 
 export const BUILTIN_SERVER = "plugboard";
@@ -26,6 +37,8 @@ export const BUILTIN_SERVER = "plugboard";
 const SECRET_NAME = /token|key|secret|password|passwd|auth|credential|cookie|session/i;
 const SECRET_REF = /^\s*(?:(?:Bearer|Basic|Token)\s+)?\$\{secret:[A-Za-z0-9._-]+\}\s*$/i;
 const NOTE = "Never pass secret values: use ${secret:NAME} instead, and ask the user to set NAME in Plugboard.";
+const REASON = { type: "string", description: "Why, in a sentence, with the evidence (e.g. \"4 of 6 calls failed with …\"). The user sees it, marked as yours." };
+const PROPOSED = "Nothing changes until the user approves it in Plugboard (plug improve). Never include secrets or personal data.";
 
 export const BUILTIN_TOOLS: Tool[] = [
 	{
@@ -116,6 +129,107 @@ export const BUILTIN_TOOLS: Tool[] = [
 		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 	},
 	{
+		name: "set_tool_settings",
+		title: "Set how a tool is called",
+		description:
+			'Plugboard\'s settings for the tools matching an id pattern (or, with profile, for one profile): defaults (arguments filled in when a call leaves them out, e.g. {"team": "ENG"}), rules (e.g. [{"if": {"team": {"not": "ENG"}}, "then": "deny", "reason": "ENG only"}]; conditions: a value, or {in, notIn, not, matches, contains, missing}), mask (fields hidden in results before anyone sees them: a key name, a.path, or /regex/), limit ("20/h"), and description (what agents read instead of the server\'s). Fields you leave out stay as they are; null removes one. Adding rules, masks, and lower limits happens at once; anything else asks the user.',
+		inputSchema: {
+			type: "object",
+			properties: {
+				tool: { type: "string", description: 'A tool id, or a pattern with *, e.g. "supabase__*".' },
+				profile: { type: "string", description: "Only for this profile." },
+				defaults: { type: ["object", "null"] },
+				rules: { type: ["array", "null"], items: { type: "object" } },
+				mask: { type: ["array", "null"], items: { type: "string" } },
+				limit: { type: ["string", "null"] },
+				description: { type: ["string", "null"] },
+				reason: REASON,
+			},
+			required: ["tool", "reason"],
+		},
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+	},
+	{
+		name: "set_profile",
+		title: "Set a profile",
+		description:
+			'Create, change, or remove (settings: null) a profile: what one agent connection sees. Settings: servers (names; all when left out), hideTools (id patterns), readOnly, policy (rules that only tighten), maxOutputTokens, note, tools (tool settings, as in set_tool_settings). A new profile is saved at once (no connection uses it yet); changes that let a profile see or do more, and removing one, ask the user. The user connects agents to it with plug connect <client> --profile <name>.',
+		inputSchema: {
+			type: "object",
+			properties: { name: { type: "string" }, settings: { type: ["object", "null"] }, reason: REASON },
+			required: ["name", "settings", "reason"],
+		},
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+	},
+	{
+		name: "insights",
+		title: "How tools are doing",
+		description:
+			"What keeps going wrong with the MCP tools agents use, counted from Plugboard's run log: failing tools and their errors, the same call failing again and again, slow tools, large results and which of their fields scripts read, scripts that keep repeating (recipe material), searches that found nothing, proposals waiting for the user, and how approved notes, recipes, and views worked out.",
+		inputSchema: {
+			type: "object",
+			properties: {
+				since: { type: "string", description: 'How far back: "24h", "7d" (default), up to "14d".' },
+				tool: { type: "string", description: "Only this tool id." },
+			},
+		},
+		annotations: { readOnlyHint: true, openWorldHint: false },
+	},
+	{
+		name: "recent_runs",
+		title: "Recent scripts and calls",
+		description: "Scripts and direct calls agents ran through Plugboard, newest first: the code, each tool call with its error, and the start of the output. Filter by tool or failures, or pass a run id from insights.",
+		inputSchema: {
+			type: "object",
+			properties: {
+				id: { type: "string", description: "One run, e.g. x_3fa2c19b04d1." },
+				tool: { type: "string", description: "Runs that called this tool id." },
+				failed: { type: "boolean", description: "Only runs where something failed." },
+				limit: { type: "integer", minimum: 1, maximum: 20, description: "Default 5." },
+			},
+		},
+		annotations: { readOnlyHint: true, openWorldHint: false },
+	},
+	{
+		name: "propose_note",
+		title: "Propose a note on a tool",
+		description: `Propose a short note on one tool, for every agent: a fact that would have prevented a failure, e.g. "project takes the project's slug, not its id" or "returns at most 50 items; pass cursor for more". Once approved it shows next to the tool in search and describe, and when a call to it fails. ${PROPOSED}`,
+		inputSchema: {
+			type: "object",
+			properties: { tool: { type: "string", description: "Tool id, e.g. linear__get_issue." }, text: { type: "string", description: "The note: one or two plain sentences." }, reason: REASON },
+			required: ["tool", "text", "reason"],
+		},
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+	},
+	{
+		name: "propose_recipe",
+		title: "Propose a recipe",
+		description: `Propose a recipe: a script that keeps being written, saved under a name with typed params, so any agent runs it in one step (call, or recipes.<name>(args) in a script). The code is the body of an async function with \`args\` in scope; it calls tools like any script and returns the result. Test it with execute first. Its calls follow the same rules and approvals as any script. ${PROPOSED}`,
+		inputSchema: {
+			type: "object",
+			properties: {
+				name: { type: "string", description: 'snake_case, e.g. "open_issues_with_alerts".' },
+				description: { type: "string", description: "What it returns, in a sentence or two, as for a tool." },
+				params: { type: "object", description: 'JSON Schema of args, e.g. { "type": "object", "properties": { "team": { "type": "string" } }, "required": ["team"] }.' },
+				code: { type: "string", description: "The script body, e.g. const issues = await tools.linear__list_issues({ team: args.team }); return issues.map(…)." },
+				reason: REASON,
+			},
+			required: ["name", "description", "code", "reason"],
+		},
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+	},
+	{
+		name: "propose_view",
+		title: "Propose a view of a tool's result",
+		description: `Propose a view for a tool whose results are large: the fields agents need, e.g. ["issues[].id", "issues[].title", "issues[].state.name"] ([] marks a list). Once approved, direct calls (call) return only those fields, with the full result one result_ref away. Scripts still get the full result. Base it on the fields scripts read (insights). ${PROPOSED}`,
+		inputSchema: {
+			type: "object",
+			properties: { tool: { type: "string" }, fields: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 60 }, reason: REASON },
+			required: ["tool", "fields", "reason"],
+		},
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+	},
+	{
 		name: "sign_in",
 		title: "Start a sign-in",
 		description: "Open a server's OAuth sign-in in the user's browser. Plugboard's own page shows where they are going; they finish it there. Returns at once.",
@@ -135,6 +249,10 @@ export interface BuiltinDeps {
 	reload: () => Promise<void>;
 	/** Run `plug <args> --json`; tests replace it. */
 	run?: (args: string[]) => Promise<{ code: number; out: string; err: string }>;
+	/** For insights, runs, and proposals. */
+	improvements?: Improvements;
+	log?: ExecutionLog;
+	usage?: UsageStore;
 }
 
 const LEVELS: Record<PolicyLevel, number> = { allow: 0, ask: 1, deny: 2 };
@@ -148,9 +266,23 @@ export class Builtin {
 	 * Whether this call runs at once or asks the user. `kind: "manage"` approvals never offer
 	 * "always allow". The reason is what the approval panel shows, in the user's terms.
 	 */
+	/** Whether a tool changes anything (everything but the reads). Locked settings hide these. */
+	changes(tool: CatalogTool): boolean {
+		return !READS.has(tool.name);
+	}
+
 	async decide(tool: CatalogTool, args: Record<string, unknown>): Promise<Decision> {
 		// The file, not the daemon's copy: a change made a moment ago must count (off, then on again).
 		const config = (await loadConfig(this.deps.configPath)).config;
+		if (!this.changes(tool)) return this.decideChange(tool, args, config);
+		// The user's lock: no changes at all, or every change asks.
+		if (config.agentChanges === "locked") return { level: "deny", reason: "the user locked Plugboard's settings, so agents can't change them", kind: "manage" };
+		const decision = await this.decideChange(tool, args, config);
+		if (config.agentChanges === "ask" && decision.level === "allow") return { level: "ask", reason: `The user asks to approve every change to Plugboard's settings. This one ${decision.reason}.`, kind: "manage" };
+		return decision;
+	}
+
+	private async decideChange(tool: CatalogTool, args: Record<string, unknown>, config: PlugConfig): Promise<Decision> {
 		// The agent's own explanation goes to the user as its claim, never as Plugboard's.
 		const claim = typeof args.reason === "string" && args.reason.trim() ? ` The agent says: “${args.reason.trim().slice(0, 300)}”` : "";
 		const ask = (reason: string): Decision => ({ level: "ask", reason: `${reason}${claim}`, kind: "manage" });
@@ -159,7 +291,25 @@ export class Builtin {
 			case "list_servers":
 			case "review_server":
 			case "search_registry":
+			case "insights":
+			case "recent_runs":
 				return run("only reads");
+			case "propose_note":
+			case "propose_recipe":
+			case "propose_view":
+				return run("only proposes: the user approves it later");
+			case "set_tool_settings": {
+				const pattern = str(args.tool);
+				const profile = typeof args.profile === "string" && args.profile ? args.profile : undefined;
+				const current = profile ? config.profiles[profile]?.tools[pattern] : config.tools[pattern];
+				const looser = looserToolSettings(current, args);
+				return looser.length ? ask(`It ${looser.join(", and ")}, for ${pattern}${profile ? ` in profile ${profile}` : ""}.`) : run("only tightens");
+			}
+			case "set_profile": {
+				const name = str(args.name);
+				const looser = looserProfile(config.profiles[name], args.settings, name, config);
+				return looser.length ? ask(`It ${looser.join(", and ")}.`) : run(config.profiles[name] ? "only tightens" : "a new profile changes no connection until one uses it");
+			}
 			case "sign_in":
 				return run("the user finishes it in the browser");
 			case "add_server":
@@ -199,10 +349,26 @@ export class Builtin {
 	 * in the agent's conversation), a bad name, or not exactly one source for a new server.
 	 */
 	check(tool: CatalogTool, args: Record<string, unknown>): string | undefined {
+		if (tool.name === "set_tool_settings") {
+			if (!/^[A-Za-z0-9_$*]+$/.test(str(args.tool))) return 'tool must be a tool id or a pattern with *, e.g. "supabase__*".';
+			if (!["defaults", "rules", "mask", "limit", "description"].some((key) => key in args)) return "Pass at least one of defaults, rules, mask, limit, or description (null removes one).";
+			const defaults = args.defaults;
+			if (defaults && typeof defaults === "object") {
+				for (const [key, value] of Object.entries(defaults)) {
+					if (SECRET_NAME.test(key) && !SECRET_REF.test(String(value))) return `Don't put the value of ${key} in a default: it would sit in the config and your conversation. Use \${secret:NAME} and ask the user to set NAME in Plugboard.`;
+				}
+			}
+			return undefined;
+		}
+		if (tool.name === "set_profile") {
+			if (!/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(str(args.name))) return 'name must start with a letter and use letters, digits, "-" and "_".';
+			if (args.settings !== null && (typeof args.settings !== "object" || Array.isArray(args.settings))) return "settings must be an object, or null to remove the profile.";
+			return undefined;
+		}
 		if (tool.name !== "add_server") return undefined;
 		const name = str(args.name);
 		if (!/^[A-Za-z0-9._-]+$/.test(name)) return "name may only use letters, digits, dot, dash, and underscore.";
-		if (name === BUILTIN_SERVER) return `"${BUILTIN_SERVER}" is reserved for Plugboard's own tools. Pick another name.`;
+		if (name === BUILTIN_SERVER || name === RECIPES_SERVER) return `"${name}" is reserved for Plugboard's own tools. Pick another name.`;
 		if ([args.registry, args.url, args.command].filter((v) => v !== undefined).length !== 1) return "Pass exactly one of registry, url, or command.";
 		if (typeof args.url === "string" && !/^https?:\/\//.test(args.url)) return "url must start with https:// (or http:// for a local server).";
 		if (args.command !== undefined && (!Array.isArray(args.command) || args.command.length === 0)) return 'command must be a non-empty array, e.g. ["npx", "-y", "@example/mcp"].';
@@ -223,20 +389,56 @@ export class Builtin {
 	tag(tool: CatalogTool): string {
 		if (tool.name === "add_server" || tool.name === "remove_server") return " [asks the user first]";
 		if (tool.name === "change_server" || tool.name === "change_tool") return " [asks the user first when it loosens anything]";
+		if (tool.name.startsWith("propose_")) return " [the user approves it later]";
+		if (tool.name.startsWith("set_")) return " [asks the user first when it loosens anything]";
 		return "";
 	}
 
-	async call(tool: CatalogTool, args: Record<string, unknown>): Promise<CallToolResult> {
+	async call(tool: CatalogTool, args: Record<string, unknown>, client = "unknown"): Promise<CallToolResult> {
 		try {
-			return text(await this.dispatch(tool.name, args));
+			return text(await this.dispatch(tool.name, args, client));
 		} catch (error) {
 			return text(error instanceof Error ? error.message : String(error), true);
 		}
 	}
 
-	private async dispatch(name: string, args: Record<string, unknown>): Promise<string> {
+	private async dispatch(name: string, args: Record<string, unknown>, client: string): Promise<string> {
 		const config = this.deps.config();
 		switch (name) {
+			case "insights": {
+				const { improvements, log } = this.needs();
+				const window = typeof args.since === "string" && args.since.trim() ? args.since.trim() : "7d";
+				const ms = windowMs(window);
+				const tool = typeof args.tool === "string" && args.tool ? args.tool : undefined;
+				const insights = computeInsights({ log, improvements, catalog: this.deps.catalog, ...(this.deps.usage ? { usage: this.deps.usage } : {}) }, { since: Date.now() - ms, ...(tool ? { tool } : {}) });
+				return renderInsights(insights, { forAgent: true, window });
+			}
+			case "recent_runs": {
+				const { log } = this.needs();
+				return renderRuns(
+					findRuns(log, {
+						...(typeof args.id === "string" && args.id ? { id: args.id } : {}),
+						...(typeof args.tool === "string" && args.tool ? { tool: args.tool } : {}),
+						...(args.failed === true ? { failed: true } : {}),
+						...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+					}),
+				);
+			}
+			case "propose_note":
+			case "propose_recipe":
+			case "propose_view": {
+				const { improvements } = this.needs();
+				const kind = name.slice("propose_".length) as Proposal["kind"];
+				const proposal = { ...args, kind } as unknown as Proposal;
+				const lookup = { exists: (id: string) => this.deps.catalog.get(id) !== undefined, hash: (id: string) => this.deps.catalog.get(id)?.hash };
+				try {
+					const item = await improvements.propose(proposal, client, lookup);
+					return `Proposed ${item.id}. It waits for the user's approval: they review it with \`plug improve\`. Tell them what you proposed and why.`;
+				} catch (error) {
+					if (error instanceof ImprovementError) throw new Error(error.message);
+					throw error;
+				}
+			}
 			case "list_servers": {
 				const statuses = await serverStatuses(config.servers, this.deps.catalog, this.deps.health);
 				return JSON.stringify(
@@ -288,6 +490,28 @@ export class Builtin {
 			}
 			case "add_server":
 				return this.add(args);
+			case "set_tool_settings": {
+				const pattern = str(args.tool);
+				const profile = typeof args.profile === "string" && args.profile ? ["--profile", args.profile] : [];
+				const done: string[] = [];
+				for (const key of ["defaults", "rules", "mask", "limit", "description"] as const) {
+					if (!(key in args)) continue;
+					const value = args[key];
+					if (value === null) await this.plug(["unset", pattern, key, ...profile]);
+					else await this.plug(["set", pattern, key, typeof value === "string" ? value : JSON.stringify(value), ...profile]);
+					done.push(value === null ? `${key} removed` : `${key} set`);
+				}
+				return `${pattern}${profile.length ? ` (profile ${args.profile})` : ""}: ${done.join(", ")}.`;
+			}
+			case "set_profile": {
+				const name = str(args.name);
+				if (args.settings === null) {
+					await this.plug(["profile", "rm", name]);
+					return `Removed profile ${name}.`;
+				}
+				await this.plug(["profile", "set", name, JSON.stringify(args.settings)]);
+				return `Saved profile ${name}. The user connects an agent with it: plug connect <client> --profile ${name}.`;
+			}
 			case "change_server": {
 				const server = this.known(args.server);
 				const done: string[] = [];
@@ -364,6 +588,11 @@ export class Builtin {
 					? ` It needs ${status.missingSecrets?.join(", ")}: ask the user to set ${status.missingSecrets?.length === 1 ? "it" : "them"} in Plugboard (the server shows Set Secret).`
 					: "";
 		return `Added ${name}.${result.review ? ` ${result.review.summary}` : ""}${result.review?.suggestions.length ? " Its review has suggestions: call plugboard__review_server." : ""}${next}`;
+	}
+
+	private needs(): { improvements: Improvements; log: ExecutionLog } {
+		if (!this.deps.improvements || !this.deps.log) throw new Error("Insights and proposals need the Plugboard daemon.");
+		return { improvements: this.deps.improvements, log: this.deps.log };
 	}
 
 	private known(value: unknown): string {

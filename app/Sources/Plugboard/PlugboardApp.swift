@@ -219,6 +219,22 @@ struct SettingsView: View {
 			} header: {
 				Text("Approvals")
 			}
+			Section {
+				Picker("Changes by agents", selection: Binding(get: { store.agentChanges }, set: { mode in Task { await store.setAgentChanges(mode) } })) {
+					Text("Tightening at once, loosening asks").tag("open")
+					Text("Ask me for every change").tag("ask")
+					Text("Locked").tag("locked")
+				}
+				.help("What agents may change in Plugboard through its own tools: servers, tools, policies, profiles, tool settings, and proposals. Locked hides those tools from agents; they can still read settings. Only this window changes it, and loosening it asks for Touch ID or your password.")
+			} header: {
+				Text("Agents")
+			} footer: {
+				if store.agentChanges == "locked" {
+					Text("Agents can read Plugboard’s settings but not change them. Changes you make here and with plug still work.")
+						.font(.caption)
+						.foregroundStyle(.secondary)
+				}
+			}
 			Section("Daemon") {
 				LabeledContent("Status") {
 					switch store.daemon {

@@ -22,7 +22,7 @@ Status: v2, 2026-10-30. Decisions confirmed.
 - **Pulled forward from M5:** policy enforcement (`readOnly`, rules, `auto` defaults), `plug policy`, and a y/N prompt in the terminal.
 - **Safety review** (`policy/review.ts`): sorts tools by their labels and flags what labels miss: inputs that take raw code, SQL, commands, or an HTTP method and path; names that suggest secrets; labels that disagree with the leading or trailing verb of the name. Suggestions only tighten (ask first) and skip tools with a rule of their own. Shown after `plug add`, by `plug review [--apply]`, at `/api/review`, on each tool in `/api/tools`, and on each server's page in the app.
 - **Connecting:** `plug connect` detects a desktop app (Claude Desktop) running since before its config changed and offers `--restart`; the app shows "Restart to load" with a button. `plug connect --url` and the Agents page give the HTTP URL with a bearer header, and `/mcp/<token>` for URL-only clients (traced as `/mcp/{token}`).
-- **Agents manage Plugboard** (`manage/builtin.ts`): eight tools in the catalog as server `plugboard` (a reserved name), so the four downstream tools stay the same. Reads and tightening run; adding, removing, and loosening ask every time through approvals, without "always allow" (`kind: "manage"`, `permanent: false`). Decisions read the config file fresh, so "off, then on again" counts as loosening. Changes run the same `plug … --json` commands the app uses. Secret values are refused before anyone is asked. A `review` MCP prompt walks an agent through a second opinion, and its `reason` reaches the approval panel as its claim.
+- **Agents manage Plugboard** (`manage/builtin.ts`): eight tools (thirteen with insights, runs, and proposals) in the catalog as server `plugboard` (a reserved name), so the four downstream tools stay the same. Reads and tightening run; adding, removing, and loosening ask every time through approvals, without "always allow" (`kind: "manage"`, `permanent: false`). Decisions read the config file fresh, so "off, then on again" counts as loosening. Changes run the same `plug … --json` commands the app uses. Secret values are refused before anyone is asked. A `review` MCP prompt walks an agent through a second opinion, and its `reason` reaches the approval panel as its claim.
 - **Approvals (M5, most of it):**
   - The daemon's broker (`policy/approvals.ts`) holds an `ask` call until the user answers in the Mac app (a floating panel that never takes focus, plus a notification) or with `plug approvals` / `approve` / `deny`. The first answer wins, 2 minutes without one denies, and "Always allow" writes an exact rule.
   - The app long-polls `/api/approvals`. When nobody is watching, the daemon opens the app in the background.
@@ -62,6 +62,26 @@ Status: v2, 2026-10-30. Decisions confirmed.
   - Look and motion: server pages are grouped forms like System Settings, and rows show one status line instead of badges. Motion is shared in `Motion`: springs without bounce (about 0.3 s), none on keyboard or search, and none at all with Reduce Motion. Counts roll, rows move between groups, the refresh icon turns while it works. The sign-in pages are one plain column in neutral colors with no gradients: the destination, the access asked for, and one button. The first page fades in once and the success check draws itself; they follow Reduce Motion and Increase Contrast.
   - Approvals: a floating panel with the arguments and the script, a notification, and a raised-hand menu bar icon while a call waits.
   - Not yet: a bundled `plug`, SMAppService for the daemon, live updates over SSE (it polls every 5 s; approvals already long-poll).
+- **Improving tools (agents propose, the user approves):** Plugboard does no AI work. It counts, keeps, and enforces; the user's own agent studies the counts and proposes fixes.
+  - Repeat guard (`codemode/repeat-guard.ts`): after 3 failures of the same tool with the same arguments in 10 minutes, identical calls are held for 2 minutes and fail at once with the last error. Other arguments still go through. Not for Plugboard's own tools or recipes.
+  - Results too large for the model: a direct `call` result over the output budget, like a script's output, becomes an overview (`codemode/overview.ts`): the shape, each list's length, a sample cut down until it fits, and a one-line script that reads it, written with the result's own field names. The full value is kept 30 minutes (50 at most, 64 MB) under a `result_ref`, read with `input_ref` or `loadRef(ref)` in any script.
+  - Run log: each call records its error, result size, and an arguments fingerprint; each run how much the model saw and whether it was cut. `state.db` also counts searches (with hit counts) and the fields scripts read (`improve/usage.ts`).
+  - Field tracking (`codemode/instrument.ts`): the script runs inside an inner async function, and `tools` is wrapped so results are proxies that record each field path read (`issues[].title`). Returning, stringifying, or passing a value on reads all of it. Stacks drop the wrapper's frames, so lines and columns read as before.
+  - `plug insights` / `plugboard__insights` / `/api/insights` (`improve/insights.ts`): failing tools with their most common errors, the same call failing again and again, slow tools, large results with the fields scripts read, scripts that keep calling the same tools, searches that found nothing, proposals waiting, and how approved changes worked out.
+  - Proposals (`improve/store.ts`, `improvements.json` next to the config): notes on a tool, recipes (named scripts with typed params), and views (the fields a direct call returns). Agents propose with `plugboard__propose_note|recipe|view` (run at once: they change nothing) or `plug improve propose`; `plugboard__recent_runs` shows them the code and errors behind a finding. Only the user approves: `plug improve [show|approve|reject|rm]` or `/api/improvements`. Recipe code must parse as an async function body and call tools that exist; the user sees which tools it calls.
+  - Once approved: notes show after the tool's description in search and describe, and after the error when a call fails. Recipes are server `recipes` in the catalog (a reserved name), found by search and run with `call`, `recipes.<name>(args)`, or `tools.recipes__<name>(args)`; they run inside the calling script, so every call in them passes the same policy and approvals. A view trims direct calls only; scripts still get the full result.
+  - Before and after: each approved change against the week before it (failure rate for notes, characters the model got for views, runs and calls for recipes), with "too few runs yet" under 3 on either side.
+  - The `improve` MCP prompt (`/mcp__plugboard__improve` in Claude Code) walks an agent through insights, runs, and evidence-backed proposals.
+  - Not yet: approving in the Mac app (the API is there), and replaying recorded read-only calls to test a change before approving it.
+- **Scripts that read like an SDK:**
+  - `tools.<server>.<tool>(args)` beside the flat id (`codemode/instrument.ts`: the `tools` wrapper resolves server namespaces; a misspelled tool gets "did you mean" by edit distance within its server). Declarations in search and describe are grouped the same way (`codemode/declarations.ts`, regrouping pi-codemode's rendering).
+  - Arguments are checked before a call is sent (`codemode/args-check.ts`): missing required arguments (with the misspelled one that was passed), wrong types, values outside an enum, and unknown names when the schema forbids extras or the name is plainly a typo. Only the top level, only what the schema states.
+  - Result types for tools without an `outputSchema` are learned (`shape.ts`: a JSON Schema per tool, merged across calls, so fields seen only sometimes become optional) and rendered as the declaration's return type.
+  - Tool errors name the tool; a script that fails reading a result gets the shapes of the results it got.
+- **Hubs:** `upstream/hub.ts` recognizes gateways (Executor's `integrations`/`search`/`invoke`) and code-mode tools (a required `code`-like string on an `execute`-like tool).
+  - `unwrap: true` (`plug edit <server> --unwrap`) lists a gateway's tools as the server's own: `<integration>__<tool>`, or `<integration>_<account>__<tool>` for several accounts, each with the inner id stored in the catalog (`via`) and called through `invoke`. Executor's `requiresApproval` maps to destructive. Accounts that fail are skipped with a warning. Live: 237 tools over 11 accounts in 1.6 s.
+  - Code-mode tools are tagged in search, and describe tells agents to send scripts to them with `call` rather than nest scripts, with the server's own instructions (now kept in the catalog for every server and shown once per server in describe).
+- **Moving agents' MCP servers in** (`cli/import.ts`, `cli/client-moves.ts`, `cli/executor-import.ts`): `plug import … --move` adds servers and then turns them off in each client they came from: `enabled = false` in Codex's TOML (only that line changes), `"disabled": true` in Windsurf, and removal (jsonc-parser edits) in Claude Code (user and project scope), Cursor, Claude Desktop, Pi, and VS Code. Servers bundled with an agent (commands inside an app bundle or `~/.codex`) are kept. Each file is backed up, and `moved.json` records every change; `plug import --restore [name…]` puts the backup back byte for byte when the file hasn't changed since, and otherwise re-applies each entry in place. Executor's MCP sources are read from its `data.db` (read-only): one server per integration and account, OAuth as `auth: "oauth"`, API keys as `${secret:<name>-<variable>}` references, non-MCP integrations skipped with a reason; Executor is turned off only once all its sources are in.
 - **Control and sources (CLI):**
   - `plug enable|disable`, `plug edit` (note, read-only), `plug tools off|on` (off tools are invisible to agents, not just blocked), `plug policy default`.
   - `plug import` reads Claude Code, Cursor, Claude Desktop, Pi, Windsurf, VS Code, and Codex configs (read-only) and moves their keys to the vault.
@@ -851,19 +871,62 @@ your real servers.
 | M4 | Daemon, HTTP, auth, import (4 d) | LaunchAgent, HTTP with token and Origin checks, OAuth (dynamic registration and overrides) with the Keychain, `plug secret`, `plug import`, `plug connect`. | Your Claude Code, Codex, and Pi configs are imported. All three work through one HTTP endpoint, and Executor is off. |
 | M5 | Policies and approvals (2–3 d) | Rule resolution, `auto` defaults, `readOnly`, approvals broker (MRTR, elicitation, CLI), upstream elicitation, "always allow", tool-change flags. | A destructive Vercel call from a script waits for approval in Claude Code's dialog, then the same script finishes. |
 | M6 | Mac app (5–7 d) | Menu bar, five sections, SSE, Sign in, approval notifications, SMAppService, Install CLI, `make install`. | Day-to-day use needs no terminal. **This is personal v1.** |
+| M6b | Customization (4–6 d) | §15a: profiles per agent; defaults and rules (default arguments, argument rules, masking, rate limits, your own wording); call hooks (sandboxed `before`/`after`); toolkits, your own MCP prompts, event commands. | Claude Desktop connects to a read-only profile and Claude Code to everything; a hook masks emails in Supabase results inside an `execute` script; a pinned `team` stops agents looking it up. |
 | M7 | Open-source release (later, 2–3 d) | Developer ID signing, notarization, DMG, Homebrew cask, a hosted Client ID Metadata Document, README, SKILL.md, the token benchmark, offering the fork's changes back to Pi. | `brew install --cask plugboard` works on a clean Mac. |
 
 **Later:**
 
-- Per-client profiles (`/mcp/<profile>`).
-- Saved scripts promoted to tools, after you approve them.
-- Argument validation against `inputSchema` before each call (ajv), then optional
-  type-checking.
-- Browse and install from the MCP Registry.
 - OpenAPI sources.
 - Sparkle updates.
 - Keychain v2 behind the app.
 - Remote access over Tailscale.
+
+(Done since: profiles move to M6b; saved scripts are recipes; arguments are checked before each
+call; `plug discover` browses and installs from the MCP Registry.)
+
+---
+
+## 15a. Customization (M6b)
+
+Plugboard is customized in its config, at the least powerful level that does the job: data, then
+rules, then sandboxed scripts, then shell commands. Agents may propose any of it; anything that
+loosens needs the user. Every effect shows in traces. Agent lifecycle hooks (sessions, prompts, file
+edits, shell commands) stay in the agent's harness, which can read `plug … --json`. No plugins with
+network or file access in the daemon.
+
+1. **Profiles per agent** (done: `config/types.ts` `Profile`, `policy.ts` `profileHides`/`decide`, the runner's `Scope`, `profileFromRequest`; tests in `profiles.test.ts`). `profiles.<name>` in the config: which servers (`servers`, default all),
+   tools hidden by id pattern (`hideTools`, Plugboard's own and recipes included), `readOnly` (tools
+   not labeled read-only ask), `policy` rules (they only tighten: the stricter of the global and the
+   profile's decision wins), `maxOutputTokens`, and a `note` added to the instructions. A connection
+   picks one: `x-plugboard-profile` header or `?profile=` on HTTP, `plug mcp --profile <name>` on
+   stdio, written by `plug connect <client> --profile <name>`. No profile: everything, as today. An
+   unknown profile serves nothing and says so.
+2. **Defaults and rules** (done: `policy/tool-settings.ts`, `tools` and `profiles.<name>.tools` in the
+   config, `plug set|unset|settings`; tests in `settings.test.ts`). Per tool id pattern: `defaults`
+   (filled in when a call leaves them out, shown as defaults and no longer required), `rules`
+   (`{ "if": { "<arg>": <value> | { in, notIn, not, matches, contains, missing } }, "then": level }`,
+   first match; they only tighten), `mask` (a key anywhere, `a.path`, or `/regex/`, applied as the
+   result arrives, so scripts, the model, and traces never see it), `limit` (`20/h`, per tool, in the
+   daemon), and `description`. A profile's settings apply on top. Name overrides were left out: ids
+   are what policies, notes, and recipes refer to.
+   - **Agents configure it all** through Plugboard's own tools: `set_tool_settings` and `set_profile`
+     besides the earlier ones (`manage/changes.ts` says what a change loosens: new defaults,
+     dropped rules or masks, raised limits, other descriptions, a profile seeing or doing more).
+     Tightening runs at once; loosening asks the user, with the agent's reason. Secret values in
+     defaults are refused.
+   - **The lock** (`agentChanges`: `open`, `ask`, `locked`) is set only in the app (Settings →
+     Agents, through `POST /api/lock`); loosening it asks for Touch ID or the Mac's password. No CLI
+     command changes it, so an agent can't unlock it with a command. `ask` makes every change ask;
+     `locked` refuses and hides every tool that changes anything (proposals too), and drops the
+     invitations from the instructions; reads still work. It governs agents acting through
+     Plugboard: an agent with an unrestricted shell can still edit files as the user, which the
+     agent's own sandbox or permissions must stop.
+3. **Call hooks.** `before(args)` and `after(result)` in the QuickJS sandbox for tools matching a
+   pattern: rewrite, trim, mask, or block with a reason. They also act inside `execute` scripts,
+   which harness hooks can't see into. Traced as their own span.
+4. **Toolkits, prompts, event commands.** Named tool groups across servers; the user's own MCP
+   prompts (slash commands in agents); a shell command run on Plugboard events (a server down, an
+   approval waiting, a proposal arriving).
 
 ---
 

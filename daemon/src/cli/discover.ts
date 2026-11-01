@@ -270,7 +270,7 @@ function suggestName(registryName: string, publisher: Publisher, official: boole
 const nameKey = (name: string) => name.toLowerCase().replaceAll("-", "_");
 
 function uniqueName(base: string, taken: string[]): string {
-	const used = new Set(taken.map(nameKey));
+	const used = new Set([...taken, "plugboard", "recipes"].map(nameKey));
 	if (!used.has(nameKey(base))) return base;
 	for (let n = 2; ; n++) if (!used.has(nameKey(`${base}-${n}`))) return `${base}-${n}`;
 }

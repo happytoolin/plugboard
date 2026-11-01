@@ -2,6 +2,7 @@ import { setServerField } from "../config/file.ts";
 import { offPattern } from "../policy/policy.ts";
 import { flag, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
+import { refreshServer } from "./servers.ts";
 import { emit } from "./output.ts";
 import { c, hint, plural, sym } from "./style.ts";
 
@@ -34,11 +35,11 @@ async function setEnabled(ctx: Context, argv: string[], enabled: boolean): Promi
 	return 0;
 }
 
-/** `plug edit <server> [--note TEXT | --no-note] [--read-only | --writable]` */
+/** `plug edit <server> [--note TEXT | --no-note] [--read-only | --writable] [--unwrap | --no-unwrap]` */
 export async function editCommand(ctx: Context, argv: string[]): Promise<number> {
 	const args = parseArgs(argv, { values: ["note"] });
 	const [name] = args.positionals;
-	const usage = "Usage: plug edit <server> [--note TEXT | --no-note] [--read-only | --writable]";
+	const usage = "Usage: plug edit <server> [--note TEXT | --no-note] [--read-only | --writable] [--unwrap | --no-unwrap]";
 	if (!name) throw new UsageError(usage);
 	const { config, path } = await ctx.config();
 	if (!config.servers[name]) throw new UsageError(`No server named "${name}"`);
@@ -52,6 +53,13 @@ export async function editCommand(ctx: Context, argv: string[]): Promise<number>
 		const readOnly = args.booleans.has("read-only");
 		ctx.reloadConfig(await setServerField(path, name, "readOnly", readOnly ? true : undefined));
 		changes.push(readOnly ? "read-only" : "writable");
+	}
+	if (args.booleans.has("unwrap") || args.booleans.has("no-unwrap")) {
+		// A gateway's own tools, or the tools behind it: either way the tool list changes, so load it again.
+		const unwrap = args.booleans.has("unwrap");
+		ctx.reloadConfig(await setServerField(path, name, "unwrap", unwrap ? true : undefined));
+		const outcome = await refreshServer(ctx, name);
+		changes.push(unwrap ? `unwrapped${outcome.ok ? `: ${outcome.tools} tools behind it` : ` (loading its tools failed: ${outcome.error})`}` : "its own tools again");
 	}
 	if (changes.length === 0) throw new UsageError(usage);
 	emit(ctx, `${sym.ok()} ${c.bold(name)}: ${changes.join(", ")}`, { server: name, changes });

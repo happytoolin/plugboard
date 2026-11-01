@@ -4,6 +4,7 @@ import { reviewServer } from "../policy/review.ts";
 import { vault } from "../secrets/vault.ts";
 import { PB } from "../trace/semconv.ts";
 import { inSpan, recordError } from "../trace/telemetry.ts";
+import { detectHub, listExecutorTools } from "../upstream/hub.ts";
 import { type Health, UpstreamUnavailableError } from "../upstream/connection.ts";
 import { type ServerStatus, serverStatuses } from "../upstream/status.ts";
 import type { ServerConfig } from "../config/types.ts";
@@ -29,6 +30,8 @@ export interface RefreshOutcome {
 	changed?: string[];
 	error?: string;
 	hint?: string;
+	/** Loaded, but with parts left out (an unwrapped gateway's accounts that didn't answer). */
+	warnings?: string[];
 }
 
 /** Connect, list tools, and store them in the catalog. */
@@ -52,8 +55,21 @@ async function refreshNow(ctx: Context, name: string): Promise<RefreshOutcome> {
 	if (!connection) return { server: name, ok: false, error: "no such server" };
 	if (!connection.config.enabled) return { server: name, ok: false, error: "disabled" };
 	try {
-		const { tools, ttlMs } = await connection.listTools({ ignoreBackoff: true });
-		const diff = ctx.catalog.replaceServerTools(name, tools, { fetchedAt: Date.now(), ...(ttlMs === undefined ? {} : { ttlMs }) });
+		const listed = await connection.listTools({ ignoreBackoff: true });
+		let tools = listed.tools;
+		if (connection.config.unwrap) {
+			// A gateway: its tools are the ones behind it, each called through its invoke.
+			if (detectHub(tools) !== "executor") return { server: name, ok: false, error: "unwrap is on, but this server is not a gateway Plugboard can unwrap (Executor's search and invoke)", hint: `plug edit ${name} --no-unwrap` };
+			const warnings: string[] = [];
+			tools = await listExecutorTools({ callTool: (tool, args) => connection.callTool(tool, args) }, { onSkip: (account, error) => warnings.push(`${account} left out: ${error}`) });
+			const diff = ctx.catalog.replaceServerTools(name, tools, { fetchedAt: Date.now(), ...(connection.instructions ? { instructions: connection.instructions } : {}) });
+			return { server: name, ok: true, tools: tools.length, ...diff, ...(warnings.length ? { warnings } : {}) };
+		}
+		const diff = ctx.catalog.replaceServerTools(name, tools, {
+			fetchedAt: Date.now(),
+			...(listed.ttlMs === undefined ? {} : { ttlMs: listed.ttlMs }),
+			...(connection.instructions ? { instructions: connection.instructions } : {}),
+		});
 		return { server: name, ok: true, tools: tools.length, ...diff };
 	} catch (error) {
 		const health = error instanceof UpstreamUnavailableError ? error.health : undefined;
@@ -76,7 +92,8 @@ export function describeRefresh(outcome: RefreshOutcome): string {
 		outcome.removed?.length ? `-${outcome.removed.length}` : "",
 		outcome.changed?.length ? `~${outcome.changed.length} changed` : "",
 	].filter(Boolean);
-	return `${sym.ok()} ${c.bold(outcome.server)}: ${outcome.tools} tools${changes.length ? c.dim(` (${changes.join(", ")})`) : ""}`;
+	const warnings = (outcome.warnings ?? []).map((warning) => `\n  ${sym.warn()} ${warning}`).join("");
+	return `${sym.ok()} ${c.bold(outcome.server)}: ${outcome.tools} tools${changes.length ? c.dim(` (${changes.join(", ")})`) : ""}${warnings}`;
 }
 
 /**
@@ -119,7 +136,7 @@ export async function addCommand(ctx: Context, argv: string[]): Promise<number> 
 	const args = parseArgs(argv, { values: ["header", "auth", "client-id", "note", "env", "cwd", "idle", "json"] });
 	const [name, url, ...extra] = args.positionals;
 	if (!name || extra.length > 0) throw new UsageError(ADD_USAGE);
-	if (name === "plugboard") throw new UsageError('"plugboard" is reserved for Plugboard\'s own tools. Pick another name.');
+	if (name === "plugboard" || name === "recipes") throw new UsageError(`"${name}" is reserved for Plugboard's own tools. Pick another name.`);
 	const { config, path } = await ctx.config();
 	if (config.servers[name]) throw new UsageError(`Server "${name}" already exists. Remove it first: plug rm ${name}`);
 

@@ -3,6 +3,8 @@ import { Catalog } from "../catalog/catalog.ts";
 import { ExecutionLog } from "../codemode/log.ts";
 import { CodeRunner } from "../codemode/runner.ts";
 import { ShapeStore } from "../codemode/shape.ts";
+import { Improvements, improvementsPath, RECIPES_SERVER } from "../improve/store.ts";
+import { UsageStore } from "../improve/usage.ts";
 import type { Approver } from "../policy/policy.ts";
 import { configPath, type LoadedConfig, requireConfig } from "../config/file.ts";
 import { SecretResolver } from "../secrets/resolve.ts";
@@ -25,6 +27,8 @@ export class Context {
 	private poolValue: UpstreamPool | undefined;
 	private poolPromise: Promise<UpstreamPool> | undefined;
 	private logValue: ExecutionLog | undefined;
+	private improvementsValue: Improvements | undefined;
+	private usageValue: UsageStore | undefined;
 	private runnerPromise: Promise<CodeRunner> | undefined;
 	private snapshot: Promise<EnvSnapshot> | undefined;
 	readonly resolver = new SecretResolver(process.env, async () => ({ ...(await this.stdioEnv()).env }));
@@ -66,8 +70,8 @@ export class Context {
 		this.loading = undefined;
 		if (!loaded) return;
 		this.poolValue?.update(loaded.config);
-		// "plugboard" holds Plugboard's own tools, not a configured server (the name is reserved).
-		for (const { server } of this.catalog.servers()) if (server !== "plugboard" && !loaded.config.servers[server]) this.catalog.removeServer(server);
+		// "plugboard" holds Plugboard's own tools and "recipes" the approved recipes, not configured servers (both names are reserved).
+		for (const { server } of this.catalog.servers()) if (server !== "plugboard" && server !== RECIPES_SERVER && !loaded.config.servers[server]) this.catalog.removeServer(server);
 	}
 
 	get db(): Database {
@@ -90,6 +94,22 @@ export class Context {
 		return this.logValue;
 	}
 
+	/** Notes, recipes, and views: improvements.json next to the config. */
+	get improvements(): Improvements {
+		this.improvementsValue ??= new Improvements(improvementsPath(this.path));
+		return this.improvementsValue;
+	}
+
+	get usage(): UsageStore {
+		this.usageValue ??= new UsageStore(this.db);
+		return this.usageValue;
+	}
+
+	/** Which tools exist, for checking proposals. */
+	get toolLookup(): import("../improve/store.ts").ToolLookup {
+		return { exists: (id) => this.catalog.get(id) !== undefined, hash: (id) => this.catalog.get(id)?.hash };
+	}
+
 	/**
 	 * The code-mode runner, over the current config, catalog, and upstream pool. `interactive` lets
 	 * `ask` decisions prompt in the terminal (plug call, plug run); `plug mcp` passes false, since its
@@ -102,6 +122,8 @@ export class Context {
 			config: () => this.currentConfig(),
 			log: this.log,
 			shapes: new ShapeStore(this.db),
+			improvements: this.improvements,
+			usage: this.usage,
 			...(approver ? { approver } : interactive && process.stdin.isTTY ? { approver: terminalApprover } : {}),
 			...(builtin ? { builtin } : {}),
 		}));

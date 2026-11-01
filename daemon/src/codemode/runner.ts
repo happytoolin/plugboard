@@ -1,12 +1,15 @@
 import { randomBytes } from "node:crypto";
-import { type CodemodeResult, type CodemodeTool, parseCodemodeSource, renderDeclarations, renderToolSample } from "@earendil-works/pi-codemode";
+import { type CodemodeResult, type CodemodeTool, parseCodemodeSource } from "@earendil-works/pi-codemode";
+import { checkArgs } from "./args-check.ts";
+import { declareTools } from "./declarations.ts";
 import type { CallToolResult } from "@plugboard/mcp";
 import type { Catalog } from "../catalog/catalog.ts";
 import { toolSignature as signature } from "../catalog/signature.ts";
 import type { CatalogTool } from "../catalog/types.ts";
-import type { PlugConfig } from "../config/types.ts";
-import { context, type Span, SpanKind, SpanStatusCode } from "@opentelemetry/api";
-import { type Approver, decide, PolicyBlockedError, toolOffBy } from "../policy/policy.ts";
+import type { PlugConfig, Profile } from "../config/types.ts";
+import { context, type Span, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
+import { type Approver, decide, PolicyBlockedError, profileHides, tightenForProfile, toolOffBy } from "../policy/policy.ts";
+import { applyDefaults, maskResult, presentTool, RateLimiter, ruleDecision, settingsFor } from "../policy/tool-settings.ts";
 import { jsonBytes, payloadPreview } from "../trace/redact.ts";
 import {
 	ATTR_ERROR_TYPE,
@@ -19,10 +22,18 @@ import {
 	PB,
 } from "../trace/semconv.ts";
 import { emitEvent, inSpan, payloadMode } from "../trace/telemetry.ts";
+import { UpstreamUnavailableError } from "../upstream/connection.ts";
+import { isCodeModeTool, viaCall } from "../upstream/hub.ts";
 import type { UpstreamPool } from "../upstream/pool.ts";
 import { describeForAgents, type ServerStatus, serverStatuses, unavailableTag } from "../upstream/status.ts";
 import type { Builtin } from "../manage/builtin.ts";
-import type { ExecutionLog } from "./log.ts";
+import { project } from "../improve/fields.ts";
+import { type Improvements, RECIPES_SERVER } from "../improve/store.ts";
+import type { UsageStore } from "../improve/usage.ts";
+import { cleanStack, FIELDS_GLOBAL, instrument } from "./instrument.ts";
+import type { CallRecord, ExecutionLog } from "./log.ts";
+import { CHARS_PER_TOKEN, jsonOverview, textOverview } from "./overview.ts";
+import { argsHash, RepeatGuard } from "./repeat-guard.ts";
 import { createSandbox } from "./sandbox.ts";
 import type { ShapeStore } from "./shape.ts";
 
@@ -34,9 +45,11 @@ const MAX_CONCURRENT = 4;
  */
 const WALL_CAP_MS = 5 * 60_000;
 const MAX_QUEUED = 32;
-const REF_TTL_MS = 10 * 60_000;
-const MAX_REFS = 20;
-const CHARS_PER_TOKEN = 4;
+/** Oversized results are kept this long, so the agent can read the parts it needs. */
+const REF_TTL_MS = 30 * 60_000;
+const MAX_REFS = 50;
+/** Kept results in all, in characters of JSON: the oldest go first past this. */
+const MAX_REF_CHARS = 64 * 1024 * 1024;
 
 export interface RunnerDeps {
 	catalog: Catalog;
@@ -48,9 +61,21 @@ export interface RunnerDeps {
 	approver?: Approver;
 	/** Plugboard's own tools (server `plugboard`), in the daemon only. */
 	builtin?: Builtin;
+	/** Approved notes, recipes, and views (and pending proposals). */
+	improvements?: Improvements;
+	/** Where searches and the fields scripts read are counted, for insights. */
+	usage?: UsageStore;
+}
+
+/** The profile a connection uses (PLAN.md §15a): what it sees and may call. Absent: everything. */
+export interface Scope {
+	name: string;
+	profile: Profile;
 }
 
 export interface ExecuteOptions {
+	/** The connection's profile. */
+	scope?: Scope;
 	/** The calling agent, from MCP client info, or "cli". */
 	client: string;
 	signal?: AbortSignal;
@@ -74,7 +99,8 @@ export function unwrapResult(result: CallToolResult, tool: string): unknown {
 		.filter((block): block is { type: "text"; text: string } => block.type === "text")
 		.map((block) => block.text)
 		.join("\n");
-	if (result.isError) throw new Error(text || `${tool} failed`);
+	// Named, so a failure among many calls (Promise.all) says which one.
+	if (result.isError) throw new Error(`${tool}: ${text || "failed"}`);
 	if (result.structuredContent !== undefined) return result.structuredContent;
 	const trimmed = text.trim();
 	if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
@@ -192,38 +218,123 @@ export class CodeRunner {
 	/** Upstream calls in flight, per server and in total: recorded on each call's span for race debugging. */
 	private inflight = new Map<string, number>();
 	private inflightTotal = 0;
-	private refs = new Map<string, { value: unknown; expiresAt: number }>();
+	/** Oversized results, kept so the agent can read the parts it needs (input_ref, loadRef). */
+	private refs = new Map<string, { value: unknown; chars: number; expiresAt: number }>();
 	/** `store()`/`load()` values per client, for the life of this process. */
 	private stores = new Map<string, Record<string, unknown>>();
+	/** Identical calls that keep failing are held for a while (see repeat-guard.ts). */
+	readonly repeats = new RepeatGuard();
+	/** The user's rate limits per tool (`tools.<pattern>.limit`). */
+	readonly limits = new RateLimiter();
+	/** The improvements file as last copied into the catalog (recipes are server `recipes` there). */
+	private recipesStamp: string | undefined;
 
 	constructor(private readonly deps: RunnerDeps) {}
 
-	/** Tools agents can see: on enabled servers, and not turned off. The sandbox, search, and describe use this. */
-	visibleTools(): CatalogTool[] {
+	/** Tools agents can see: on enabled servers, and not turned off, plus approved recipes. The sandbox, search, and describe use this. */
+	visibleTools(scope?: Scope): CatalogTool[] {
+		this.syncRecipes();
 		const config = this.deps.config();
-		return this.deps.catalog.tools().filter((tool) => this.visible(config, tool));
+		return this.deps.catalog.tools().filter((tool) => this.visible(config, tool, scope));
 	}
 
 	/** One tool by id, if agents can see it. */
-	visibleTool(id: string): CatalogTool | undefined {
+	visibleTool(id: string, scope?: Scope): CatalogTool | undefined {
+		this.syncRecipes();
 		const tool = this.deps.catalog.get(id);
-		return tool && this.visible(this.deps.config(), tool) ? tool : undefined;
+		return tool && this.visible(this.deps.config(), tool, scope) ? tool : undefined;
 	}
 
-	private visible(config: PlugConfig, tool: CatalogTool): boolean {
-		if (tool.server === this.deps.builtin?.server) return true;
+	private visible(config: PlugConfig, tool: CatalogTool, scope?: Scope): boolean {
+		if (profileHides(scope?.profile, tool)) return false;
+		// Locked settings: Plugboard's tools that change anything are gone for agents.
+		if (tool.server === this.deps.builtin?.server) return !(config.agentChanges === "locked" && this.deps.builtin.changes(tool));
+		if (tool.server === RECIPES_SERVER) return this.deps.improvements !== undefined;
 		return config.servers[tool.server]?.enabled === true && toolOffBy(config, tool) === undefined;
 	}
 
-	private toolById(id: string): CatalogTool | undefined {
-		return this.visibleTool(id);
+	/**
+	 * Approved recipes, in the catalog as server `recipes`, so search and describe find them like any
+	 * tool. Copied again whenever improvements.json changes.
+	 */
+	syncRecipes(): void {
+		const improvements = this.deps.improvements;
+		if (!improvements) return;
+		const stamp = improvements.stamp();
+		if (stamp === this.recipesStamp) return;
+		this.recipesStamp = stamp;
+		const recipes = improvements.recipes();
+		const readOnly = (id: string) => this.deps.catalog.get(id)?.annotations?.readOnlyHint === true;
+		this.deps.catalog.replaceServerTools(
+			RECIPES_SERVER,
+			recipes.map((recipe) => ({
+				name: recipe.name,
+				description: `${recipe.description}\n\nA recipe: a saved script, approved by the user. It calls ${recipe.uses.join(", ")}.`,
+				inputSchema: recipe.params as never,
+				annotations: { readOnlyHint: recipe.uses.every(readOnly) },
+			})),
+			{ fetchedAt: Date.now() },
+		);
+	}
+
+	/** Keep a value the model could not see in full; returns its result_ref. */
+	keepRef(value: unknown, chars: number): string {
+		const now = Date.now();
+		for (const [key, entry] of this.refs) if (entry.expiresAt < now) this.refs.delete(key);
+		const ref = `r_${randomBytes(6).toString("hex")}`;
+		this.refs.set(ref, { value, chars, expiresAt: now + REF_TTL_MS });
+		let total = 0;
+		for (const entry of this.refs.values()) total += entry.chars;
+		// Oldest first: a Map keeps insertion order.
+		for (const [key, entry] of this.refs) {
+			if (this.refs.size <= 1 || (this.refs.size <= MAX_REFS && total <= MAX_REF_CHARS)) break;
+			this.refs.delete(key);
+			total -= entry.chars;
+		}
+		return ref;
+	}
+
+	/** A kept value, or undefined when the ref is unknown or expired. */
+	loadRef(ref: string): { value: unknown } | undefined {
+		const entry = this.refs.get(ref);
+		if (!entry || entry.expiresAt < Date.now()) return undefined;
+		return { value: entry.value };
+	}
+
+	/**
+	 * A script that failed reading a result ("cannot read property of undefined") usually guessed its
+	 * shape wrong: show the shapes of the results it got.
+	 */
+	private shapeHint(message: string, calls: CallRecord[]): string | undefined {
+		if (!/cannot read propert|undefined is not|null is not|not a function|not iterable|is not an object/i.test(message)) return undefined;
+		const lines = [...new Set(calls.filter((call) => call.ok).map((call) => call.id))]
+			.slice(0, 4)
+			.map((id) => {
+				const tool = this.deps.catalog.get(id);
+				const shape = tool && !tool.outputSchema ? this.deps.shapes.get(tool.id, tool.hash) : undefined;
+				return shape ? `- ${id} returned ${shape}` : undefined;
+			})
+			.filter(Boolean);
+		return lines.length ? `Hint: the results this script got look like this:\n${lines.join("\n")}` : undefined;
+	}
+
+	/** Approved notes on a tool, as text agents read next to it. */
+	notesText(tool: CatalogTool): string | undefined {
+		const notes = this.deps.improvements?.notesFor(tool.id) ?? [];
+		if (notes.length === 0) return undefined;
+		const lines = notes.map((note) => `- ${note.text}${note.toolHash && note.toolHash !== tool.hash ? " (written for an earlier version of this tool)" : ""}`);
+		return `Notes on ${tool.id} (from agents, approved by the user):\n${lines.join("\n")}`;
+	}
+
+	private toolById(id: string, scope?: Scope): CatalogTool | undefined {
+		return this.visibleTool(id, scope);
 	}
 
 	/**
 	 * Call one upstream tool, after the policy check. Records the result's shape for tools without an
 	 * output schema. Every path that reaches an upstream tool goes through here.
 	 */
-	async invoke(tool: CatalogTool, args: unknown, signal?: AbortSignal, approver?: Approver): Promise<CallToolResult> {
+	async invoke(tool: CatalogTool, args: unknown, signal?: AbortSignal, approver?: Approver, client?: string, scope?: Scope): Promise<CallToolResult> {
 		const serverInflight = (this.inflight.get(tool.server) ?? 0) + 1;
 		this.inflight.set(tool.server, serverInflight);
 		this.inflightTotal++;
@@ -245,7 +356,7 @@ export class CodeRunner {
 						...(argsPreview ? { [ATTR_GEN_AI_TOOL_CALL_ARGUMENTS]: argsPreview } : {}),
 					},
 				},
-				(span) => this.invokeNow(tool, args, signal, span, approver ?? this.deps.approver),
+				(span) => this.invokeNow(tool, args, signal, span, approver ?? this.deps.approver, client, scope),
 			);
 		} finally {
 			this.inflight.set(tool.server, (this.inflight.get(tool.server) ?? 1) - 1);
@@ -253,7 +364,13 @@ export class CodeRunner {
 		}
 	}
 
-	private async invokeNow(tool: CatalogTool, args: unknown, signal: AbortSignal | undefined, span: Span, approver: Approver | undefined): Promise<CallToolResult> {
+	private async invokeNow(tool: CatalogTool, args: unknown, signal: AbortSignal | undefined, span: Span, approver: Approver | undefined, client: string | undefined, scope: Scope | undefined): Promise<CallToolResult> {
+		if (scope) span.setAttribute(PB.profile, scope.name);
+		// The profile's backstop: a tool it hides is not there for this connection.
+		if (profileHides(scope?.profile, tool)) {
+			throw new PolicyBlockedError(tool.id, { level: "deny", reason: `profile ${scope?.name} does not include it` }, "This connection's profile hides it; do not retry.");
+		}
+		if (tool.server === RECIPES_SERVER) throw new Error(`${tool.id} is a recipe: run it with call, or in a script as recipes.${tool.name}(args).`);
 		const builtin = tool.server === this.deps.builtin?.server ? this.deps.builtin : undefined;
 		// Every path checks visibility first; this is the backstop for a turned-off tool or server.
 		const offBy = builtin ? undefined : toolOffBy(this.deps.config(), tool);
@@ -263,11 +380,37 @@ export class CodeRunner {
 		// A malformed request to Plugboard's own tools is refused before anyone is asked.
 		const problem = builtin?.check(tool, (args ?? {}) as Record<string, unknown>);
 		if (problem) return { content: [{ type: "text", text: problem }], isError: true };
+		// The user's settings for this tool: defaults fill in what the call left out.
+		const settings = builtin ? undefined : settingsFor(this.deps.config(), tool, scope);
+		if (settings) args = applyDefaults(args, settings.defaults);
+		// Arguments that can't work, said plainly before the call goes anywhere.
+		const invalid = builtin ? undefined : checkArgs(tool, args);
+		if (invalid) {
+			span.setStatus({ code: SpanStatusCode.ERROR, message: "invalid arguments" });
+			span.setAttribute(ATTR_ERROR_TYPE, "invalid_arguments");
+			throw new Error(invalid);
+		}
+		// The same call failed again and again: answer at once, before anyone is asked to approve it.
+		const held = builtin ? undefined : this.repeats.check(tool.id, args ?? {});
+		if (held) {
+			span.setAttribute(PB.held, true);
+			span.setStatus({ code: SpanStatusCode.ERROR, message: "held: the same call kept failing" });
+			span.setAttribute(ATTR_ERROR_TYPE, "repeated_failure");
+			throw new Error(held);
+		}
 		// Plugboard's own tools decide by the change asked for: tightening runs, loosening asks.
-		const decision = builtin ? await builtin.decide(tool, (args ?? {}) as Record<string, unknown>) : decide(this.deps.config(), tool);
+		let decision = builtin ? tightenForProfile(await builtin.decide(tool, (args ?? {}) as Record<string, unknown>), tool, scope) : decide(this.deps.config(), tool, scope);
+		// Argument rules only tighten: the stricter of the policy and the first matching rule.
+		const ruled = settings ? ruleDecision(settings.rules, args) : undefined;
+		const strictness = { allow: 0, ask: 1, deny: 2 } as const;
+		if (ruled && strictness[ruled.level] > strictness[decision.level]) decision = { level: ruled.level, reason: ruled.reason, kind: "rule" };
 		span.setAttributes({ [PB.policyLevel]: decision.level, [PB.policyReason]: decision.reason });
 		if (decision.level === "deny") {
-			throw new PolicyBlockedError(tool.id, decision, `To allow it: plug policy set ${tool.id} allow`);
+			throw new PolicyBlockedError(
+				tool.id,
+				decision,
+				builtin ? "Tell the user what you wanted to change and why; it is theirs to decide." : ruled && decision.reason === ruled.reason ? "Change the arguments, or ask the user." : `To allow it: plug policy set ${tool.id} allow`,
+			);
 		}
 		if (decision.level === "ask") {
 			const asked = performance.now();
@@ -285,18 +428,41 @@ export class CodeRunner {
 				);
 			}
 		}
-		if (builtin) return builtin.call(tool, (args ?? {}) as Record<string, unknown>);
+		if (builtin) return builtin.call(tool, (args ?? {}) as Record<string, unknown>, client);
+		const limited = settings && settings.limits.length ? this.limits.take(tool.id, settings.limits) : undefined;
+		if (limited) {
+			span.setStatus({ code: SpanStatusCode.ERROR, message: "rate limited" });
+			span.setAttribute(ATTR_ERROR_TYPE, "rate_limited");
+			throw new Error(limited);
+		}
 		const connection = this.deps.pool.get(tool.server);
 		if (!connection) throw new Error(`Server ${tool.server} is not configured`);
-		const result = await connection.callTool(tool.name, (args ?? {}) as Record<string, unknown>, signal ? { signal } : {});
+		let result: CallToolResult;
+		try {
+			const target = tool.via ? viaCall(tool.via, (args ?? {}) as Record<string, unknown>) : { name: tool.name, args: (args ?? {}) as Record<string, unknown> };
+			result = await connection.callTool(target.name, target.args, signal ? { signal } : {});
+		} catch (error) {
+			// A server that is down or signed out is not this call's fault: the pool's own backoff covers it.
+			if (!signal?.aborted && !(error instanceof UpstreamUnavailableError)) this.repeats.failed(tool.id, args ?? {}, error instanceof Error ? error.message : String(error));
+			throw error;
+		}
+		// Masked fields never reach a script, the model, or a trace.
+		if (settings?.masks.length) result = maskResult(result, settings.masks);
 		const resultPreview = payloadPreview(result.structuredContent ?? result.content, payloadMode());
 		span.setAttributes({ [PB.isError]: result.isError === true, [PB.resultBytes]: jsonBytes(result), ...(resultPreview ? { [ATTR_GEN_AI_TOOL_CALL_RESULT]: resultPreview } : {}) });
 		// MCP conventions: a tool result with isError is a failed call, error.type "tool_error".
 		if (result.isError) {
 			span.setStatus({ code: SpanStatusCode.ERROR, message: "tool returned isError" });
 			span.setAttribute(ATTR_ERROR_TYPE, "tool_error");
+			const message = result.content.map((block) => (block.type === "text" ? block.text : "")).join(" ").trim();
+			this.repeats.failed(tool.id, args ?? {}, message || "the tool reported an error");
+			// What agents learned about this tool, right where the call failed.
+			const notes = this.notesText(tool);
+			if (notes) result = { ...result, content: [...result.content, { type: "text", text: notes }] };
+			return result;
 		}
-		if (!result.isError && !tool.outputSchema) {
+		this.repeats.succeeded(tool.id, args ?? {});
+		if (!tool.outputSchema) {
 			try {
 				this.deps.shapes.record(tool.id, tool.hash, unwrapResult(result, tool.id));
 			} catch {}
@@ -312,39 +478,51 @@ export class CodeRunner {
 	/** Where an agent learns it can change Plugboard itself: the overview, and searches that sound like it. */
 	private manageNote(): string {
 		if (!this.deps.builtin) return "";
-		return "\n\nTo change Plugboard itself, call its own tools with call: plugboard__change_tool turns one tool on or off (enable, disable) or sets allow, ask, or deny; plugboard__change_server turns a whole server on or off or makes it read-only; plugboard__list_servers, review_server, search_registry, add_server, remove_server, and sign_in do the rest. Disabling and blocking happen at once; enabling, allowing, and adding ask the user.";
+		if (this.deps.config().agentChanges === "locked") return "\n\nThe user locked Plugboard's settings: agents can read them (plugboard__list_servers, review_server, insights) but not change them.";
+		return "\n\nTo change Plugboard itself, call its own tools with call: plugboard__change_tool turns one tool on or off (enable, disable) or sets allow, ask, or deny; plugboard__change_server turns a whole server on or off or makes it read-only; plugboard__set_tool_settings sets defaults, argument rules, masks, limits, and descriptions per tool; plugboard__set_profile shapes what one agent connection sees; plugboard__list_servers, review_server, search_registry, add_server, remove_server, and sign_in do the rest. Changes that tighten happen at once; enabling, allowing, adding, and anything that loosens ask the user.";
 	}
 
 	/**
 	 * The `search` tool's text. An empty query lists servers with their status (or one server's tools);
 	 * otherwise matching tools, each tagged when the policy blocks it or its server cannot be used now,
-	 * plus full declarations of the best three that can run.
+	 * plus full declarations of the best three that can run. Searches are counted for insights.
 	 */
-	async search(query: string, options: { server?: string; limit?: number } = {}): Promise<string> {
+	async search(query: string, options: { server?: string; limit?: number; client?: string; scope?: Scope } = {}): Promise<string> {
+		this.syncRecipes();
+		const scope = options.scope;
 		const config = this.deps.config();
-		const notes = config.servers;
-		const statuses = new Map((await this.statuses()).map((s) => [s.name, s]));
-		if (options.server && !notes[options.server]) return `No server named "${options.server}". Search with an empty query to list servers.`;
-		const tag = (tool: CatalogTool) => {
+		// Servers outside the profile are not there for this connection.
+		const inProfile = (server: string) => !scope?.profile.servers || scope.profile.servers.includes(server);
+		const notes = Object.fromEntries(Object.entries(config.servers).filter(([name]) => inProfile(name)));
+		const statuses = new Map((await this.statuses()).filter((s) => inProfile(s.name)).map((s) => [s.name, s]));
+		const recipeCount = this.deps.improvements ? this.deps.catalog.tools(RECIPES_SERVER).length : 0;
+		const isRecipes = options.server === RECIPES_SERVER && this.deps.improvements !== undefined;
+		if (options.server && !notes[options.server] && !isRecipes) return `No server named "${options.server}". Search with an empty query to list servers.`;
+		const tag = (tool: CatalogTool) => `${policyTag(tool)}${isCodeModeTool(tool) ? " [runs its own scripts: send yours to it with call]" : ""}`;
+		const policyTag = (tool: CatalogTool) => {
 			if (tool.server === this.deps.builtin?.server) return this.deps.builtin.tag(tool);
+			if (tool.server === RECIPES_SERVER) return " [recipe]";
 			const unavailable = unavailableTag(statuses.get(tool.server));
 			if (unavailable) return ` [${unavailable}]`;
-			const decision = decide(config, tool);
+			const decision = decide(config, tool, scope);
 			if (decision.level === "deny") return ` [blocked: ${decision.reason}]`;
 			// Without an approval channel, `ask` cannot be answered, so the call is blocked too.
 			if (decision.level === "ask") return this.deps.approver ? " [asks the user first]" : ` [blocked: needs approval, and none is set up; the user can allow it with: plug policy set ${tool.id} allow]`;
 			return "";
 		};
+		const recipesLine = recipeCount
+			? `\n\nRecipes: ${recipeCount} saved script${recipeCount === 1 ? "" : "s"} that call several tools in one step, approved by the user. List them with search({ query: "", server: "recipes" }); run one with call, or in a script as recipes.<name>(args).`
+			: "";
 		if (!query.trim()) {
 			if (!options.server) {
 				const overview = describeForAgents([...statuses.values()]);
-				return overview ? `Servers:\n${overview}\n\nSearch with a query, e.g. search({ query: "list issues" }), or list one server's tools with search({ query: "", server: "linear" }).${this.manageNote()}` : `No servers are configured.${this.manageNote()}`;
+				return overview ? `Servers:\n${overview}${recipesLine}\n\nSearch with a query, e.g. search({ query: "list issues" }), or list one server's tools with search({ query: "", server: "linear" }).${this.manageNote()}` : `No servers are configured.${this.manageNote()}`;
 			}
 			const all = this.deps.catalog.tools(options.server);
-			const tools = all.filter((tool) => this.visible(config, tool));
+			const tools = all.filter((tool) => this.visible(config, tool, scope));
 			const limit = options.limit ?? 25;
-			const header = describeForAgents([statuses.get(options.server) as ServerStatus]);
-			const lines = tools.slice(0, limit).map((tool) => `- ${signature(tool)}${tag(tool)}: ${firstLine(tool.description)}`);
+			const header = isRecipes ? "Recipes: saved scripts that call several tools in one step, approved by the user." : describeForAgents([statuses.get(options.server) as ServerStatus]);
+			const lines = tools.slice(0, limit).map((tool) => `- ${signature(tool)}${tag(tool)}: ${firstLine(this.shown(tool, scope).description)}`);
 			const more = tools.length > limit ? `\n… and ${tools.length - limit} more; search with a query to narrow them down.` : "";
 			return `${header}${lines.length ? `\n\n${lines.join("\n")}${more}` : ""}`;
 		}
@@ -352,39 +530,68 @@ export class CodeRunner {
 		const limit = options.limit ?? 8;
 		const hits = this.deps.catalog
 			.search(query, { ...(options.server ? { server: options.server } : {}), limit: limit + 20 })
-			.filter((hit) => this.visible(config, hit))
+			.filter((hit) => this.visible(config, hit, scope))
 			.slice(0, limit);
+		try {
+			this.deps.usage?.recordSearch({ client: options.client ?? "unknown", query, ...(options.server ? { server: options.server } : {}), hits: hits.length });
+		} catch {}
 		// A search about changing settings gets pointed at Plugboard's own tools, whatever ranked first.
-		const aboutPlugboard = /\b(disabl|enabl|turn(ing)? (on|off)|hide|unhide|config|setting|plugboard|read.?only|writable|approv|permission|polic|(add|remov|install|uninstall|connect)\w* (a |an |the |new )?(mcp )?servers?|(allow|block|deny)\w* (a |the |this )?tools?)/i.test(query);
+		const aboutPlugboard = /\b(disabl|enabl|turn(ing)? (on|off)|hide|unhide|config|setting|plugboard|read.?only|writable|approv|permission|polic|insight|recipe|improv|(add|remov|install|uninstall|connect)\w* (a |an |the |new )?(mcp )?servers?|(allow|block|deny)\w* (a |the |this )?tools?)/i.test(query);
 		const note = aboutPlugboard ? this.manageNote() : "";
 		if (hits.length === 0) return `No tools match "${query}". Try other words, or search with an empty query to list servers.${note}`;
 		const tags = new Map(hits.map((hit) => [hit.id, tag(hit)]));
-		const lines = hits.map((hit) => `- ${signature(hit)}${tags.get(hit.id)}: ${firstLine(hit.description)}`);
+		const lines = hits.map((hit) => `- ${signature(hit)}${tags.get(hit.id)}: ${firstLine(this.shown(hit, scope).description)}`);
 		// Declarations only for tools that can run: they are what the model will try next.
 		const fails = (hit: CatalogTool) => Boolean(tags.get(hit.id)?.startsWith(" [blocked") || tags.get(hit.id)?.includes(" unavailable: "));
-		const top = hits.filter((hit) => !fails(hit)).slice(0, 3).map((hit) => this.sandboxTool(hit));
+		const top = hits.filter((hit) => !fails(hit)).slice(0, 3).map((hit) => this.sandboxTool(hit, scope));
 		const blocked = hits.filter(fails).length;
 		const blockedNote = blocked ? "\n\nTools tagged [blocked] or [… unavailable] will fail if called; do not retry them." : "";
-		return `${lines.join("\n")}${blockedNote}${top.length ? `\n\nDeclarations of the top ${top.length}:\n\`\`\`ts\n${renderDeclarations({ tools: top })}\n\`\`\`` : ""}${note}`;
+		return `${lines.join("\n")}${blockedNote}${top.length ? `\n\nDeclarations of the top ${top.length}:\n\`\`\`ts\n${declareTools(top)}\n\`\`\`` : ""}${note}`;
 	}
 
-	/** The `describe` tool's text: declarations, observed result shapes, and server notes. */
-	describe(ids: readonly string[]): string {
+	/** The `describe` tool's text: declarations, observed result shapes, server notes, approved notes and views, and recipes' code. */
+	describe(ids: readonly string[], scope?: Scope): string {
 		const sections: string[] = [];
+		// What each server says about itself (MCP instructions), once per server.
+		const told = new Set<string>();
+		const servers = new Map(this.deps.catalog.servers().map((s) => [s.server, s]));
 		for (const id of ids) {
-			const tool = this.toolById(id);
+			const tool = this.toolById(id, scope);
 			if (!tool) {
 				const guess = this.deps.catalog.search(id.replaceAll("__", " "), { limit: 3 }).map((t) => t.id);
 				sections.push(`// Unknown tool ${id}.${guess.length ? ` Did you mean: ${guess.join(", ")}?` : ""}`);
 				continue;
 			}
+			if (tool.server === RECIPES_SERVER) {
+				const recipe = this.deps.improvements?.recipes().find((r) => r.name === tool.name);
+				sections.push(
+					[
+						declareTools([this.sandboxTool(tool, scope)]),
+						`// In a script: await recipes.${tool.name}(args). With call: call({ tool: "${tool.id}", args }).`,
+						recipe ? `// Its code (args in scope):\n${recipe.code.split("\n").map((line) => `//   ${line}`).join("\n")}` : undefined,
+					]
+						.filter(Boolean)
+						.join("\n"),
+				);
+				continue;
+			}
 			const note = this.deps.config().servers[tool.server]?.note;
 			const shape = tool.outputSchema ? undefined : this.deps.shapes.get(tool.id, tool.hash);
+			const view = this.deps.improvements?.viewFor(tool.id);
+			const codeMode = isCodeModeTool(tool);
+			const instructions = !told.has(tool.server) ? servers.get(tool.server)?.instructions?.trim() : undefined;
+			told.add(tool.server);
+			const codeParam = codeMode ? (((tool.inputSchema.required as string[] | undefined) ?? []).find((name) => /^(code|script|source|program|js|javascript|typescript)$/i.test(name)) ?? "code") : "";
 			sections.push(
 				[
 					note ? `// Server ${tool.server}: ${note}` : undefined,
-					renderToolSample(this.sandboxTool(tool)),
-					shape ? `// Observed result shape (no declared schema): ${shape}` : tool.outputSchema ? undefined : "// No declared result schema yet; the script receives parsed JSON or text.",
+					instructions ? `// ${tool.server} says about itself:\n${cut(instructions, codeMode ? 1_500 : 600).replace(/^/gm, "//   ")}` : undefined,
+					codeMode
+						? `// ${tool.id} runs scripts in a sandbox of its own, with its own API (not Plugboard's tools.*). Send your script straight to it: call({ tool: "${tool.id}", args: { ${codeParam}: "…" } }). Don't call it from inside execute: that nests one script in another.`
+						: undefined,
+					declareTools([this.sandboxTool(tool, scope)]),
+					tool.outputSchema ? undefined : shape ? "// The result type above was learned from earlier calls (the tool declares none): fields may be missing or extra." : "// No declared result type yet; the script receives parsed JSON or text. It is learned from the first calls.",
+					view ? `// With call, the result is trimmed to these fields (approved view): ${view.fields.join(", ")}. Scripts get the full result.` : undefined,
 				]
 					.filter(Boolean)
 					.join("\n"),
@@ -393,12 +600,24 @@ export class CodeRunner {
 		return `\`\`\`ts\n${sections.join("\n\n")}\n\`\`\``;
 	}
 
-	private sandboxTool(tool: CatalogTool): CodemodeTool {
+	/** A tool as the sandbox and declarations show it: approved notes go after its description. */
+	/** A tool as this connection sees it: the user's description and defaults applied. */
+	private shown(tool: CatalogTool, scope?: Scope): CatalogTool {
+		if (tool.server === this.deps.builtin?.server || tool.server === RECIPES_SERVER) return tool;
+		return presentTool(tool, settingsFor(this.deps.config(), tool, scope));
+	}
+
+	private sandboxTool(original: CatalogTool, scope?: Scope): CodemodeTool {
+		const tool = this.shown(original, scope);
+		const notes = tool.server === RECIPES_SERVER ? undefined : this.notesText(tool);
+		const description = [tool.description, notes].filter(Boolean).join("\n\n");
+		// A tool without a declared result type gets the one learned from its results.
+		const outputSchema = tool.outputSchema ?? this.deps.shapes.schema(tool.id, tool.hash);
 		return {
 			name: tool.id,
-			...(tool.description ? { description: tool.description } : {}),
+			...(description ? { description } : {}),
 			inputSchema: tool.inputSchema,
-			...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
+			...(outputSchema ? { outputSchema } : {}),
 			execute: async () => undefined,
 		};
 	}
@@ -429,7 +648,7 @@ export class CodeRunner {
 		const scriptContext = context.active();
 		const startedAt = Date.now();
 		const limits = this.deps.config().codemode;
-		const calls: { id: string; ok: boolean; ms: number }[] = [];
+		const calls: CallRecord[] = [];
 		const finish = (outcome: Omit<ExecuteOutcome, "executionId">, error?: string): ExecuteOutcome => {
 			span.setAttributes({
 				[PB.calls]: calls.length,
@@ -453,13 +672,15 @@ export class CodeRunner {
 				startedAt,
 				durationMs: Date.now() - startedAt,
 				outputPreview: outcome.text,
+				outputChars: outcome.text.length,
+				...(outcome.resultRef ? { cut: true } : {}),
 			});
 			return { ...outcome, executionId };
 		};
 
 		let code: string;
 		let budgetMs = limits.timeoutMs;
-		let maxTokens = limits.maxOutputTokens;
+		let maxTokens = options.scope?.profile.maxOutputTokens ?? limits.maxOutputTokens;
 		try {
 			const parsed = parseCodemodeSource(source);
 			code = parsed.code;
@@ -470,12 +691,14 @@ export class CodeRunner {
 			const message = error instanceof Error ? error.message : String(error);
 			return finish({ ok: false, text: `Invalid script: ${message}`, images: [] }, message);
 		}
+		let input: { value: unknown } | undefined;
 		if (options.inputRef) {
-			const ref = this.refs.get(options.inputRef);
-			if (!ref || ref.expiresAt < Date.now()) return finish({ ok: false, text: `Unknown or expired input_ref ${options.inputRef}`, images: [] }, "bad input_ref");
-			// Same line, so line numbers in stack traces still match the script.
-			code = `const input = ${JSON.stringify(ref.value)}; ${code}`;
+			input = this.loadRef(options.inputRef);
+			if (!input) return finish({ ok: false, text: `Unknown or expired input_ref ${options.inputRef}. Kept results last 30 minutes; run the call again to get a new one.`, images: [] }, "bad input_ref");
 		}
+		// Recipes and field tracking; line numbers in stack traces still match the script.
+		const program = instrument(code, { recipes: this.deps.improvements?.recipes() ?? [], ...(input ? { input } : {}) });
+		code = program.code;
 
 		const controller = new AbortController();
 		const abort = () => controller.abort();
@@ -483,25 +706,35 @@ export class CodeRunner {
 		const deadline = new ActiveDeadline(budgetMs, abort);
 		const wall = setTimeout(abort, WALL_CAP_MS);
 		let callCount = 0;
+		// The instrumented code reports fields once, at the end; a script calling the global itself gets one report too.
+		let fieldsReported = false;
 
-		const tools: CodemodeTool[] = this.visibleTools().map((tool) => ({
-			...this.sandboxTool(tool),
-			execute: async (args, { signal }) => {
-				if (++callCount > limits.maxCalls) throw new Error(`Call limit reached (${limits.maxCalls} per script)`);
-				deadline.callStarted();
-				const started = performance.now();
-				try {
-					const value = unwrapResult(await context.with(scriptContext, () => this.invoke(tool, args, signal, options.approver)), tool.id);
-					calls.push({ id: tool.id, ok: true, ms: Math.round(performance.now() - started) });
-					return value;
-				} catch (error) {
-					calls.push({ id: tool.id, ok: false, ms: Math.round(performance.now() - started) });
-					throw error;
-				} finally {
-					deadline.callEnded();
-				}
-			},
-		}));
+		// Recipes are not host tools: they run inside the script (see instrument.ts).
+		const tools: CodemodeTool[] = this.visibleTools(options.scope)
+			.filter((tool) => tool.server !== RECIPES_SERVER)
+			.map((tool) => ({
+				...this.sandboxTool(tool, options.scope),
+				execute: async (args, { signal }) => {
+					if (++callCount > limits.maxCalls) throw new Error(`Call limit reached (${limits.maxCalls} per script)`);
+					deadline.callStarted();
+					const started = performance.now();
+					const record: CallRecord = { id: tool.id, ok: false, ms: 0, args: argsHash(args ?? {}) };
+					try {
+						const result = await context.with(scriptContext, () => this.invoke(tool, args, signal, options.approver, options.client, options.scope));
+						record.bytes = jsonBytes(result);
+						const value = unwrapResult(result, tool.id);
+						record.ok = true;
+						return value;
+					} catch (error) {
+						record.error = clip(error instanceof Error ? error.message : String(error), 300);
+						throw error;
+					} finally {
+						record.ms = Math.round(performance.now() - started);
+						calls.push(record);
+						deadline.callEnded();
+					}
+				},
+			}));
 		const globals: CodemodeTool[] = [
 			{
 				name: "searchTools",
@@ -510,9 +743,11 @@ export class CodeRunner {
 				signature: "(query: string, options?: { server?: string; limit?: number }): Promise<{ id: string; description: string; signature: string }[]>",
 				execute: async (args) => {
 					const [query, opts] = args as [string, { server?: string; limit?: number } | undefined];
+					const config = this.deps.config();
 					return this.deps.catalog
-						.search(String(query ?? ""), { ...(opts?.server ? { server: opts.server } : {}), limit: Math.min(opts?.limit ?? 8, 25) })
-						.filter((hit) => this.deps.config().servers[hit.server]?.enabled)
+						.search(String(query ?? ""), { ...(opts?.server ? { server: opts.server } : {}), limit: Math.min(opts?.limit ?? 8, 25) + 20 })
+						.filter((hit) => this.visible(config, hit, options.scope))
+						.slice(0, Math.min(opts?.limit ?? 8, 25))
 						.map((hit) => ({ id: hit.id, description: firstLine(hit.description, 200), signature: signature(hit) }));
 				},
 			},
@@ -520,7 +755,32 @@ export class CodeRunner {
 				name: "describeTool",
 				description: "TypeScript declaration of one tool, with its observed result shape.",
 				signature: "(id: string): Promise<string>",
-				execute: async (id) => this.describe([String(id)]),
+				execute: async (id) => this.describe([String(id)], options.scope),
+			},
+			{
+				name: "loadRef",
+				description: "The full value of a result_ref from an earlier oversized result (kept 30 minutes).",
+				signature: "(ref: string): Promise<unknown>",
+				execute: async (ref) => {
+					const kept = this.loadRef(String(ref));
+					if (!kept) throw new Error(`Unknown or expired result_ref ${String(ref)}. Kept results last 30 minutes; run the call again to get a new one.`);
+					return kept.value;
+				},
+			},
+			{
+				// Called once at the end of a script by the instrumented code: the fields it read.
+				name: FIELDS_GLOBAL,
+				signature: "(fields: Record<string, string[]>): Promise<void>",
+				execute: async (fields) => {
+					if (fieldsReported) return;
+					fieldsReported = true;
+					try {
+						this.deps.usage?.recordFields(fields, (id) => {
+							const tool = this.deps.catalog.get(id);
+							return tool !== undefined && tool.server !== RECIPES_SERVER && tool.server !== this.deps.builtin?.server;
+						});
+					} catch {}
+				},
 			},
 		];
 
@@ -568,30 +828,128 @@ export class CodeRunner {
 		} else {
 			error = result.error.message;
 			header = `Script failed after ${seconds}s${callSummary}`;
-			body.push(result.error.stack ?? `${result.error.name ?? "Error"}: ${result.error.message}`);
+			body.push(result.error.stack ? cleanStack(result.error.stack, program) : `${result.error.name ?? "Error"}: ${result.error.message}`);
+			const hint = this.shapeHint(result.error.message, calls);
+			if (hint) body.push(hint);
 		}
 
 		const full = body.join("\n\n");
-		const { text, resultRef } = this.budget(full, maxTokens, result.ok ? result.value : undefined);
+		const onlyValue = result.ok && result.value !== undefined && body.length === 1;
+		const { text, resultRef } = this.budget(full, maxTokens, result.ok ? result.value : undefined, onlyValue);
 		return finish({ ok: result.ok, text: text ? `${header}\n\n${text}` : header, images, ...(resultRef ? { resultRef } : {}) }, error);
 	}
 
-	/** Keep head and tail within the token budget; keep the full value under a result_ref. */
-	private budget(text: string, maxTokens: number, value: unknown): { text: string; resultRef?: string } {
+	/**
+	 * Output within the token budget as is. Over it, an overview: for a returned JSON value its shape,
+	 * list sizes, and a sample; otherwise the start and end. The full value is kept under a result_ref.
+	 */
+	private budget(text: string, maxTokens: number, value: unknown, onlyValue: boolean): { text: string; resultRef?: string } {
 		const maxChars = maxTokens * CHARS_PER_TOKEN;
 		if (text.length <= maxChars) return { text };
-		const ref = `r_${randomBytes(6).toString("hex")}`;
-		this.refs.set(ref, { value: value !== undefined ? value : text, expiresAt: Date.now() + REF_TTL_MS });
-		for (const [key, entry] of this.refs) if (entry.expiresAt < Date.now() || this.refs.size > MAX_REFS) this.refs.delete(key);
-		const head = Math.floor(maxChars * 0.6);
-		const tail = Math.floor(maxChars * 0.3);
-		const dropped = Math.round((text.length - head - tail) / CHARS_PER_TOKEN);
-		const marker = `\n\n… ${dropped} tokens truncated. The full ${value !== undefined ? "return value" : "output"} is kept for 10 minutes: run another script with input_ref "${ref}" and read it as \`input\` …\n\n`;
-		return { text: `${text.slice(0, head)}${marker}${text.slice(-tail)}`, resultRef: ref };
+		const resultRef = this.keepRef(value !== undefined ? value : text, text.length);
+		if (onlyValue && value !== null && typeof value === "object") return { text: jsonOverview(value, text.length, resultRef, maxChars), resultRef };
+		return { text: textOverview(text, resultRef, maxChars, value !== undefined ? "return value" : "output"), resultRef };
+	}
+
+	/**
+	 * The `call` tool: one tool, for an agent. Unlike `plug call`, what the model gets is shaped to fit
+	 * its context: an approved view trims the result to the fields agents need, and a result over the
+	 * token budget becomes an overview. Either way the full result is kept under a result_ref.
+	 */
+	async callForAgent(tool: CatalogTool, args: Record<string, unknown>, options: { client: string; signal?: AbortSignal; approver?: Approver; scope?: Scope }): Promise<CallToolResult> {
+		if (tool.server === RECIPES_SERVER) {
+			// A recipe is a script: run it as one, so its calls are checked and logged like any script's.
+			const outcome = await this.execute(`return await recipes.${tool.name}(${JSON.stringify(args)});`, options);
+			return { content: [{ type: "text", text: outcome.text }, ...outcome.images.map((image) => ({ type: "image" as const, ...image }))], ...(outcome.ok ? {} : { isError: true }) };
+		}
+		const startedAt = Date.now();
+		const record: CallRecord = { id: tool.id, ok: false, ms: 0, args: argsHash(args) };
+		let output = "";
+		let cut = false;
+		try {
+			const result = await this.invoke(tool, args, options.signal, options.approver, options.client, options.scope);
+			record.bytes = jsonBytes(result);
+			record.ok = !result.isError;
+			if (result.isError) record.error = clip(resultText(result), 300);
+			const shaped = this.shapeForAgent(tool, result, options.scope);
+			cut = shaped.cut;
+			output = resultText(shaped.result) || JSON.stringify(shaped.result.structuredContent ?? "");
+			if (shaped.cut || shaped.trimmed) activeSpanSet(PB.shaped, shaped.cut ? "overview" : "view");
+			return shaped.result;
+		} catch (error) {
+			output = error instanceof Error ? error.message : String(error);
+			record.error = clip(output, 300);
+			throw error;
+		} finally {
+			record.ms = Date.now() - startedAt;
+			this.deps.log.add({
+				id: `c_${startedAt.toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+				kind: "call",
+				client: options.client,
+				code: `${tool.id}(${JSON.stringify(args).slice(0, 500)})`,
+				ok: record.ok,
+				calls: [record],
+				startedAt,
+				durationMs: record.ms,
+				outputPreview: output,
+				outputChars: output.length,
+				...(cut ? { cut: true } : {}),
+			});
+		}
+	}
+
+	/** Apply the tool's approved view, then the token budget. Errors and small results pass unchanged. */
+	private shapeForAgent(tool: CatalogTool, result: CallToolResult, scope?: Scope): { result: CallToolResult; cut: boolean; trimmed: boolean } {
+		if (result.isError) return { result, cut: false, trimmed: false };
+		const maxChars = (scope?.profile.maxOutputTokens ?? this.deps.config().codemode.maxOutputTokens) * CHARS_PER_TOKEN;
+		const others = result.content.filter((block) => block.type !== "text");
+		const text = resultText(result);
+		const structured = result.structuredContent === undefined ? 0 : (JSON.stringify(result.structuredContent) ?? "").length;
+		const size = Math.max(text.length, structured);
+		let value: unknown;
+		try {
+			value = unwrapResult(result, tool.id);
+		} catch {
+			return { result, cut: false, trimmed: false };
+		}
+		const view = this.deps.improvements?.viewFor(tool.id);
+		if (view && value !== null && typeof value === "object") {
+			const trimmed = project(value, view.fields);
+			const json = JSON.stringify(trimmed, null, 1);
+			// Keep the full result only when the view left something out.
+			const dropped = (JSON.stringify(trimmed) ?? "").length < (JSON.stringify(value) ?? "").length;
+			const ref = dropped || json.length > maxChars ? this.keepRef(value, size) : undefined;
+			const note = ref
+				? `Trimmed to the fields agents need (an approved view: ${view.fields.join(", ")}). The full result is kept for 30 minutes as ${ref}: pass input_ref "${ref}" to execute to read any other field.`
+				: `(An approved view keeps ${view.fields.join(", ")}; this result had nothing else.)`;
+			const body = json.length + note.length <= maxChars ? `${json}\n\n${note}` : jsonOverview(trimmed, json.length, ref as string, maxChars);
+			return { result: { content: [{ type: "text", text: body }, ...others] }, cut: json.length + note.length > maxChars, trimmed: true };
+		}
+		if (size <= maxChars) return { result, cut: false, trimmed: false };
+		const ref = this.keepRef(value, size);
+		const overview = value !== null && typeof value === "object" ? jsonOverview(value, size, ref, maxChars) : textOverview(String(value), ref, maxChars, "result");
+		return { result: { content: [{ type: "text", text: overview }, ...others] }, cut: true, trimmed: false };
 	}
 }
 
-function summarizeCalls(calls: { id: string; ok: boolean; ms: number }[]): string {
+/** The text blocks of a tool result, joined. */
+function resultText(result: CallToolResult): string {
+	return result.content
+		.filter((block): block is { type: "text"; text: string } => block.type === "text")
+		.map((block) => block.text)
+		.join("\n");
+}
+
+function clip(text: string, max: number): string {
+	const line = text.replace(/\s+/g, " ").trim();
+	return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+function activeSpanSet(key: string, value: string): void {
+	trace.getActiveSpan()?.setAttribute(key, value);
+}
+
+function summarizeCalls(calls: CallRecord[]): string {
 	const counts = new Map<string, { n: number; failed: number }>();
 	for (const call of calls) {
 		const entry = counts.get(call.id) ?? { n: 0, failed: 0 };
@@ -602,4 +960,9 @@ function summarizeCalls(calls: { id: string; ok: boolean; ms: number }[]): strin
 	return [...counts]
 		.map(([id, { n, failed }]) => `${id}${n > 1 ? ` ×${n}` : ""}${failed ? ` (${failed} failed)` : ""}`)
 		.join(", ");
+}
+
+/** At most `max` characters, keeping line breaks. */
+function cut(text: string, max: number): string {
+	return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }

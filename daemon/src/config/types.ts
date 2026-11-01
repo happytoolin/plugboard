@@ -10,6 +10,8 @@ interface CommonServerConfig {
 	enabled: boolean;
 	/** Tools agents never see: upstream tool names, `*` matches any run of characters. */
 	disabledTools: string[];
+	/** A gateway (Executor): list the tools behind it instead of its own search and invoke. */
+	unwrap: boolean;
 }
 
 export interface HttpServerConfig extends CommonServerConfig {
@@ -37,8 +39,69 @@ export interface StdioServerConfig extends CommonServerConfig {
 
 export type ServerConfig = HttpServerConfig | StdioServerConfig;
 
+/**
+ * A condition on one argument: a value it must equal, or `{ in, notIn, not, matches, contains, missing }`
+ * (all given must hold). `matches` is a case-insensitive regular expression; `contains` plain text.
+ */
+export type ArgCondition =
+	| string
+	| number
+	| boolean
+	| null
+	| unknown[]
+	| { in?: unknown[]; notIn?: unknown[]; not?: unknown; matches?: string; contains?: string; missing?: boolean };
+
+/** When every condition holds, the call gets this level (rules only tighten: the stricter level wins). */
+export interface ArgRule {
+	if: Record<string, ArgCondition>;
+	then: PolicyLevel;
+	/** Shown to the agent and the user when the rule decides. */
+	reason?: string;
+}
+
+/** Settings for the tools matching one id pattern (PLAN.md §15a, part 2). */
+export interface ToolSettings {
+	/** Arguments filled in when a call leaves them out. */
+	defaults?: Record<string, unknown>;
+	rules: ArgRule[];
+	/** Hidden in results before scripts or the model see them: a key name, a.path, or /regex/. */
+	mask: string[];
+	/** At most this many calls per span, per tool: `20/h`. */
+	limit?: { count: number; perMs: number; text: string };
+	/** What agents read instead of the server's description. */
+	description?: string;
+}
+
+/** Who may change Plugboard's settings through its own tools: as usual (tightening runs, loosening asks), every change asks, or none. */
+export type AgentChanges = "open" | "ask" | "locked";
+
+/**
+ * What one agent connection sees (PLAN.md §15a). A connection picks a profile with the
+ * `x-plugboard-profile` header, `?profile=`, or `plug mcp --profile`; without one it sees everything.
+ */
+export interface Profile {
+	/** Shown to agents with the server list. */
+	note?: string;
+	/** Servers it sees; all when absent. */
+	servers?: string[];
+	/** Tool id patterns it doesn't see (`vercel__delete_*`, `plugboard__*`). */
+	hideTools: string[];
+	/** Tools not labeled read-only ask first. */
+	readOnly: boolean;
+	/** Rules that only tighten: the stricter of the global decision and this one wins. */
+	policy: Record<string, PolicyLevel>;
+	/** Overrides codemode.maxOutputTokens for this profile. */
+	maxOutputTokens?: number;
+	/** Tool settings on top of the global ones. */
+	tools: Record<string, ToolSettings>;
+}
+
 export interface PlugConfig {
 	servers: Record<string, ServerConfig>;
+	profiles: Record<string, Profile>;
+	/** Settings per tool id pattern. */
+	tools: Record<string, ToolSettings>;
+	agentChanges: AgentChanges;
 	policy: { default: "auto" | PolicyLevel; rules: Record<string, PolicyLevel> };
 	codemode: { timeoutMs: number; maxCalls: number; maxOutputTokens: number };
 	approvals: { channel: "auto" | "client" | "app" | "cli"; timeoutMs: number };

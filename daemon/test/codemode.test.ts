@@ -56,7 +56,7 @@ describe("plug run", () => {
 		const unknown = await runScript(`await tools.echo__nope({});`);
 		expect(unknown.out).toMatch(/echo__nope/);
 		const caught = await runScript(`try { await tools.echo__fail({}); } catch (e) { return "caught: " + e.message; }`);
-		expect(caught.out).toContain("caught: it failed");
+		expect(caught.out).toContain("caught: echo__fail: it failed");
 	});
 
 	it("searches and describes from inside a script", async () => {
@@ -74,7 +74,10 @@ describe("plug run", () => {
 		const ref = /input_ref "(r_[0-9a-f]+)"/.exec(big.out)?.[1];
 		expect(ref).toBeDefined();
 		// Refs live in the process that made them; `plug run` is one process per script, so this checks the message only.
-		expect(big.out).toContain("tokens truncated");
+		// A large JSON value comes back as an overview: its shape, list sizes, and a sample.
+		expect(big.out).toContain("too large to show in full");
+		expect(big.out).toContain("Lists: (the result): 200 items");
+		expect(big.out).toContain("Shape: { i: number; label: string }[]");
 	});
 
 	it("logs executions", async () => {
@@ -99,7 +102,7 @@ describe("plug mcp", () => {
 			expect(text(search)).toContain("declare const tools");
 
 			const described = await client.callTool("describe", { tools: ["modern__add"] });
-			expect(text(described)).toContain("modern__add(args: {");
+			expect(text(described)).toContain("  modern: {\n    /** Add two numbers. */\n    add(args: { a: number; b: number; }): Promise<{ sum?: number; }>;");
 
 			const executed = await client.callTool("execute", { code: `return (await tools.modern__add({ a: 1, b: 2 })).sum * 10;` });
 			expect(executed.isError).toBeUndefined();
