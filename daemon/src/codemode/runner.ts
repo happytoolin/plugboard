@@ -9,7 +9,7 @@ import type { CatalogTool } from "../catalog/types.ts";
 import type { PlugConfig, Profile } from "../config/types.ts";
 import { context, type Span, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import { type Approver, decide, matchesPattern, PolicyBlockedError, profileHides, tightenForProfile, toolOffBy } from "../policy/policy.ts";
-import { applyDefaults, maskResult, presentTool, RateLimiter, ruleDecision, settingsFor } from "../policy/tool-settings.ts";
+import { applyDefaults, maskMessage, maskResult, presentTool, RateLimiter, ruleDecision, settingsFor } from "../policy/tool-settings.ts";
 import { HookBlocked, replaceResult, runHook } from "../policy/hooks.ts";
 import { jsonBytes, payloadPreview } from "../trace/redact.ts";
 import {
@@ -468,6 +468,8 @@ export class CodeRunner {
 		} catch (error) {
 			// A server that is down or signed out is not this call's fault: the pool's own backoff covers it.
 			if (!signal?.aborted && !(error instanceof UpstreamUnavailableError)) this.repeats.failed(tool.id, args ?? {}, error instanceof Error ? error.message : String(error));
+			// An upstream error can quote what it was given: the masks apply to it too.
+			if (settings?.masks.length && error instanceof Error && !(error instanceof UpstreamUnavailableError)) throw new Error(maskMessage(error.message, settings.masks));
 			throw error;
 		}
 		// The user's after hooks reshape a successful result; masking comes last, so a hook can't undo it.
@@ -483,8 +485,9 @@ export class CodeRunner {
 					const changed = await this.hook("after", hook, { args, result: value }, signal);
 					if (changed !== undefined) result = replaceResult(result, changed);
 				} catch (error) {
-					if (!(error instanceof HookBlocked)) throw error;
-					result = { content: [{ type: "text", text: error.message }], isError: true };
+					const message = error instanceof Error ? error.message : String(error);
+					if (!(error instanceof HookBlocked)) throw new Error(settings?.masks.length ? maskMessage(message, settings.masks) : message);
+					result = { content: [{ type: "text", text: message }], isError: true };
 				}
 			}
 		}
@@ -611,7 +614,12 @@ export class CodeRunner {
 		for (const id of ids) {
 			const tool = this.toolById(id, scope);
 			if (!tool) {
-				const guess = this.deps.catalog.search(id.replaceAll("__", " "), { limit: 3 }).map((t) => t.id);
+				const config = this.deps.config();
+				const guess = this.deps.catalog
+					.search(id.replaceAll("__", " "), { limit: 20 })
+					.filter((t) => this.visible(config, t, scope))
+					.slice(0, 3)
+					.map((t) => t.id);
 				sections.push(`// Unknown tool ${id}.${guess.length ? ` Did you mean: ${guess.join(", ")}?` : ""}`);
 				continue;
 			}
@@ -750,7 +758,8 @@ export class CodeRunner {
 			if (!input) return finish({ ok: false, text: `Unknown or expired input_ref ${options.inputRef}. Kept results last 30 minutes; run the call again to get a new one.`, images: [] }, "bad input_ref");
 		}
 		// Recipes and field tracking; line numbers in stack traces still match the script.
-		const program = instrument(code, { recipes: this.deps.improvements?.recipes() ?? [], ...(input ? { input } : {}) });
+		const seen = new Set(this.visibleTools(options.scope).filter((tool) => tool.server === RECIPES_SERVER).map((tool) => tool.name));
+		const program = instrument(code, { recipes: (this.deps.improvements?.recipes() ?? []).filter((recipe) => seen.has(recipe.name)), ...(input ? { input } : {}) });
 		code = program.code;
 
 		const controller = new AbortController();

@@ -1,4 +1,4 @@
-import { parseLimit } from "../policy/tool-settings.ts";
+import { parseLimit, slowRegex } from "../policy/tool-settings.ts";
 import { type AgentChanges, type ArgRule, DEFAULTS, EVENT_NAMES, type EventName, type UserPrompt, type PlugConfig, type PolicyLevel, type Profile, type ServerConfig, type ToolSettings } from "./types.ts";
 
 export interface ValidationResult {
@@ -245,7 +245,7 @@ export function validateConfig(raw: unknown): ValidationResult {
 }
 
 /** `profiles`: what each agent connection sees. Unknown servers are warned about, not refused. */
-function validateProfiles(raw: unknown, servers: Record<string, ServerConfig>, errors: string[], warnings: string[], toolkits: Record<string, string[]> = {}): Record<string, Profile> {
+export function validateProfiles(raw: unknown, servers: Record<string, ServerConfig>, errors: string[], warnings: string[], toolkits: Record<string, string[]> = {}): Record<string, Profile> {
 	const profiles: Record<string, Profile> = {};
 	if (raw === undefined) return profiles;
 	if (!isRecord(raw)) {
@@ -349,6 +349,7 @@ export function validateTools(raw: unknown, at: string, errors: string[], warnin
 				if (!isRecord(condition)) continue;
 				for (const key of Object.keys(condition)) if (!CONDITION_KEYS.has(key)) ((ok = false), errors.push(`${r}.if.${arg}: "${key}" is not a condition (use in, notIn, not, matches, contains, missing)`));
 				if (typeof condition.matches === "string" && regexError(condition.matches)) ((ok = false), errors.push(`${r}.if.${arg}.matches is not a regular expression: ${regexError(condition.matches)}`));
+				else if (typeof condition.matches === "string" && slowRegex(condition.matches)) ((ok = false), errors.push(`${r}.if.${arg}.matches has a repeated group inside a repeat (like (a+)+), which can take forever; write it without one`));
 				if (condition.in !== undefined && !Array.isArray(condition.in)) ((ok = false), errors.push(`${r}.if.${arg}.in must be a list`));
 				if (condition.notIn !== undefined && !Array.isArray(condition.notIn)) ((ok = false), errors.push(`${r}.if.${arg}.notIn must be a list`));
 				if (condition.contains !== undefined && typeof condition.contains !== "string") ((ok = false), errors.push(`${r}.if.${arg}.contains must be text`));
@@ -360,6 +361,7 @@ export function validateTools(raw: unknown, at: string, errors: string[], warnin
 		for (const mask of Array.isArray(entry.mask) ? (entry.mask as string[]) : []) {
 			const regex = /^\/(.+)\/([a-z]*)$/.exec(mask);
 			if (regex && regexError(regex[1] as string)) errors.push(`${where}.mask "${mask}" is not a regular expression: ${regexError(regex[1] as string)}`);
+			else if (regex && slowRegex(regex[1] as string)) errors.push(`${where}.mask "${mask}" has a repeated group inside a repeat (like (a+)+), which can take forever; write it without one`);
 			else settings.mask.push(mask);
 		}
 		if (entry.limit !== undefined) {

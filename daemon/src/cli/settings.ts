@@ -37,6 +37,7 @@ const PROFILE_USAGE = `Usage:
   plug profile rm <name>
 Connect an agent with one: plug connect <client> --profile <name>`;
 
+/** `@file.js` reads a hook from a file; a JSON string (how Plugboard's own tools pass values) never does. */
 async function readValue(setting: Setting, raw: string): Promise<unknown> {
 	if ((setting === "before" || setting === "after") && raw.startsWith("@")) return Bun.file(raw.slice(1)).text();
 	return parseValue(setting, raw);
@@ -231,7 +232,9 @@ const EVENT_USAGE = `Usage:
   plug event test <event>              run it once with sample data
 The command runs with /bin/sh, gets the event as JSON on stdin and in $PLUG_EVENT_JSON, and its
 fields as $PLUG_EVENT, $PLUG_SERVER, $PLUG_TOOL, $PLUG_CLIENT, $PLUG_MESSAGE. Agents can't set these.
-Example: plug event set approval.waiting 'osascript -e "display notification \\"$PLUG_MESSAGE\\" with title \\"Plugboard\\""'`;
+Example (the message is passed as an argument, never as script text):
+  plug event set approval.waiting 'osascript -e "on run argv" -e "display notification (item 1 of argv) with title \\"Plugboard\\"" -e "end run" "$PLUG_MESSAGE"'
+Treat the variables as untrusted text: they can hold an agent's name or a server's error.`;
 
 export async function eventCommand(ctx: Context, argv: string[]): Promise<number> {
 	const [action = "ls", name, command] = parseArgs(argv).positionals;

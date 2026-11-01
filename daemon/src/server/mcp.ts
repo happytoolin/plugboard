@@ -18,6 +18,7 @@ import { extractContext, inSpan } from "../trace/telemetry.ts";
 import type { Catalog } from "../catalog/catalog.ts";
 import type { CodeRunner, Scope } from "../codemode/runner.ts";
 import { renderPrompt } from "./events.ts";
+import { profileHides } from "../policy/policy.ts";
 import type { ExecutionLog } from "../codemode/log.ts";
 import type { PlugConfig } from "../config/types.ts";
 import type { Approver } from "../policy/policy.ts";
@@ -145,11 +146,11 @@ export function serverInstructions(config: PlugConfig, catalog: Catalog, profile
 		"",
 		"Tool ids look like server__tool. Find tools with search, read their types with describe, then run them with execute (a script that can make many calls and filter results) or call (one call).",
 		"Follow each server's note above; it comes from the user.",
-		config.agentChanges === "locked"
+		config.agentChanges === "locked" || (scope && profileHides(scope.profile, { server: "plugboard", id: "plugboard__change_tool" }))
 			? "The user locked Plugboard's settings: you can read them (plugboard__list_servers, review_server, insights) but not change them."
 			: "You can change Plugboard's own settings: call plugboard__change_tool to disable or enable one tool (or allow, ask, deny it), plugboard__change_server to disable or enable a whole server or make it read-only, and plugboard__list_servers, review_server, search_registry, add_server, remove_server, or sign_in for the rest. They are found with search and run with call. Disabling and blocking happen at once; enabling, allowing, and adding a server ask the user. Never pass secret values to them.",
 		"Servers can stop working (an expired sign-in, a missing secret). Search with an empty query to see which work right now and what the user must do for the others; results also tag tools that will fail. Do not retry a call that failed for those reasons.",
-		...(config.agentChanges === "locked"
+		...(config.agentChanges === "locked" || (scope && profileHides(scope.profile, { server: "plugboard", id: "plugboard__propose_note" }))
 			? []
 			: ["When a tool misleads you or keeps failing, propose a note on it (plugboard__propose_note) so other agents avoid it; a script you keep writing can become a recipe (plugboard__propose_recipe). plugboard__insights shows what keeps going wrong. The user approves each proposal."]),
 	].join("\n");
@@ -347,7 +348,12 @@ async function callOne(deps: ServerDeps, client: string, args: Record<string, un
 	const id = typeof args.tool === "string" ? args.tool : "";
 	const tool = deps.runner.visibleTool(id, scope);
 	if (!tool) {
-		const guess = deps.catalog.search(id.replaceAll("__", " "), { limit: 3 }).map((t) => t.id);
+		// Only tools this connection can see: a hidden one is not named, even as a guess.
+		const guess = deps.catalog
+			.search(id.replaceAll("__", " "), { limit: 20 })
+			.filter((t) => deps.runner.visibleTool(t.id, scope))
+			.slice(0, 3)
+			.map((t) => t.id);
 		return textResult(`Unknown tool ${id || "(none)"}.${guess.length ? ` Did you mean: ${guess.join(", ")}?` : " Find tools with search."}`, true);
 	}
 	const toolArgs = typeof args.args === "object" && args.args !== null && !Array.isArray(args.args) ? (args.args as Record<string, unknown>) : {};

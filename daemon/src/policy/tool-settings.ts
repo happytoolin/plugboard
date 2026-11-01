@@ -66,25 +66,47 @@ function holds(value: unknown, condition: ArgCondition): boolean {
 	if (c.in !== undefined && !c.in.some(same)) return false;
 	if (c.notIn?.some(same)) return false;
 	if ("not" in c && same(c.not)) return false;
-	if (c.matches !== undefined && !new RegExp(c.matches, "i").test(text)) return false;
+	// The text a regex sees is capped, so even a slow pattern finishes quickly.
+	if (c.matches !== undefined && !new RegExp(c.matches, "i").test(text.slice(0, MAX_REGEX_INPUT))) return false;
 	if (c.contains !== undefined && !text.toLowerCase().includes(c.contains.toLowerCase())) return false;
 	if (c.missing !== undefined && (value === undefined) !== c.missing) return false;
 	return true;
 }
 
-/** The first argument rule that matches, as a policy decision. */
+/** Longest text a rule's or a mask's regular expression runs on. */
+const MAX_REGEX_INPUT = 10_000;
+const STRICTNESS: Record<PolicyLevel, number> = { allow: 0, ask: 1, deny: 2 };
+
+/**
+ * A regular expression that can take exponential time: a quantified group that is itself
+ * quantified, like `(a+)+` or `(\w*)*`. Refused in rules and masks.
+ */
+export function slowRegex(source: string): boolean {
+	return /\([^()]*[+*][^()]*\)\s*[+*{]/.test(source) || /\([^()]*\|[^()]*\)\s*[+*]/.test(source) && /\([^()]*([a-z\\.])[^()]*\|[^()]*\1/.test(source);
+}
+
+/**
+ * The strictest of the argument rules that match, as a policy decision. Every matching rule counts,
+ * so a rule can only tighten: adding an "allow" rule never switches another rule off.
+ */
 export function ruleDecision(rules: EffectiveSettings["rules"], args: unknown): { level: PolicyLevel; reason: string } | undefined {
 	const given = args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
+	let strictest: { level: PolicyLevel; reason: string } | undefined;
 	for (const { rule, from } of rules) {
-		if (Object.entries(rule.if).every(([key, condition]) => holds(given[key], condition))) return { level: rule.then, reason: rule.reason ? `${rule.reason} (${from})` : `an argument rule in ${from}` };
+		if (!Object.entries(rule.if).every(([key, condition]) => holds(given[key], condition))) continue;
+		if (!strictest || STRICTNESS[rule.then] > STRICTNESS[strictest.level]) strictest = { level: rule.then, reason: rule.reason ? `${rule.reason} (${from})` : `an argument rule in ${from}` };
 	}
-	return undefined;
+	return strictest;
 }
 
 const MASK = "[masked]";
 
+type Masker = { patterns: RegExp[]; keys: Set<string>; paths: string[][]; inText?: RegExp };
+
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 /** Masks as matchers: `/regex/` hides matching text anywhere; `a.b` a path; a bare name that key at any depth. */
-function compile(masks: string[]): { patterns: RegExp[]; keys: Set<string>; paths: string[][] } {
+function compile(masks: string[]): Masker {
 	const patterns: RegExp[] = [];
 	const keys = new Set<string>();
 	const paths: string[][] = [];
@@ -94,12 +116,34 @@ function compile(masks: string[]): { patterns: RegExp[]; keys: Set<string>; path
 		else if (mask.includes(".")) paths.push(mask.split(".").map((part) => part.replace(/\[\]$/, "")).filter(Boolean));
 		else keys.add(mask.toLowerCase());
 	}
-	return { patterns, keys, paths };
+	// In text that isn't JSON as a whole (JSON inside prose, logs): "key": value pairs, for keys and the last part of paths.
+	const names = [...keys, ...paths.map((p) => p.at(-1) as string)].filter(Boolean);
+	const inText = names.length ? new RegExp(`("(?:${names.map(escape).join("|")})"\\s*:\\s*)("(?:[^"\\\\]|\\\\.)*"|-?\\d[\\d.eE+-]*|true|false)`, "gi") : undefined;
+	return { patterns, keys, paths, ...(inText ? { inText } : {}) };
 }
 
-function maskValue(value: unknown, m: ReturnType<typeof compile>, path: string[], depth: number): unknown {
-	if (depth > 20) return value;
-	if (typeof value === "string") return m.patterns.reduce((text, pattern) => text.replace(pattern, MASK), value);
+/** Text with masks applied: JSON in it is parsed and masked; other text by key pairs and patterns. */
+function maskText(text: string, m: Masker, depth: number): string {
+	const trimmed = text.trim();
+	if ((trimmed.startsWith("{") || trimmed.startsWith("[")) && trimmed.length > 1) {
+		try {
+			return JSON.stringify(maskValue(JSON.parse(trimmed), m, [], depth + 1));
+		} catch {}
+	}
+	let out = m.inText ? text.replace(m.inText, `$1"${MASK}"`) : text;
+	for (const pattern of m.patterns) {
+		pattern.lastIndex = 0;
+		// Long text is masked in pieces, so no pattern runs on more than a bounded stretch at once.
+		out = out.length <= MAX_REGEX_INPUT * 10 ? out.replace(pattern, MASK) : out.match(new RegExp(`[\\s\\S]{1,${MAX_REGEX_INPUT}}`, "g"))?.map((part) => part.replace(pattern, MASK)).join("") ?? out;
+	}
+	return out;
+}
+
+function maskValue(value: unknown, m: Masker, path: string[], depth: number): unknown {
+	// Too deep to look into: hidden whole, never passed on unmasked.
+	if (depth > 20) return value === null || typeof value !== "object" ? value : MASK;
+	if (typeof value === "string") return maskText(value, m, depth);
+	if (typeof value === "number" && m.patterns.some((pattern) => ((pattern.lastIndex = 0), pattern.test(String(value))))) return MASK;
 	if (Array.isArray(value)) return value.map((item) => maskValue(item, m, path, depth + 1));
 	if (value && typeof value === "object") {
 		const out: Record<string, unknown> = {};
@@ -118,14 +162,12 @@ export function maskResult(result: CallToolResult, masks: string[]): CallToolRes
 	if (masks.length === 0) return result;
 	const m = compile(masks);
 	const content = result.content.map((block) => {
-		if (block.type !== "text") return block;
-		const trimmed = block.text.trim();
-		if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-			try {
-				return { ...block, text: JSON.stringify(maskValue(JSON.parse(trimmed), m, [], 0)) };
-			} catch {}
+		if (block.type === "text") return { ...block, text: maskText(block.text, m, 0) };
+		// Embedded resources carry text too.
+		if (block.type === "resource" && typeof (block.resource as { text?: unknown }).text === "string") {
+			return { ...block, resource: { ...block.resource, text: maskText((block.resource as { text: string }).text, m, 0) } } as typeof block;
 		}
-		return { ...block, text: maskValue(block.text, m, [], 0) as string };
+		return block;
 	});
 	return { ...result, content, ...(result.structuredContent !== undefined ? { structuredContent: maskValue(result.structuredContent, m, [], 0) as Record<string, unknown> } : {}) };
 }
@@ -182,4 +224,9 @@ export function presentTool<T extends Pick<CatalogTool, "description" | "inputSc
 		if (Array.isArray(schema.required)) schema.required = (schema.required as string[]).filter((key) => !(key in settings.defaults));
 	}
 	return { ...tool, ...(settings.description !== undefined ? { description: settings.description } : {}), inputSchema: schema as T["inputSchema"] };
+}
+
+/** Error text with the same masks as results: an upstream error can quote what it was given. */
+export function maskMessage(message: string, masks: string[]): string {
+	return masks.length ? maskText(message, compile(masks), 0) : message;
 }

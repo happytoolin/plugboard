@@ -344,7 +344,7 @@ export class Builtin {
 			}
 			case "set_profile": {
 				const name = str(args.name);
-				const looser = looserProfile(config.profiles[name], args.settings, name, config);
+				const looser = looserProfile(config.profiles[name], args.settings, name, config, this.deps.catalog.tools());
 				return looser.length ? ask(`It ${looser.join(", and ")}.`) : run(config.profiles[name] ? "only tightens" : "a new profile changes no connection until one uses it");
 			}
 			case "sign_in":
@@ -542,7 +542,7 @@ export class Builtin {
 					if (!(key in args)) continue;
 					const value = args[key];
 					if (value === null) await this.plug(["unset", pattern, key, ...profile]);
-					else await this.plug(["set", pattern, key, typeof value === "string" ? value : JSON.stringify(value), ...profile]);
+					else await this.plug(["set", pattern, key, JSON.stringify(value), ...profile]);
 					done.push(value === null ? `${key} removed` : `${key} set`);
 				}
 				return `${pattern}${profile.length ? ` (profile ${args.profile})` : ""}: ${done.join(", ")}.`;

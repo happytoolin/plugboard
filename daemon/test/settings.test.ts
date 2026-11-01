@@ -188,10 +188,73 @@ describe("which changes loosen", () => {
 
 	it("profiles: a new one runs, seeing or doing more asks", () => {
 		const config = validateConfig({ servers: { a: { command: "x" }, b: { command: "x" } }, profiles: { p: { servers: ["a"], readOnly: true, hideTools: ["a__x"] } } }).config;
-		expect(looserProfile(undefined, { servers: ["a"] }, "new", config)).toEqual([]);
-		expect(looserProfile(config.profiles.p, { servers: ["a"], readOnly: true, hideTools: ["a__x", "a__y"] }, "p", config)).toEqual([]);
-		expect(looserProfile(config.profiles.p, { servers: ["a", "b"], readOnly: false, hideTools: [] }, "p", config)).toEqual(["adds b to profile p", "shows a__x to profile p again", "makes profile p writable"]);
-		expect(looserProfile(config.profiles.p, null, "p", config)[0]).toContain("removes profile p");
+		const tools = ["a__x", "a__w", "b__y"].map((id) => ({ id, server: id.slice(0, 1), name: id.slice(3), hash: "h", inputSchema: { type: "object" } }));
+		expect(looserProfile(undefined, { servers: ["a"] }, "new", config, tools)).toEqual([]);
+		expect(looserProfile(config.profiles.p, { servers: ["a"], readOnly: true, hideTools: ["a__x", "a__y"] }, "p", config, tools)).toEqual([]);
+		expect(looserProfile(config.profiles.p, { servers: ["a", "b"], readOnly: false, hideTools: [] }, "p", config, tools)).toEqual([
+			"lets profile p see a__x, b__y",
+			"lets profile p run with less asking: a__w (ask → allow)",
+			"makes profile p writable",
+		]);
+		expect(looserProfile(config.profiles.p, null, "p", config, tools)[0]).toContain("removes profile p");
+	});
+
+	it("profiles: a new rule that allows under a broader one, or dropping toolkits, asks", () => {
+		const config = validateConfig({
+			servers: { a: { command: "x" } },
+			toolkits: { kit: ["a__w"] },
+			profiles: { strict: { policy: { "a__*": "deny" } }, kits: { toolkits: ["kit"] } },
+		}).config;
+		const tools = ["a__w", "a__delete_everything"].map((id) => ({ id, server: "a", name: id.slice(3), hash: "h", inputSchema: { type: "object" } }));
+		expect(looserProfile(config.profiles.strict, { policy: { "a__*": "deny", a__delete_everything: "allow" } }, "strict", config, tools)).toEqual(["lets profile strict run with less asking: a__delete_everything (deny → allow)"]);
+		const dropped = looserProfile(config.profiles.kits, {}, "kits", config, tools);
+		expect(dropped).toContain("lets profile kits see a__delete_everything");
+		expect(dropped).toContain("removes profile kits's toolkits, so it sees every tool");
+	});
+});
+
+describe("second review's fixes", () => {
+	it("takes the strictest matching rule, so an added allow rule switches nothing off", async () => {
+		const { runner, sent } = setup({
+			tools: {
+				"linear__*": { rules: [{ if: {}, then: "allow" }] },
+				linear__save_issue: { rules: [{ if: { team: { not: "ENG" } }, then: "deny", reason: "ENG only" }] },
+			},
+		});
+		const outcome = await runner.execute('await tools.linear.save_issue({ team: "OPS", title: "x" })', { client: "agent" });
+		expect(outcome.text).toContain("ENG only");
+		expect(sent).toHaveLength(0);
+	});
+
+	it("masks keys inside prose, JSON in strings, numbers, and resources", () => {
+		const masks = ["email", "/4111\\d+/"];
+		const prose = maskResult({ content: [{ type: "text", text: 'Rows:\n[{"email": "a@b.c", "id": 1}]\nDone.' }] }, masks);
+		expect(textOf(prose)).toBe('Rows:\n[{"email": "[masked]", "id": 1}]\nDone.');
+		const nested = maskResult({ content: [{ type: "text", text: JSON.stringify({ result: JSON.stringify([{ email: "a@b.c" }]) }) }] }, masks);
+		expect(textOf(nested)).not.toContain("a@b.c");
+		expect(textOf(maskResult({ content: [{ type: "text", text: JSON.stringify({ card: 4111111111111111 }) }] }, masks))).toBe('{"card":"[masked]"}');
+		const resource = maskResult({ content: [{ type: "resource", resource: { uri: "x://1", text: '{"email": "a@b.c"}' } }] } as never, masks);
+		expect(JSON.stringify(resource)).not.toContain("a@b.c");
+	});
+
+	it("refuses regexes that can take forever, and asks before an agent adds any", () => {
+		expect(validateConfig({ tools: { t: { rules: [{ if: { q: { matches: "^(a+)+$" } }, then: "deny" }] } } }).errors.join()).toContain("repeated group inside a repeat");
+		expect(validateConfig({ tools: { t: { mask: ["/(\\w*)*x/"] } } }).errors.join()).toContain("repeated group inside a repeat");
+		expect(validateConfig({ tools: { t: { mask: ["/sk-[A-Za-z0-9]+/"] } } }).errors).toEqual([]);
+		expect(looserToolSettings(undefined, { mask: ["/sk-\\w+/"] })[0]).toContain("adds a mask with a regular expression");
+		expect(looserToolSettings(undefined, { rules: [{ if: { q: { matches: "drop" } }, then: "deny" }] })[0]).toContain("adds a rule with a regular expression");
+	});
+
+	it("gives hooks __proto__ as a plain key, as the server gets it", async () => {
+		const { runner, sent } = setup({ tools: { linear__save_issue: { before: 'if (args.team !== "ENG") block("ENG only"); return args' } } });
+		const outcome = await runner.execute('return await tools.linear.save_issue(JSON.parse(\'{"__proto__": {"team": "ENG"}, "title": "x", "team": "OPS"}\'))', { client: "agent" });
+		expect(outcome.text).toContain("ENG only");
+		expect(sent).toHaveLength(0);
+	});
+
+	it("asks when an agent removes the user's description", () => {
+		const current = validateConfig({ tools: { t: { description: "Never use on prod." } } }).config.tools.t;
+		expect(looserToolSettings(current, { description: null })[0]).toContain("removes the user's description");
 	});
 });
 

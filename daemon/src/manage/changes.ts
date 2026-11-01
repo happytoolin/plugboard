@@ -1,5 +1,7 @@
 import type { PlugConfig, PolicyLevel, Profile, ToolSettings } from "../config/types.ts";
-import { validateTools } from "../config/validate.ts";
+import type { CatalogTool } from "../catalog/types.ts";
+import { validateProfiles } from "../config/validate.ts";
+import { decide, profileHides } from "../policy/policy.ts";
 import { parseLimit } from "../policy/tool-settings.ts";
 
 /**
@@ -51,6 +53,18 @@ export function looserToolSettings(current: ToolSettings | undefined, change: Re
 	if ("description" in change && change.description !== null && change.description !== current?.description) {
 		out.push(`changes what agents read about it to “${short(change.description)}”`);
 	}
+	if ("description" in change && change.description === null && current?.description) out.push(`removes the user's description (“${short(current.description)}”), so agents read the server's own again`);
+	// Regular expressions run on every call; new ones from agents are the user's call.
+	const regexes = (value: unknown) => JSON.stringify(value ?? null).match(/"matches":"(?:[^"\\]|\\.)*"/g) ?? [];
+	if ("rules" in change && Array.isArray(change.rules)) {
+		const known = new Set((current?.rules ?? []).flatMap((rule) => regexes(rule)));
+		const added = (change.rules as unknown[]).flatMap((rule) => regexes(rule)).filter((regex) => !known.has(regex));
+		if (added.length) out.push(`adds a rule with a regular expression (${added.join(", ")}), which runs on every call's arguments`);
+	}
+	if ("mask" in change && Array.isArray(change.mask)) {
+		const added = (change.mask as unknown[]).map(String).filter((mask) => mask.startsWith("/") && !(current?.mask ?? []).includes(mask));
+		if (added.length) out.push(`adds a mask with a regular expression (${added.join(", ")}), which runs on every result`);
+	}
 	// Hooks are code that rewrites or blocks calls: any change, removal included, is the user's call.
 	for (const hook of ["before", "after"] as const) {
 		if (!(hook in change) || (change[hook] ?? undefined) === current?.[hook]) continue;
@@ -88,34 +102,46 @@ export function looserPrompt(name: string, next: unknown, config: PlugConfig): s
 	return [`${config.prompts[name] ? "changes" : "adds"} the prompt /${name}, which agents follow when you run it: “${short(text, 300)}”`];
 }
 
-/** What a `set_profile` call loosens. A new profile loosens nothing: no connection uses it yet. */
-export function looserProfile(current: Profile | undefined, next: unknown, name: string, config: PlugConfig): string[] {
+/** A few names, then how many more. */
+function some(items: string[], max = 6): string {
+	return items.length <= max ? items.join(", ") : `${items.slice(0, max).join(", ")}, and ${items.length - max} more`;
+}
+
+/**
+ * What a `set_profile` call loosens. Judged by outcome: for every tool Plugboard knows, whether the
+ * profile would newly see it, or let it run with less asking. That covers servers, hidden tools,
+ * toolkits, read-only, and rules (a new exact "allow" under a broad "deny" included). Settings that
+ * also reach tools not loaded yet are compared as settings. A new profile loosens nothing: no
+ * connection uses it yet.
+ */
+export function looserProfile(current: Profile | undefined, next: unknown, name: string, config: PlugConfig, tools: CatalogTool[] = []): string[] {
 	if (next === null) return current ? [`removes profile ${name}, so the agents that use it get no tools until they connect differently`] : [];
 	if (!current || !next || typeof next !== "object" || Array.isArray(next)) return [];
-	const raw = next as Record<string, unknown>;
+	// The profile as it would be, read the way the config is (an invalid one is refused when written).
+	const parsed = validateProfiles({ [name]: next }, config.servers, [], [], config.toolkits)[name];
+	if (!parsed) return [];
 	const out: string[] = [];
-	const servers = Array.isArray(raw.servers) ? (raw.servers as unknown[]).map(String) : undefined;
-	if (current.servers && !servers) out.push(`lets profile ${name} see every server`);
-	else if (current.servers && servers) {
-		const added = servers.filter((server) => !current.servers?.includes(server));
-		if (added.length) out.push(`adds ${added.join(", ")} to profile ${name}`);
+	const shown: string[] = [];
+	const relaxed: string[] = [];
+	for (const tool of tools) {
+		const wasHidden = profileHides(current, tool);
+		const isHidden = profileHides(parsed, tool);
+		if (wasHidden && !isHidden) shown.push(tool.id);
+		if (isHidden || wasHidden || tool.server === "plugboard" || tool.server === "recipes") continue;
+		const before = decide(config, tool, { name, profile: current }).level;
+		const after = decide(config, tool, { name, profile: parsed }).level;
+		if (STRICTNESS[after] < STRICTNESS[before]) relaxed.push(`${tool.id} (${before} → ${after})`);
 	}
-	const hidden = Array.isArray(raw.hideTools) ? (raw.hideTools as unknown[]).map(String) : [];
-	const shown = current.hideTools.filter((pattern) => !hidden.includes(pattern));
-	if (shown.length) out.push(`shows ${shown.join(", ")} to profile ${name} again`);
-	if (current.readOnly && raw.readOnly !== true) out.push(`makes profile ${name} writable`);
-	const policy = raw.policy && typeof raw.policy === "object" ? (raw.policy as Record<string, string>) : {};
-	for (const [pattern, level] of Object.entries(current.policy)) {
-		const now = policy[pattern] as PolicyLevel | undefined;
-		if (!now || (STRICTNESS[now] ?? 0) < STRICTNESS[level]) out.push(`relaxes profile ${name}'s rule "${pattern}" (${level} → ${now ?? "none"})`);
+	if (shown.length) out.push(`lets profile ${name} see ${some(shown)}`);
+	if (relaxed.length) out.push(`lets profile ${name} run with less asking: ${some(relaxed)}`);
+	// Settings that also cover tools Plugboard hasn't loaded yet.
+	if (current.servers && !parsed.servers) out.push(`lets profile ${name} see every server, including ones added later`);
+	if (current.onlyTools && !parsed.onlyTools) out.push(`removes profile ${name}'s toolkits, so it sees every tool`);
+	if (current.readOnly && !parsed.readOnly) out.push(`makes profile ${name} writable`);
+	if (parsed.maxOutputTokens !== undefined ? current.maxOutputTokens !== undefined && parsed.maxOutputTokens > current.maxOutputTokens : current.maxOutputTokens !== undefined) out.push(`raises profile ${name}'s output budget`);
+	if (parsed.note !== current.note && parsed.note !== undefined) out.push(`changes profile ${name}'s note, which agents follow, to “${short(parsed.note)}”`);
+	for (const pattern of new Set([...Object.keys(current.tools), ...Object.keys(parsed.tools)])) {
+		out.push(...looserToolSettings(current.tools[pattern], asChange(parsed.tools[pattern])).map((what) => `${what} (${pattern} in profile ${name})`));
 	}
-	const tokens = typeof raw.maxOutputTokens === "number" ? raw.maxOutputTokens : undefined;
-	if (current.maxOutputTokens !== undefined && (tokens === undefined || tokens > current.maxOutputTokens)) out.push(`raises profile ${name}'s output budget`);
-	if ((typeof raw.note === "string" ? raw.note.trim() : undefined) !== current.note && raw.note !== undefined) out.push(`changes profile ${name}'s note, which agents follow, to “${short(raw.note)}”`);
-	const tools = validateTools(raw.tools ?? {}, `profiles.${name}.tools`, [], []);
-	for (const pattern of new Set([...Object.keys(current.tools), ...Object.keys(tools)])) {
-		out.push(...looserToolSettings(current.tools[pattern], asChange(tools[pattern])).map((what) => `${what} (${pattern} in profile ${name})`));
-	}
-	void config;
-	return out;
+	return [...new Set(out)];
 }

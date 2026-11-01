@@ -34,8 +34,9 @@ export class HookFailed extends Error {
 
 /** Run one hook. `undefined` means "unchanged". */
 export async function runHook(code: string, from: string, input: { args: unknown; result?: unknown }, kind: "before" | "after", signal?: AbortSignal): Promise<unknown> {
-	// One line of setup before the hook, so its line numbers are off by one at most.
-	const setup = `const block = (reason) => { throw new Error(${JSON.stringify(BLOCK)} + String(reason ?? "no reason given")); }; const args = ${JSON.stringify(input.args ?? {})};${kind === "after" ? ` const result = ${JSON.stringify(input.result ?? null)};` : ""}`;
+	// One line of setup before the hook, so its line numbers are off by one at most. The values are
+	// parsed, not written as object literals, where a "__proto__" key would set the prototype instead.
+	const setup = `const block = (reason) => { throw new Error(${JSON.stringify(BLOCK)} + String(reason ?? "no reason given")); }; const args = JSON.parse(${JSON.stringify(JSON.stringify(input.args ?? {}))});${kind === "after" ? ` const result = JSON.parse(${JSON.stringify(JSON.stringify(input.result ?? null))});` : ""}`;
 	const sandbox = createSandbox({ tools: [], globals: [], timeoutMs: TIMEOUT_MS, memoryLimitBytes: MEMORY });
 	try {
 		const outcome = await sandbox.execute(`${setup} return await (async () => {\n${code}\n})();`, { ...(signal ? { signal } : {}), store: {} });

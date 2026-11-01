@@ -126,9 +126,15 @@ apply after them, and an agent changing a hook always asks you first.
 - **Your own prompts** show in agents as slash commands (`/mcp__plugboard__triage` in Claude Code):
   `plug prompt set triage '{"text": "Look at {{service}}\'s errors in the last hour.", "arguments": [{"name": "service", "required": true}]}'`.
 - **Event commands** run when an approval is waiting, a server goes down or comes back, or an agent
-  proposes something: `plug event set approval.waiting 'osascript -e "display notification \"$PLUG_MESSAGE\" with title \"Plugboard\""'`,
-  then `plug event test approval.waiting`. The command gets the event as JSON on stdin, and
-  `$PLUG_EVENT`, `$PLUG_SERVER`, `$PLUG_TOOL`, `$PLUG_CLIENT`, `$PLUG_MESSAGE`. Only you set these.
+  proposes something, then `plug event test approval.waiting` tries it:
+
+  ```sh
+  plug event set approval.waiting 'osascript -e "on run argv" -e "display notification (item 1 of argv) with title \"Plugboard\"" -e "end run" "$PLUG_MESSAGE"'
+  ```
+
+  The command gets the event as JSON on stdin, and `$PLUG_EVENT`, `$PLUG_SERVER`, `$PLUG_TOOL`,
+  `$PLUG_CLIENT`, `$PLUG_MESSAGE`. Treat those as untrusted text (an agent's name, a server's error):
+  pass them as arguments, never paste them into script source. Only you set these.
 
 ## Agents can configure Plugboard
 

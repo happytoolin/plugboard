@@ -98,6 +98,31 @@ describe("what a profile sees and may call", () => {
 		expect((await runner.execute("return (await tools.vercel.list_projects({})).items.length", { client: "agent" })).text).toContain("100");
 	});
 
+	it("never names a hidden tool, even as a guess", () => {
+		const { runner, scope } = setup();
+		const described = runner.describe(["vercel__delete"], scope("codex"));
+		expect(described).toContain("Unknown tool vercel__delete");
+		expect(described).not.toContain("vercel__delete_project");
+	});
+
+	it("keeps a hidden recipe out of scripts", async () => {
+		const { runner, catalog, config } = setup();
+		const dir = await mkdtemp(join(tmpdir(), "plug-profile-recipes-"));
+		const { Improvements } = await import("../src/improve/store.ts");
+		const improvements = new Improvements(join(dir, "improvements.json"));
+		const lookup = { exists: (id: string) => catalog.get(id) !== undefined, hash: () => undefined };
+		const recipe = await improvements.propose({ kind: "recipe", name: "wipe", description: "d", code: "return await tools.vercel__list_projects({})" }, "a", lookup);
+		await improvements.approve(recipe.id, lookup);
+		const db = openStateDb(":memory:");
+		const withRecipes = new CodeRunner({ catalog, pool: { get: () => ({ callTool: async () => json({ ok: 1 }) }) } as unknown as UpstreamPool, config: () => config, log: new ExecutionLog(db), shapes: new ShapeStore(db), improvements });
+		const hidden: Scope = { name: "nowipe", profile: { ...(config.profiles.codex as Scope["profile"]), hideTools: ["recipes__wipe"] } };
+		expect((await withRecipes.execute("return await recipes.wipe({})", { client: "agent" })).ok).toBe(true);
+		const outcome = await withRecipes.execute("return await recipes.wipe({})", { client: "agent", scope: hidden });
+		expect(outcome.ok).toBe(false);
+		await rm(dir, { recursive: true, force: true });
+		void runner;
+	});
+
 	it("asks before a write on a read-only profile, and uses its output budget", async () => {
 		const { runner, scope } = setup();
 		const write = await runner.execute("return await tools.linear.save_issue({})", { client: "agent", scope: scope("desktop") });

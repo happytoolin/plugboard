@@ -37,9 +37,12 @@ export function fireEvent(config: PlugConfig, name: EventName, data: EventData, 
 	try {
 		const proc = run(["/bin/sh", "-c", command], { env, stdin: new Blob([payload]), stdout: "pipe", stderr: "pipe" });
 		const timer = setTimeout(() => proc.kill(), TIMEOUT_MS);
+		// Both pipes are read as the command runs: a full pipe would block it until the timeout.
+		const output = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
 		return proc.exited.then(async (code) => {
 			clearTimeout(timer);
-			const err = (await new Response(proc.stderr).text()).trim();
+			const [out, err] = (await output).map((text) => text.trim()) as [string, string];
+			if (out) console.error(`[events] ${name}: ${out.slice(0, 500)}`);
 			if (code !== 0) console.error(`[events] ${name}: the command exited with ${code}${err ? `: ${err.slice(0, 300)}` : ""}`);
 			emitEvent("plugboard.event_command", { event: name, exitCode: code, ...(data.server ? { [PB.server]: data.server } : {}) }, code === 0 ? "info" : "warn");
 			return code;
@@ -72,5 +75,5 @@ export class HealthEvents {
 export function renderPrompt(text: string, declared: { name: string; required: boolean }[], given: Record<string, string> = {}): string {
 	const missing = declared.filter((arg) => arg.required && !given[arg.name]?.trim()).map((arg) => arg.name);
 	if (missing.length) throw new Error(`This prompt needs ${missing.join(", ")}`);
-	return text.replace(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g, (_, name: string) => given[name] ?? "");
+	return text.replace(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g, (_, name: string) => (Object.hasOwn(given, name) ? String(given[name]) : ""));
 }

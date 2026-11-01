@@ -86,7 +86,8 @@ final class Store {
 	/// The policy for tools no rule names: auto, allow, ask, or deny.
 	private(set) var policyDefault = "auto"
 	/// Whether agents may change Plugboard's settings: open, ask, or locked. Set only here, in the app.
-	private(set) var agentChanges = "open"
+	/// Nil until the daemon has said: the switch waits, so a change can't be judged against a guess.
+	private(set) var agentChanges: String?
 	/// Servers with a browser sign-in in progress.
 	private(set) var signingIn: Set<String> = []
 	private(set) var refreshing = false
@@ -469,9 +470,9 @@ final class Store {
 	/// Change whether agents may change settings. Loosening it (locked to ask, ask to open) first asks
 	/// for Touch ID or the Mac's password, so it takes the person at the Mac, not a script.
 	func setAgentChanges(_ mode: String) async {
-		guard mode != agentChanges, let client else { return }
+		guard let current = agentChanges, mode != current, let client else { return }
 		let strictness = ["open": 0, "ask": 1, "locked": 2]
-		if (strictness[mode] ?? 0) < (strictness[agentChanges] ?? 0) {
+		if (strictness[mode] ?? 0) < (strictness[current] ?? 2) {
 			let context = LAContext()
 			do {
 				let reason = mode == "open" ? "let agents change Plugboard’s settings again" : "let agents ask to change Plugboard’s settings"
