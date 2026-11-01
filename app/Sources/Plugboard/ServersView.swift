@@ -12,34 +12,34 @@ struct ServersView: View {
 		return name
 	}
 
+	// No NavigationStack here: one nested in the window's split view draws a toolbar background of its
+	// own, which doesn't line up with the sidebar. The window's toolbar takes the title and the buttons.
 	var body: some View {
-		NavigationStack {
-			ZStack {
-				if store.servers.isEmpty {
-					ContentUnavailableView {
-						Label("No servers yet", systemImage: "server.rack")
-					} description: {
-						Text("Add one, or import the ones your agents use.")
-					} actions: {
-						Button("Import from Agents") { store.sheet = .importServers }
-						Button("Add Server") { store.sheet = .addServer }.buttonStyle(.borderedProminent)
-					}
-				} else if let name = open {
-					// On top, so it fades in over the list and out to reveal it: one of the two is always
-					// opaque underneath, and the change never shows through to an empty window.
-					ServerDetailView(name: name)
-						.id(name)
-						.zIndex(1)
-						.transition(.opacity)
-				} else {
-					list.transition(.identity)
+		ZStack {
+			if store.servers.isEmpty {
+				ContentUnavailableView {
+					Label("No servers yet", systemImage: "server.rack")
+				} description: {
+					Text("Add one, or import the ones your agents use.")
+				} actions: {
+					Button("Import from Agents") { store.sheet = .importServers }
+					Button("Add Server") { store.sheet = .addServer }.buttonStyle(.borderedProminent)
 				}
+			} else if let name = open {
+				// On top, so it fades in over the list and out to reveal it: one of the two is always
+				// opaque underneath, and the change never shows through to an empty window.
+				ServerDetailView(name: name)
+					.id(name)
+					.zIndex(1)
+					.transition(.opacity)
+			} else {
+				list.transition(.identity)
 			}
-			.animation(Motion.page, value: open)
-			.navigationTitle(open ?? "Servers")
-			.toolbar { toolbar }
-			.onExitCommand(perform: open == nil ? nil : { close() })
 		}
+		.animation(Motion.page, value: open)
+		.navigationTitle(open ?? "Servers")
+		.toolbar { toolbar }
+		.onExitCommand(perform: open == nil ? nil : { close() })
 		// A removed server's page closes.
 		.onChange(of: store.servers) { if store.selectedServer != nil, open == nil { store.selectedServer = nil } }
 	}
