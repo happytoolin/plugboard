@@ -160,13 +160,32 @@ struct LogoTile: View {
 }
 
 extension View {
-	/// The toolbar edge System Settings has on macOS 26+: the system's hard scroll edge effect, a
-	/// blurred bar behind the toolbar that shows only while content is under it, so a page at the
-	/// top stays flat. The system draws it; this only picks the style. Put it on the scroll view.
-	@ViewBuilder func blurUnderToolbar() -> some View {
-		if #available(macOS 26, *) { scrollEdgeEffectStyle(.hard, for: .top) } else { self }
-	}
+	/// The toolbar edge System Settings has on macOS 26+: flat while the page is at the top, and the
+	/// toolbar's blurred bar, with its hairline, once the page scrolls under it. On macOS 26 the
+	/// toolbar's background is that bar. AppKit shows it only while one of its own scroll views is
+	/// scrolled, but SwiftUI's scroll views and forms aren't AppKit's, so it would stay on at the top.
+	/// This shows it from the page's scroll position instead. Put it on the scroll view.
+	func blurUnderToolbar() -> some View { modifier(BlurUnderToolbar()) }
+}
 
+private struct BlurUnderToolbar: ViewModifier {
+	@State private var scrolled = false
+
+	func body(content: Content) -> some View {
+		if #available(macOS 26, *) {
+			content
+				.scrollEdgeEffectStyle(.hard, for: .top)
+				.onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 0.5 } action: { _, now in
+					scrolled = now
+				}
+				.toolbarBackgroundVisibility(scrolled ? .visible : .hidden, for: .windowToolbar)
+		} else {
+			content
+		}
+	}
+}
+
+extension View {
 	/// The rounded square every icon in the app shares, with a hairline edge.
 	func iconShape(_ size: CGFloat) -> some View {
 		frame(width: size, height: size)
