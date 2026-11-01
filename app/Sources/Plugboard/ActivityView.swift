@@ -261,81 +261,6 @@ struct RunDetail: View {
 
 /// Code or JSON in a scrolling box. Long text shows its first 20,000 characters, with Show All
 /// (up to 500,000) and Copy (all of it): laying out megabytes in one Text stalls the window.
-/// Code or JSON in a scrolling box, in Xcode's colors (see Highlight), with a copy button on hover.
-/// Long text shows its first 20,000 characters, with Show All (up to 500,000) and Copy All: laying
-/// out megabytes in one Text stalls the window.
-struct CodeBlock: View {
-	let text: String
-	/// What the text is; nil means JSON when it looks like JSON, else plain.
-	var language: Highlight.Language?
-	var maxHeight: CGFloat = 220
-	@State private var showAll = false
-	@State private var hovering = false
-	@State private var copied = false
-
-	private static let preview = 20_000
-	private static let most = 500_000
-
-	var body: some View {
-		let long = text.utf8.count > Self.preview
-		VStack(alignment: .leading, spacing: 4) {
-			ScrollView(.vertical) {
-				Text(content(upTo: showAll ? Self.most : Self.preview))
-					.font(.system(.callout, design: .monospaced))
-					.textSelection(.enabled)
-					.frame(maxWidth: .infinity, alignment: .leading)
-					.padding(10)
-			}
-			.frame(maxHeight: showAll ? maxHeight * 2 : maxHeight)
-			.fixedSize(horizontal: false, vertical: true)
-			.background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
-			.overlay(alignment: .topTrailing) {
-				if hovering {
-					Button {
-						copy(text)
-						copied = true
-						Task {
-							try? await Task.sleep(for: .seconds(1.5))
-							copied = false
-						}
-					} label: {
-						Image(systemName: copied ? "checkmark" : "doc.on.doc")
-							.contentTransition(.symbolEffect(.replace))
-							.frame(width: 22, height: 22)
-					}
-					.buttonStyle(.borderless)
-					.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
-					.padding(6)
-					.help("Copy")
-					.transition(.opacity)
-				}
-			}
-			.onHover { inside in withAnimation(Motion.quick) { hovering = inside } }
-			if long {
-				HStack(spacing: 12) {
-					Button(showAll ? "Show Less" : "Show All") { showAll.toggle() }
-					Button("Copy All") { copy(text) }
-				}
-				.buttonStyle(.link)
-				.font(.caption)
-			}
-		}
-	}
-
-	/// The first `limit` characters in color, then how much is left out, in gray (not colored as code).
-	private func content(upTo limit: Int) -> AttributedString {
-		let language = self.language ?? Highlight.guess(text)
-		guard text.utf8.count > limit, let end = text.index(text.startIndex, offsetBy: limit, limitedBy: text.endIndex), end < text.endIndex else {
-			return Highlight.attributed(text, as: language)
-		}
-		var shown = Highlight.attributed(String(text[..<end]), as: language)
-		var more = AttributedString("… (\(ByteCountFormatter.string(fromByteCount: Int64(text.utf8.count - text[..<end].utf8.count), countStyle: .file)) more)")
-		more.foregroundColor = .secondary
-		shown.append(more)
-		return shown
-	}
-}
-
 // MARK: - The trace tree
 
 /// One row of the tree: a span, an event, or a fold of repeated spans. Every row has an id of its
@@ -488,19 +413,69 @@ final class TraceTree {
 /// How far a row at this depth is indented. Capped, so a deep chain stays on screen.
 private func indent(_ depth: Int) -> CGFloat { CGFloat(min(depth, 12)) * 18 }
 
+/// One line of the steps as shown: a row of the tree at its depth, or an opened step's detail.
+struct TraceLine: Identifiable {
+	enum Content {
+		case item(TraceItem)
+		case detail(Trace.Span)
+	}
+
+	let id: String
+	let content: Content
+	let depth: Int
+}
+
+extension TraceTree {
+	/// The lines on screen, in order, given which steps are open: an open step's detail and children
+	/// follow it. Walked without recursion, so a deep open chain is fine.
+	func lines(expanded: Set<String>) -> [TraceLine] {
+		var out: [TraceLine] = []
+		var stack: [(TraceItem, Int)] = roots.reversed().map { ($0, 0) }
+		while let (item, depth) = stack.popLast() {
+			out.append(TraceLine(id: item.id, content: .item(item), depth: depth))
+			guard case let .span(node) = item, expanded.contains(node.span.id) else { continue }
+			if Self.hasDetail(node.span) { out.append(TraceLine(id: "detail-\(node.span.id)", content: .detail(node.span), depth: depth + 1)) }
+			stack.append(contentsOf: node.items.reversed().map { ($0, depth + 1) })
+		}
+		return out
+	}
+
+	/// A step with something to show when opened: why it failed, or what went in and came out.
+	static func hasDetail(_ span: Trace.Span) -> Bool {
+		span.failed || span.attributes?["gen_ai.tool.call.arguments"] != nil || span.attributes?["gen_ai.tool.call.result"] != nil
+	}
+}
+
+/// The steps of a run. The tree is flattened into the lines on screen, and past 15 lines they go in
+/// a lazy list of their own height: only the lines in view are made, so a trace of 30,000 steps
+/// opens and scrolls like a short one, all of it reachable.
 struct TraceOutline: View {
 	let trace: Trace
 	let showAll: Bool
 	@State private var tree: TraceTree?
 	@State private var expanded: Set<String> = []
 
+	/// Up to this many lines the steps take their own height; past it, a scrolling box.
+	private static let inline = 15
+
 	var body: some View {
-		VStack(alignment: .leading, spacing: 2) {
+		Group {
 			if let tree {
-				if tree.roots.isEmpty {
+				let lines = tree.lines(expanded: expanded)
+				if lines.isEmpty {
 					Text("No steps recorded.").font(.callout).foregroundStyle(.secondary)
+				} else if lines.count <= Self.inline {
+					VStack(alignment: .leading, spacing: 2) {
+						ForEach(lines) { TraceLineView(line: $0, start: tree.start, total: tree.total, expanded: $expanded) }
+					}
+				} else {
+					ScrollView {
+						LazyVStack(alignment: .leading, spacing: 2) {
+							ForEach(lines) { TraceLineView(line: $0, start: tree.start, total: tree.total, expanded: $expanded) }
+						}
+					}
+					.frame(height: 480)
 				}
-				TraceRows(items: tree.roots, depth: 0, start: tree.start, total: tree.total, expanded: $expanded)
 			} else {
 				ProgressView().controlSize(.small)
 			}
@@ -517,50 +492,23 @@ struct TraceOutline: View {
 	}
 }
 
-/// One level of the tree: its first 50 rows, then more on request, so a script that made
-/// thousands of different calls doesn't lay out thousands of rows when it opens.
-private struct TraceRows: View {
-	let items: [TraceItem]
-	let depth: Int
-	let start: Double
-	let total: Double
-	@Binding var expanded: Set<String>
-	@State private var shown = 50
-
-	var body: some View {
-		ForEach(items.prefix(shown)) { item in
-			TraceItemView(item: item, depth: depth, start: start, total: total, expanded: $expanded)
-		}
-		if items.count > shown {
-			let rest = items.count - shown
-			Button(rest > 500 ? "Show 500 More of \(rest.formatted())" : "Show \(rest.formatted()) More") { shown += 500 }
-				.buttonStyle(.link)
-				.font(.callout)
-				.padding(.leading, indent(depth) + 18)
-				.padding(.vertical, 2)
-		}
-	}
-}
-
-private struct TraceItemView: View {
+/// One line of the steps: a step, an event, a fold of repeats, or an opened step's detail.
+private struct TraceLineView: View {
 	@Environment(Store.self) private var store
-	let item: TraceItem
-	let depth: Int
+	let line: TraceLine
 	let start: Double
 	let total: Double
 	@Binding var expanded: Set<String>
 
 	var body: some View {
-		switch item {
-		case let .span(node):
+		switch line.content {
+		case let .detail(span):
+			SpanDetail(span: span).padding(.leading, indent(line.depth) + 18).padding(.vertical, 4)
+		case let .item(.span(node)):
 			spanRow(node)
-			if expanded.contains(node.span.id) {
-				if hasDetail(node.span) { SpanDetail(span: node.span).padding(.leading, indent(depth + 1) + 18).padding(.vertical, 4) }
-				TraceRows(items: node.items, depth: depth + 1, start: start, total: total, expanded: $expanded)
-			}
-		case let .event(_, event):
-			EventRow(event: event).padding(.leading, indent(depth) + 18)
-		case let .more(_, count, sample, durations):
+		case let .item(.event(_, event)):
+			EventRow(event: event).padding(.leading, indent(line.depth) + 18)
+		case let .item(.more(_, count, sample, durations)):
 			HStack(spacing: 8) {
 				Image(systemName: "ellipsis").foregroundStyle(.tertiary).frame(width: 12)
 				Text("\(count.formatted()) more \(callName(sample))").foregroundStyle(.secondary).lineLimit(1)
@@ -571,20 +519,16 @@ private struct TraceItemView: View {
 				}
 			}
 			.font(.callout)
-			.padding(.leading, indent(depth))
+			.padding(.leading, indent(line.depth))
 			.padding(.vertical, 2)
-		case let .moreEvents(_, count, _):
+		case let .item(.moreEvents(_, count, _)):
 			HStack(spacing: 6) {
 				Image(systemName: "ellipsis").foregroundStyle(.tertiary).font(.caption)
 				Text("\(count.formatted()) more of the same").font(.caption).foregroundStyle(.secondary)
 			}
-			.padding(.leading, indent(depth) + 18)
+			.padding(.leading, indent(line.depth) + 18)
 			.padding(.vertical, 1)
 		}
-	}
-
-	private func hasDetail(_ span: Trace.Span) -> Bool {
-		span.failed || span.attributes?["gen_ai.tool.call.arguments"] != nil || span.attributes?["gen_ai.tool.call.result"] != nil
 	}
 
 	private func callName(_ span: Trace.Span) -> String {
@@ -594,7 +538,8 @@ private struct TraceItemView: View {
 
 	private func spanRow(_ node: SpanNode) -> some View {
 		let span = node.span
-		let openable = !node.items.isEmpty || hasDetail(span)
+		let depth = line.depth
+		let openable = !node.items.isEmpty || TraceTree.hasDetail(span)
 		let isOpen = expanded.contains(span.id)
 		let duration = span.duration_us ?? 0
 		return Button {

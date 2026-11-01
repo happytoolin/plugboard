@@ -141,6 +141,11 @@ enum Highlight {
 
 	/// Xcode's default colors, light and dark, so code reads the way it does there.
 	private static func color(_ kind: Kind) -> Color? {
+		nsColor(kind).map { Color(nsColor: $0) }
+	}
+
+	/// The same colors for AppKit, which follow light and dark mode as they draw.
+	static func nsColor(_ kind: Kind) -> NSColor? {
 		switch kind {
 		case .plain: nil
 		case .keyword: Palette.keyword
@@ -160,14 +165,33 @@ enum Highlight {
 		static let function = dynamic(light: 0x326D74, dark: 0x67B7A4)
 		static let property = dynamic(light: 0x6C36A9, dark: 0xA167E6)
 
-		static func dynamic(light: Int, dark: Int) -> Color {
+		static func dynamic(light: Int, dark: Int) -> NSColor {
 			func rgb(_ hex: Int) -> NSColor {
 				NSColor(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
 			}
-			return Color(nsColor: NSColor(name: nil) { appearance in
+			return NSColor(name: nil) { appearance in
 				appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? rgb(dark) : rgb(light)
-			})
+			}
 		}
+	}
+
+	/// The colored stretches of the text as UTF-16 ranges, for a text view; plain text is left out.
+	/// Pure, so it can run off the main thread; past 1 MB the text stays plain.
+	static func ranges(_ text: String, as language: Language) -> [ColoredRange] {
+		guard language != .plain, text.utf8.count <= 1_000_000 else { return [] }
+		var out: [ColoredRange] = []
+		var location = 0
+		for (piece, kind) in tokens(text, as: language) {
+			let length = piece.utf16.count
+			if kind != .plain { out.append(ColoredRange(range: NSRange(location: location, length: length), kind: kind)) }
+			location += length
+		}
+		return out
+	}
+
+	struct ColoredRange: Sendable, Equatable {
+		let range: NSRange
+		let kind: Kind
 	}
 
 	// MARK: Cache

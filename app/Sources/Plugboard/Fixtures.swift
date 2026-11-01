@@ -4,7 +4,11 @@ import AppKit
 /// strangeness real setups rarely reach, instead of talking to the daemon: hundreds of servers with
 /// odd names, a server with thousands of tools, runs with huge scripts and thousands of calls, and
 /// traces that are huge, deep, or broken. The data goes through the app's own decoding, as JSON.
-/// With `PLUGBOARD_SNAPSHOT=<dir>` and `PLUGBOARD_BENCH=1`, each page is timed and saved.
+/// With `PLUGBOARD_SNAPSHOT=<dir>` and `PLUGBOARD_BENCH=1`, each page is timed and saved, and memory is
+/// reported. `PLUGBOARD_BENCH_FOCUS=<page>` then visits one page again and again
+/// (`PLUGBOARD_BENCH_VISITS`, 30 by default) to find leaks; `PLUGBOARD_BENCH_HOLD=1` keeps the app open
+/// a minute after, for heap or leaks. `PLUGBOARD_EXPAND=1|2|3` opens the first run, its first step,
+/// or its code.
 enum Fixtures {
 	/// Everything a stress run puts in the store.
 	struct Load {
@@ -238,10 +242,13 @@ enum Fixtures {
 			say("bench \(label): first \(milliseconds(first)) ms, settled \(milliseconds(settled)) ms")
 			Snapshot.capture(window, to: dir.appending(path: "\(label).png"))
 		}
+		say("bench memory before focus: \(residentMegabytes()) MB")
 		// PLUGBOARD_BENCH_FOCUS=<label> goes back and forth to one page, for sampling.
 		if let focus = ProcessInfo.processInfo.environment["PLUGBOARD_BENCH_FOCUS"], let place = places.first(where: { $0.0 == focus })?.1 {
 			var times: [Double] = []
-			for _ in 0..<30 {
+			let visits = Int(ProcessInfo.processInfo.environment["PLUGBOARD_BENCH_VISITS"] ?? "") ?? 30
+			for visit in 0..<visits {
+				if visit % 30 == 29 { say("bench after \(visit + 1) visits: \(residentMegabytes()) MB") }
 				// Back to the run loop between visits, so its autorelease pool drains as it would in use.
 				try? await Task.sleep(for: .milliseconds(50))
 				store.go(to: Place(page: .agents))
@@ -261,6 +268,11 @@ enum Fixtures {
 			Snapshot.capture(panel, to: dir.appending(path: "approval-panel.png"))
 		}
 		say("bench memory: \(residentMegabytes()) MB")
+		// Then as the system would under pressure: freed memory goes back, and what stays is in use.
+		try? await Task.sleep(for: .seconds(2))
+		malloc_zone_pressure_relief(nil, 0)
+		say("bench memory after relief: \(residentMegabytes()) MB")
+		if ProcessInfo.processInfo.environment["PLUGBOARD_BENCH_HOLD"] != nil { try? await Task.sleep(for: .seconds(60)) } // PLUGBOARD_BENCH_HOLD: a minute to run heap or leaks on it
 	}
 
 	/// A line on stderr, which isn't buffered, so a run that hangs still shows how far it got.
@@ -272,12 +284,15 @@ enum Fixtures {
 		String(format: "%.1f", Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15)
 	}
 
-	private static func residentMegabytes() -> Int {
-		var info = mach_task_basic_info()
-		var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
+	/// The app's memory footprint, as Activity Monitor shows it (resident size also counts pages the
+	/// allocator keeps after objects are freed, so it only ever grows), and the code views alive.
+	private static func residentMegabytes() -> String {
+		var info = task_vm_info_data_t()
+		var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
 		let result = withUnsafeMutablePointer(to: &info) {
-			$0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count) }
+			$0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
 		}
-		return result == KERN_SUCCESS ? Int(info.resident_size) / 1_048_576 : -1
+		let footprint = result == KERN_SUCCESS ? Int(info.phys_footprint) / 1_048_576 : -1
+		return "\(footprint) (code views alive: \(CodeView.CodeTextView.alive))"
 	}
 }
