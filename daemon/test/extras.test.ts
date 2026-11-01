@@ -43,6 +43,26 @@ function setup() {
 	return { runner, catalog, config: loaded.config };
 }
 
+describe("the activity log", () => {
+	it("pages back through older runs and counts a day for the overview", () => {
+		const log = new ExecutionLog(openStateDb(":memory:"));
+		const since = Date.now() - 4 * 3_600_000;
+		const run = (id: string, at: number, client: string, calls: { id: string; ok: boolean; ms: number }[], ok = true) =>
+			log.add({ id, kind: "execute", client, code: "x", ok, calls, startedAt: since + at, durationMs: 1, outputPreview: "" });
+		run("a", 0, "claude-code", [{ id: "dd__logs", ok: true, ms: 900 }, { id: "dd__logs", ok: false, ms: 1100 }]);
+		run("b", 3_600_000 + 5, "claude-code", [{ id: "vc__get", ok: true, ms: 5000 }]);
+		run("c", 7_200_000 + 5, "cli", [{ id: "ln__list", ok: true, ms: 20 }], false);
+		run("old", -5, "cli", [{ id: "vc__get", ok: true, ms: 1 }]);
+		expect(log.recent(2).map((r) => r.id)).toEqual(["c", "b"]);
+		expect(log.recent(2, since + 3_600_000 + 5).map((r) => r.id)).toEqual(["a", "old"]);
+		const stats = log.stats(since, since + 3 * 3_600_000);
+		expect(stats).toMatchObject({ runs: 3, failedRuns: 1, calls: 4, failedCalls: 1, hourly: [1, 1, 1] });
+		expect(stats.agents).toEqual([{ client: "claude-code", runs: 2 }, { client: "cli", runs: 1 }]);
+		// vc__get is slower, but called once: a tool called twice ranks first.
+		expect(stats.slowest).toEqual({ tool: "dd__logs", avgMs: 1000, calls: 2 });
+	});
+});
+
 describe("toolkits", () => {
 	it("limit a profile to their tools, across servers", () => {
 		const { config, catalog } = setup();

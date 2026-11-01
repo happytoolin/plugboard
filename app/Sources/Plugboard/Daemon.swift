@@ -118,6 +118,8 @@ struct Execution: Decodable, Identifiable, Sendable, Equatable {
 	let lines: Int
 	let failedCalls: Int
 	let callGroups: [CallGroup]
+	/// The line under the run on the Activity timeline (see `detail(of:)`).
+	let timelineDetail: String?
 
 	struct Call: Decodable, Sendable, Equatable {
 		/// The tool id, for example linear__list_issues.
@@ -155,6 +157,7 @@ struct Execution: Decodable, Identifiable, Sendable, Equatable {
 		lines = code.utf8.reduce(1) { $1 == 10 ? $0 + 1 : $0 }
 		failedCalls = calls.reduce(0) { $1.ok ? $0 : $0 + 1 }
 		callGroups = Self.groups(calls)
+		timelineDetail = Self.detail(error: error, failedCalls: failedCalls, calls: calls.count, kind: kind, code: code, summary: summary, callGroups: callGroups)
 	}
 
 	/// The script's first meaningful line, short enough for one row. Stops at the first line rather

@@ -269,7 +269,9 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			knownServer(name);
 			return reviewServer(ctx.currentConfig(), name, ctx.catalog.tools(name));
 		})
-		.get("/api/log", ({ url }) => ctx.log.recent(Math.min(Math.max(wholeNumber(url, "limit", 20) ?? 20, 1), 500)))
+		.get("/api/log", ({ url }) => ctx.log.recent(Math.min(Math.max(wholeNumber(url, "limit", 20) ?? 20, 1), 500), wholeNumber(url, "before")))
+		// Totals since a time (the app sends the start of the day), for the overview above Activity.
+		.get("/api/log/stats", ({ url }) => ctx.log.stats(wholeNumber(url, "since") ?? Date.now() - 86_400_000))
 		.get("/api/catalog", () => {
 			// Every tool of every configured server (and the recipes), one line each: what the app's search looks through.
 			const servers = ctx.currentConfig().servers;

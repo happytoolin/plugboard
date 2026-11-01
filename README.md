@@ -40,8 +40,11 @@ The icon (`app/AppIcon.icon`) opens in Icon Composer. Building it needs Xcode's 
 
 - **Servers:** each with its own icon, status, and a Sign In or Set Secret button; add a server
   by URL, command, or pasted JSON; import the ones your agents already use.
-- **Activity:** each run opens step by step: the tools it called, then each call's arguments,
-  result, error, and timing, like `plug trace show`.
+- **Activity:** the last 24 hours in four cards (runs, failed calls, the slowest tool, agents),
+  filters by agent, server, or failures, and a timeline grouped by day and agent session, with
+  runs that repeat the same calls folded together. A run opens beside the list: its calls as bars
+  on one time line (click one for its arguments and result), its script, and its output. Up and
+  Down move through runs; Escape closes one.
 - **Agents:** connect Claude Code, Codex, Cursor, Pi, or Claude Desktop with one button.
 - **Menu bar:** every server with its icon and status. Settings (⌘,) has **Show in Dock**: turn
   it off and Plugboard lives in the menu bar only.

@@ -130,8 +130,44 @@ final class Store {
 
 	/// Open a run found by search in Activity, pinned at the top when it is older than the ones listed.
 	func openRun(_ run: Execution) {
-		pinnedRun = activity.contains { $0.id == run.id } ? nil : run
+		pinnedRun = allRuns.contains { $0.id == run.id } ? nil : run
 		navigate(to: .activity(run.id))
+	}
+
+	/// Every run Activity lists, newest first: the latest, the older ones loaded on request, and a run
+	/// opened from search above them all when it is older still.
+	var allRuns: [Execution] {
+		let latest = Set(activity.map(\.id))
+		var runs = activity + olderActivity.filter { !latest.contains($0.id) }
+		if let pinned = pinnedRun, !runs.contains(where: { $0.id == pinned.id }) { runs.insert(pinned, at: 0) }
+		return runs
+	}
+
+	/// Load the last 24 hours' totals for the cards above Activity.
+	func loadActivityStats() async {
+		guard let client else { return }
+		// On the hour, so each bar of the chart is one whole hour.
+		let hour = Calendar.current.dateInterval(of: .hour, for: .now)?.start ?? .now
+		let since = hour.addingTimeInterval(-23 * 3600).timeIntervalSince1970 * 1000
+		do {
+			let stats = try await client.get("api/log/stats", query: [URLQueryItem(name: "since", value: String(Int(since)))]) as ActivityStats
+			if stats != activityStats { activityStats = stats }
+		} catch {
+			Log.daemon.error("Activity totals failed: \(describe(error), privacy: .public)")
+		}
+	}
+
+	/// Load the 50 runs before the oldest one listed.
+	func loadOlderActivity() async {
+		guard let client, let oldest = (olderActivity.last ?? activity.last)?.startedAt else { return }
+		do {
+			let runs = try await client.get("api/log", query: [URLQueryItem(name: "limit", value: "50"), URLQueryItem(name: "before", value: String(Int(oldest)))]) as Lossy<Execution>
+			let known = Set(allRuns.map(\.id))
+			olderActivity += runs.items.filter { !known.contains($0.id) }
+			hasOlderActivity = runs.items.count == 50
+		} catch {
+			report("Couldn’t load older runs", describe(error)) { await self.loadOlderActivity() }
+		}
 	}
 
 	/// The server a tool id belongs to (linear__list_issues → linear), without scanning the list: a
@@ -141,6 +177,11 @@ final class Store {
 		return oddlyNamed.first { id.hasPrefix($0.toolPrefix) }
 	}
 	private(set) var activity: [Execution] = []
+	/// Runs older than `activity`, loaded when asked for, and whether there may be more.
+	private(set) var olderActivity: [Execution] = []
+	private(set) var hasOlderActivity = true
+	/// The last 24 hours' totals, while Activity is open.
+	private(set) var activityStats: ActivityStats?
 	private(set) var agents: [AgentClient] = []
 	/// The stdio command agents run to reach Plugboard (from `plug connect`).
 	private(set) var agentCommand: [String] = []
@@ -325,6 +366,7 @@ final class Store {
 		} catch {
 			Log.daemon.error("Runs failed: \(describe(error), privacy: .public)")
 		}
+		if section == .activity { await loadActivityStats() }
 	}
 
 	/// Polls that failed in a row. A busy daemon can miss one; the window shows it as stopped only

@@ -38,6 +38,21 @@ export interface ExecutionRecord {
 
 const KEEP_DAYS = 14;
 
+/** Totals for the app's Activity overview, over the runs since a time. */
+export interface ActivityStats {
+	since: number;
+	runs: number;
+	failedRuns: number;
+	calls: number;
+	failedCalls: number;
+	/** Each agent and how many runs it made, most first. */
+	agents: { client: string; runs: number }[];
+	/** The tool slowest on average, of those called at least twice (or once, when none were). */
+	slowest?: { tool: string; avgMs: number; calls: number };
+	/** Runs in each hour from `since`, oldest first. */
+	hourly: number[];
+}
+
 type Row = {
 	id: string;
 	kind: "execute" | "call";
@@ -109,8 +124,56 @@ export class ExecutionLog {
 		this.db.run("delete from executions where started_at < ?", [Date.now() - KEEP_DAYS * 86_400_000]);
 	}
 
-	recent(limit = 20): ExecutionRecord[] {
+	/** The newest runs, or the newest before a time (to page back through older ones). */
+	recent(limit = 20, before?: number): ExecutionRecord[] {
+		if (before !== undefined) {
+			return this.db.query<Row, [number, number]>("select * from executions where started_at < ? order by started_at desc limit ?").all(before, limit).map(toRecord);
+		}
 		return this.db.query<Row, [number]>("select * from executions order by started_at desc limit ?").all(limit).map(toRecord);
+	}
+
+	/** Counts since a time for the Activity overview; reads only what it counts, not the scripts. */
+	stats(since: number, now = Date.now()): ActivityStats {
+		type Slim = { client: string; ok: number; calls: string; started_at: number };
+		const rows = this.db.query<Slim, [number]>("select client, ok, calls, started_at from executions where started_at >= ?").all(since);
+		const hours = Math.min(48, Math.max(1, Math.ceil((now - since) / 3_600_000)));
+		const hourly = new Array<number>(hours).fill(0);
+		const agents = new Map<string, number>();
+		const tools = new Map<string, { ms: number; calls: number }>();
+		let failedRuns = 0;
+		let calls = 0;
+		let failedCalls = 0;
+		for (const row of rows) {
+			if (row.ok !== 1) failedRuns++;
+			agents.set(row.client, (agents.get(row.client) ?? 0) + 1);
+			const hour = Math.floor((row.started_at - since) / 3_600_000);
+			if (hour >= 0 && hour < hours) hourly[hour] = (hourly[hour] ?? 0) + 1;
+			let list: CallRecord[] = [];
+			try {
+				list = JSON.parse(row.calls) as CallRecord[];
+			} catch {}
+			for (const call of Array.isArray(list) ? list : []) {
+				calls++;
+				if (!call.ok) failedCalls++;
+				const tool = tools.get(call.id) ?? { ms: 0, calls: 0 };
+				tool.ms += Number.isFinite(call.ms) ? call.ms : 0;
+				tool.calls++;
+				tools.set(call.id, tool);
+			}
+		}
+		const ranked = [...tools].map(([tool, { ms, calls }]) => ({ tool, avgMs: Math.round(ms / calls), calls }));
+		const repeated = ranked.filter((tool) => tool.calls > 1);
+		const slowest = (repeated.length ? repeated : ranked).sort((a, b) => b.avgMs - a.avgMs)[0];
+		return {
+			since,
+			runs: rows.length,
+			failedRuns,
+			calls,
+			failedCalls,
+			agents: [...agents].map(([client, runs]) => ({ client, runs })).sort((a, b) => b.runs - a.runs),
+			...(slowest ? { slowest } : {}),
+			hourly,
+		};
 	}
 
 	/** Runs since a time, oldest first (insights read these). Past `limit`, the newest are kept. */

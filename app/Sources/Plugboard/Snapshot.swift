@@ -27,10 +27,14 @@ import SwiftUI
 			sidebar.title = "Sidebar"
 			sidebar.setFrameOrigin(NSPoint(x: -10_000, y: -12_000))
 			sidebar.orderFront(nil)
-			// PLUGBOARD_SNAPSHOT_HEIGHT=<points> makes the main window taller, to see below the fold.
-			if let height = ProcessInfo.processInfo.environment["PLUGBOARD_SNAPSHOT_HEIGHT"].flatMap(Double.init),
-			   let main = NSApp.windows.first(where: { $0.isVisible && $0 !== settings && $0.frame.width > 100 }) {
-				main.setFrame(NSRect(x: main.frame.minX, y: main.frame.maxY - height, width: main.frame.width, height: height), display: true)
+			// PLUGBOARD_SNAPSHOT_HEIGHT and _WIDTH=<points> resize the main window, to see below the fold
+			// or a wide layout.
+			let environment = ProcessInfo.processInfo.environment
+			let height = environment["PLUGBOARD_SNAPSHOT_HEIGHT"].flatMap(Double.init)
+			let width = environment["PLUGBOARD_SNAPSHOT_WIDTH"].flatMap(Double.init)
+			if height != nil || width != nil, let main = NSApp.windows.first(where: { $0.isVisible && $0 !== settings && $0 !== sidebar && $0.frame.width > 100 }) {
+				let size = NSSize(width: width ?? main.frame.width, height: height ?? main.frame.height)
+				main.setFrame(NSRect(x: main.frame.minX, y: main.frame.maxY - size.height, width: size.width, height: size.height), display: true)
 			}
 			try? await Task.sleep(for: .seconds(1))
 			for (index, window) in NSApp.windows.enumerated() where window.isVisible && window.frame.width > 100 {
