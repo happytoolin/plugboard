@@ -25,7 +25,7 @@ plug connect claude-code             # or: codex, cursor, pi, claude-desktop
 plug import                          # list servers already set up in other clients; plug import --all adds them
 ```
 
-Find servers in the official MCP Registry with `plug discover [query]`, and add one with `plug discover add <registry name>`.
+Find servers in the official MCP Registry with `plug discover [query]`, and add one with `plug discover add <registry name>`. Plugboard keeps the popular list for a day and each search for an hour, and shows the last copy while the registry can't be reached; `--refresh` asks again.
 
 `install-local` replaces the binary by renaming a new file over it. Copying onto the installed
 binary in place makes macOS kill every later run of it (its code signature is cached per file).
@@ -115,7 +115,7 @@ ahead. An agent that can run any shell command as you can also edit Plugboard's 
 your agent's own permission prompts on for shell commands.
 
 - **Shortcuts:** ⌘1–⌘4 for Servers, Activity, Agents, and Discover; ⌘N adds a server, ⇧⌘I
-  imports, ⌘R refreshes. The window reopens on the page and server you left it on.
+  imports, ⌘R refreshes. The window reopens on the page you left it on; ⌘[ goes back from a server's page.
 - **Links:** `plugboard://servers/<name>`, `plugboard://activity/<run id>`, `plugboard://agents`,
   `plugboard://discover?q=<search>`, `plugboard://approvals`, `plugboard://settings`. A run's
   context menu copies its link.

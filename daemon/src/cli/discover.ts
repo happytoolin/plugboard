@@ -57,6 +57,9 @@ const OFFICIAL_META = "io.modelcontextprotocol.registry/official";
 const TIMEOUT_MS = 10_000;
 const MAX_BYTES = 2 * 1024 * 1024;
 const POPULAR_TTL_MS = 24 * 60 * 60 * 1000;
+const SEARCH_TTL_MS = 60 * 60 * 1000;
+/** Searches kept on disk, newest first. */
+const SEARCHES_KEPT = 50;
 const POPULAR_CONCURRENCY = 6;
 const PAGE_SIZE = 100;
 /** A search reads this many pages at most; the registry lists names alphabetically, so `io.github.*` come last. */
@@ -449,11 +452,11 @@ async function readPopularCache(): Promise<PopularCache | undefined> {
 	}
 }
 
-async function writePopularCache(cache: PopularCache): Promise<void> {
-	const path = popularPath();
+/** Write a cache file whole, by rename, so a reader never sees half of one. */
+async function writeCache(path: string, value: unknown): Promise<void> {
 	await mkdir(join(stateDir(), "registry"), { recursive: true });
 	const tmp = `${path}.${process.pid}.tmp`;
-	await Bun.write(tmp, JSON.stringify(cache));
+	await Bun.write(tmp, JSON.stringify(value));
 	await rename(tmp, path);
 }
 
@@ -487,11 +490,57 @@ async function loadPopular(refresh: boolean): Promise<PopularCache> {
 		}
 	});
 	const failures = results.filter((result) => result.error);
-	if (failures.length === results.length) throw new Error(failures[0]?.error ?? "Could not read the MCP Registry");
+	if (failures.length === results.length) {
+		// Offline: an old list is better than none (its age is shown). Not when asked to refresh.
+		if (cached) return cached;
+		throw new Error(failures[0]?.error ?? "Could not read the MCP Registry");
+	}
 	const cache: PopularCache = { key: popularKey(), cachedAt: Date.now(), entries: results.flatMap((result) => (result.best ? [result.best] : [])) };
 	// A list missing the terms that failed would stay missing them for a day.
-	if (failures.length === 0) await writePopularCache(cache);
+	if (failures.length === 0) await writeCache(popularPath(), cache).catch(() => undefined);
 	return cache;
+}
+
+// --- Searches ------------------------------------------------------------------------------------
+
+interface SearchCache {
+	key: string;
+	searches: Record<string, { cachedAt: number; found: Listed[] }>;
+}
+
+const searchesPath = () => join(stateDir(), "registry", "searches.json");
+const searchesKey = () => `v1|${registryBase()}`;
+
+async function readSearches(): Promise<SearchCache> {
+	try {
+		const cache = (await Bun.file(searchesPath()).json()) as SearchCache;
+		if (cache.key === searchesKey() && cache.searches && typeof cache.searches === "object") return cache;
+	} catch {
+		// No cache yet, or an unreadable one: start a new one.
+	}
+	return { key: searchesKey(), searches: {} };
+}
+
+/** A search's matches, read from the registry at most once an hour, and the last answer while it can't be reached. */
+async function loadSearch(query: string, refresh: boolean): Promise<{ cachedAt: number; found: Listed[] }> {
+	const id = query.toLowerCase().replace(/\s+/g, " ");
+	const cache = await readSearches();
+	const cached = refresh ? undefined : cache.searches[id];
+	if (cached && Date.now() - cached.cachedAt < SEARCH_TTL_MS) return cached;
+	let found: Listed[];
+	try {
+		found = (await searchRegistry(query, SEARCH_PAGES)).map((raw) => listEntry(raw, query)).filter((listed): listed is Listed => listed !== undefined);
+	} catch (error) {
+		if (cached) return cached;
+		throw error;
+	}
+	const fresh = { cachedAt: Date.now(), found };
+	const kept = Object.entries({ ...cache.searches, [id]: fresh })
+		.sort(([, a], [, b]) => b.cachedAt - a.cachedAt)
+		.slice(0, SEARCHES_KEPT);
+	// A cache that can't be written only makes the next search slower.
+	await writeCache(searchesPath(), { key: cache.key, searches: Object.fromEntries(kept) }).catch(() => undefined);
+	return fresh;
 }
 
 // --- plug discover -------------------------------------------------------------------------------
@@ -522,8 +571,9 @@ export async function discoverCommand(ctx: Context, argv: string[]): Promise<num
 	try {
 		if (query) {
 			const brands = [query.toLowerCase().replace(/\s+/g, ""), ...query.toLowerCase().split(/\s+/)];
-			const found = (await searchRegistry(query, SEARCH_PAGES)).map((raw) => listEntry(raw, query)).filter((listed): listed is Listed => listed !== undefined);
-			items = rank(found, brands);
+			const search = await loadSearch(query, args.booleans.has("refresh"));
+			items = rank(search.found, brands);
+			cachedAt = search.cachedAt;
 		} else {
 			const popular = await loadPopular(args.booleans.has("refresh"));
 			items = popular.entries;

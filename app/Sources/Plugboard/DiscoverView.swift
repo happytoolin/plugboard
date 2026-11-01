@@ -41,61 +41,73 @@ struct DiscoverList: Decodable, Sendable {
 	let source: String
 }
 
+/// A registry list as the app keeps it: when it was read, and with which servers configured.
+struct RegistryList: Sendable {
+	let entries: [DiscoverEntry]
+	let fetched: Date
+	let servers: Set<String>
+}
+
 /// Browse the official MCP Registry: popular services first, search for anything else, add in a click.
+/// Lists come from the store's copy, so a return visit or a repeated search shows at once; while a new
+/// search is asked, the last results stay on screen.
 struct DiscoverView: View {
 	@Environment(Store.self) private var store
-	@State private var entries: [DiscoverEntry] = []
-	@State private var loading = false
-	@State private var error: String?
+	/// The search whose results are on screen.
+	@State private var shown: String?
 	@State private var adding: DiscoverEntry?
 	@State private var officialOnly = false
 
+	private var query: String { store.discoverQuery.trimmingCharacters(in: .whitespaces) }
+
 	var body: some View {
+		let failure = store.registry[query] == nil ? store.registryErrors[query] : nil
+		let key = store.registry[query] != nil ? query : shown ?? query
+		let list = failure == nil ? store.registry[key] : nil
 		ScrollView {
 			VStack(alignment: .leading, spacing: 16) {
 				HStack {
 					VStack(alignment: .leading, spacing: 2) {
-						Text(store.discoverQuery.isEmpty ? "Popular servers" : "Results for “\(store.discoverQuery)”").font(.title2.weight(.semibold))
+						Text(key.isEmpty ? "Popular servers" : "Results for “\(key)”").font(.title2.weight(.semibold))
 						Text("From the official MCP Registry").font(.callout).foregroundStyle(.secondary)
+					}
+					if list != nil, store.registryLoading.contains(query) {
+						ProgressView().controlSize(.small).help("Asking the registry…")
 					}
 					Spacer()
 					Toggle("Official only", isOn: $officialOnly).toggleStyle(.switch).controlSize(.small)
 				}
-				if let error {
-					LoadFailure(title: "Couldn’t reach the MCP Registry", detail: error) { await load() }
-				}
-				if loading && entries.isEmpty {
-					ProgressView("Asking the registry…").frame(maxWidth: .infinity).padding(.top, 40)
-				}
-				LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 14)], spacing: 14) {
-					ForEach(entries.filter { !officialOnly || $0.official }) { entry in
-						DiscoverCard(entry: entry) { adding = entry }
+				if let failure {
+					LoadFailure(title: "Couldn’t reach the MCP Registry", detail: failure) { await store.loadRegistry(query, force: true) }
+				} else if let list {
+					if list.entries.isEmpty {
+						ContentUnavailableView.search(text: key)
 					}
+					LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 14)], spacing: 14) {
+						ForEach(list.entries.filter { !officialOnly || $0.official }) { entry in
+							DiscoverCard(entry: entry) { adding = entry }
+						}
+					}
+				} else {
+					ProgressView("Asking the registry…").frame(maxWidth: .infinity).padding(.top, 40)
 				}
 			}
 			.padding(20)
 		}
 		.navigationTitle("Discover")
 		.searchable(text: Bindable(store).discoverQuery, prompt: "Search the MCP Registry")
-		.task(id: store.discoverQuery) {
-			// Wait for typing to pause before asking the registry.
-			if !store.discoverQuery.isEmpty { try? await Task.sleep(for: .milliseconds(400)) }
+		.task(id: query) {
+			// A search already asked shows at once; a new one waits for typing to pause.
+			if store.registry[query] != nil {
+				shown = query
+			} else if !query.isEmpty {
+				try? await Task.sleep(for: .milliseconds(400))
+			}
 			guard !Task.isCancelled else { return }
-			await load()
+			await store.loadRegistry(query)
+			if !Task.isCancelled, store.registry[query] != nil { shown = query }
 		}
 		.sheet(item: $adding) { entry in DiscoverAddSheet(entry: entry) }
-	}
-
-	private func load() async {
-		loading = true
-		defer { loading = false }
-		do {
-			let list = try await plugJSON(["discover"] + (store.discoverQuery.isEmpty ? [] : [store.discoverQuery]), as: DiscoverList.self)
-			entries = list.entries
-			error = nil
-		} catch {
-			self.error = describe(error)
-		}
 	}
 }
 

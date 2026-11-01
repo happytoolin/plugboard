@@ -61,12 +61,15 @@ const byName = (name: string) => CATALOG.find((entry) => entry.server.name === n
 
 let registry: ReturnType<typeof Bun.serve>;
 let requests: string[] = [];
+/** Set to make the registry answer 503, as when it is down. */
+let failing = false;
 let home: string;
 let config: string;
 
 function serve(request: Request): Response {
 	const url = new URL(request.url);
 	requests.push(`${url.pathname}${url.search}`);
+	if (failing) return new Response("down", { status: 503 });
 	if (request.headers.get("user-agent") !== "Plugboard") return new Response("who are you", { status: 403 });
 	if (url.pathname === "/v0.1/servers") {
 		const search = (url.searchParams.get("search") ?? "").toLowerCase();
@@ -112,7 +115,7 @@ describe("plug discover", () => {
 		expect(result.err).toBe("");
 		const body = JSON.parse(result.out);
 		expect(body.source).toBe("search");
-		expect(body.cachedAt).toBeUndefined();
+		expect(body.cachedAt).toBeNumber();
 		expect(body.entries).toHaveLength(1);
 		expect(body.entries[0]).toEqual({
 			registryName: "app.linear/linear",
@@ -182,6 +185,44 @@ describe("plug discover", () => {
 		expect(requests.length).toBeGreaterThan(asked);
 		expect(refreshed.cachedAt).toBeGreaterThanOrEqual(first.cachedAt);
 		expect(await Bun.file(join(home, "registry", "popular.json")).exists()).toBe(true);
+	});
+
+	it("keeps a search for an hour", async () => {
+		requests = [];
+		const first = JSON.parse((await plug(["discover", "acme", "--json"])).out);
+		expect(requests).toHaveLength(1);
+		// The same search in other case and spacing comes from the cache.
+		const again = JSON.parse((await plug(["discover", "ACME ", "--json"])).out);
+		expect(requests).toHaveLength(1);
+		expect(again.cachedAt).toBe(first.cachedAt);
+
+		await plug(["discover", "acme", "--json", "--refresh"]);
+		expect(requests).toHaveLength(2);
+		expect(await Bun.file(join(home, "registry", "searches.json")).exists()).toBe(true);
+	});
+
+	it("shows the last list while the registry is down, unless asked to refresh", async () => {
+		// Age both lists past their time.
+		const age = async (file: string, edit: (cache: any) => void) => {
+			const cache = await Bun.file(file).json();
+			edit(cache);
+			await Bun.write(file, JSON.stringify(cache));
+		};
+		await age(join(home, "registry", "searches.json"), (cache) => (cache.searches.linear.cachedAt = 1));
+		await age(join(home, "registry", "popular.json"), (cache) => (cache.cachedAt = 1));
+		failing = true;
+		try {
+			const search = JSON.parse((await plug(["discover", "linear", "--json"])).out);
+			expect(search.cachedAt).toBe(1);
+			expect(search.entries[0].registryName).toBe("app.linear/linear");
+			expect(JSON.parse((await plug(["discover", "--json"])).out).cachedAt).toBe(1);
+
+			const refreshed = await plug(["discover", "linear", "--refresh"]);
+			expect(refreshed.code).toBe(1);
+			expect(refreshed.err).toContain("Could not read the MCP Registry");
+		} finally {
+			failing = false;
+		}
 	});
 
 	it("limits the list", async () => {

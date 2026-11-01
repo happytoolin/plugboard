@@ -1,22 +1,16 @@
 import SwiftUI
 
-/// The app's motion, in one place. Springs without bounce: nothing here is thrown, so nothing
-/// overshoots (Apple's default for interface motion: damping 1, response about 0.3 s). With Reduce
-/// Motion on, layout changes happen at once and only short fades remain.
+/// The app's motion, in one place, kept short: the Mac moves little and quickly. Springs without
+/// bounce, since nothing here is thrown. Pages never slide; a page fades in over the one it replaces.
+/// With Reduce Motion on, layout changes happen at once and only short fades remain.
 @MainActor enum Motion {
 	/// Sections opening and closing, rows moving between groups.
-	static var standard: Animation? { reduceMotion ? nil : .smooth(duration: 0.3) }
+	static var standard: Animation? { reduceMotion ? nil : .smooth(duration: 0.22) }
 	/// Small changes in place: a status, a count, a row dimming.
-	static var quick: Animation { reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.2) }
-	/// Opening a page and going back to the list. With Reduce Motion, a short fade.
-	static var page: Animation { reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.3) }
-
-	/// A page coming in from one side, or leaving toward it: a short slide under a fade, so the way
-	/// in and the way back read as directions without the whole page sweeping across. With Reduce
-	/// Motion, only the fade.
-	static func pageTransition(from edge: HorizontalEdge) -> AnyTransition {
-		reduceMotion ? .opacity : .offset(x: edge == .leading ? -32 : 32).combined(with: .opacity)
-	}
+	static var quick: Animation { reduceMotion ? .easeOut(duration: 0.12) : .smooth(duration: 0.15) }
+	/// A page replacing another: the new one fades in on top, or the top one fades out to reveal the
+	/// one under it. Short enough to read as instant, without a hard cut.
+	static var page: Animation { .easeOut(duration: 0.15) }
 
 	static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 }

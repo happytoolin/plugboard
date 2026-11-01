@@ -2,54 +2,71 @@ import SwiftUI
 
 /// Recent runs, each opening in steps: what happened, then which tools it called, then each call's
 /// arguments, result, and timing. The same story `plug trace show` tells in the terminal.
+///
+/// A plain stack in a scroll view, not a List: a run opens in place and only the rows under it move
+/// down, where a List re-lays out the whole table and the page jumps. A new run shows at the top
+/// when you are there, and leaves the rows alone when you have scrolled down to read.
 struct ActivityView: View {
 	@Environment(Store.self) private var store
+	/// The runs that are open.
+	@State private var opened: Set<String> = []
+	/// The run at the top of the view.
+	@State private var top: String?
 
 	var body: some View {
 		Group {
 			if store.activity.isEmpty {
 				ContentUnavailableView("Nothing has run yet", systemImage: "waveform.path.ecg")
 			} else {
-				ScrollViewReader { proxy in
-					List {
-						ForEach(Array(store.activity.enumerated()), id: \.element.id) { index, run in
-							// PLUGBOARD_EXPAND opens the first run (for snapshots of the detail); a link opens its run.
-							RunRow(run: run, startExpanded: run.id == store.focusedRun || (index == 0 && ProcessInfo.processInfo.environment["PLUGBOARD_EXPAND"] != nil))
-								.id(run.id)
+				ScrollView {
+					VStack(alignment: .leading, spacing: 0) {
+						ForEach(store.activity, id: \.id) { run in
+							VStack(spacing: 0) {
+								RunRow(run: run, expanded: opened.contains(run.id)) { toggle(run.id) }
+								Divider()
+							}
 						}
 					}
-					.listStyle(.inset)
-					.task(id: store.focusedRun) {
-						guard let run = store.focusedRun else { return }
-						withAnimation(Motion.standard) { proxy.scrollTo(run, anchor: .top) }
-					}
+					.scrollTargetLayout()
+					.padding(.horizontal, 20)
+				}
+				.scrollPosition(id: $top, anchor: .top)
+				.background(Color(nsColor: .controlBackgroundColor))
+				.onChange(of: store.activity.first?.id) { old, new in
+					if top == nil || top == old { top = new }
+				}
+				.task(id: store.focusedRun) {
+					// A link to a run opens it at the top, at once.
+					guard let run = store.focusedRun else { return }
+					opened.insert(run)
+					top = run
+					store.focusedRun = nil
+				}
+				.onAppear {
+					// PLUGBOARD_EXPAND opens the first run (for snapshots of the detail).
+					if ProcessInfo.processInfo.environment["PLUGBOARD_EXPAND"] != nil, let first = store.activity.first { opened.insert(first.id) }
 				}
 			}
 		}
 		.navigationTitle("Activity")
+	}
+
+	private func toggle(_ id: String) {
+		withAnimation(Motion.standard) {
+			if opened.contains(id) { opened.remove(id) } else { opened.insert(id) }
+		}
 	}
 }
 
 struct RunRow: View {
 	@Environment(Store.self) private var store
 	let run: Execution
-	@State private var expanded: Bool
-
-	init(run: Execution, startExpanded: Bool = false) {
-		self.run = run
-		_expanded = State(initialValue: startExpanded)
-	}
-
-	/// A link to this run opens it, even when the row is already on screen.
-	private func openIfFocused() {
-		if store.focusedRun == run.id, !expanded { withAnimation(Motion.standard) { expanded = true } }
-	}
+	let expanded: Bool
+	let toggle: () -> Void
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 10) {
-			Button {
-				withAnimation(Motion.standard) { expanded.toggle() }
-			} label: {
+			Button(action: toggle) {
 				header.contentShape(Rectangle())
 			}
 			.buttonStyle(.plain)
@@ -57,8 +74,11 @@ struct RunRow: View {
 				RunDetail(run: run).padding(.leading, 30).transition(.opacity)
 			}
 		}
-		.padding(.vertical, 6)
-		.onChange(of: store.focusedRun) { openIfFocused() }
+		.padding(.vertical, 10)
+		// The steps load while the pointer rests on the run, so they are there when it opens.
+		.onHover { inside in
+			if inside, let trace = run.traceId { Task { await store.loadTrace(trace) } }
+		}
 		.contextMenu {
 			Button("Copy Link") { copy(Route.activity(run.id).url.absoluteString) }
 			if let trace = run.traceId { Button("Copy “plug trace show \(trace.prefix(8))”") { copy("plug trace show \(trace.prefix(8))") } }

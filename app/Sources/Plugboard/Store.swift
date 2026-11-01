@@ -43,6 +43,12 @@ final class Store {
 	private var siteIconsAsked: Set<String> = []
 	/// Loaded traces, by trace id.
 	private(set) var traces: [String: Trace] = [:]
+	private var tracesLoading: Set<String> = []
+	/// MCP Registry lists by search, "" for the popular list. A list shows at once when Discover opens
+	/// and is read again in the background once it is old (see `loadRegistry`).
+	private(set) var registry: [String: RegistryList] = [:]
+	private(set) var registryErrors: [String: String] = [:]
+	private(set) var registryLoading: Set<String> = []
 	/// Each server's tools, loaded when its page opens.
 	private(set) var tools: [String: [ToolInfo]] = [:]
 	/// Each server's safety review, loaded with its tools.
@@ -116,9 +122,13 @@ final class Store {
 		}
 		loop = Task {
 			await loadAgents()
+			await update()
+			// Discover opens at once: the popular list is read before anyone asks (after the servers,
+			// which decide its Added marks).
+			Task { await loadRegistry("") }
 			while !Task.isCancelled {
-				await update()
 				try? await Task.sleep(for: .seconds(signingIn.isEmpty ? 5 : 1))
+				await update()
 			}
 		}
 	}
@@ -139,11 +149,8 @@ final class Store {
 			}
 			if let policy = status.policy { policyDefault = policy.level }
 			let runs: [Execution] = try await client.get("api/log", query: [URLQueryItem(name: "limit", value: "50")])
-			if let newest = runs.first, !activity.isEmpty, newest.id != activity.first?.id {
-				withAnimation(Motion.standard) { activity = runs }
-			} else {
-				activity = runs
-			}
+			// Not animated: sliding every row down for each new run moves the whole page.
+			activity = runs
 			daemon = .online(version: status.version)
 			for server in servers where !iconsAsked.contains(server.name) {
 				iconsAsked.insert(server.name)
@@ -223,6 +230,25 @@ final class Store {
 		}
 	}
 
+	/// A registry list, kept here so Discover shows it at once on every visit. It is read again only
+	/// when it is over 10 minutes old or the servers changed since (its Added marks depend on them);
+	/// meanwhile the old one stays on screen. `plug discover` keeps its own copy on disk too, so even
+	/// a read after launch is quick.
+	func loadRegistry(_ query: String, force: Bool = false) async {
+		let names = Set(servers.map(\.name))
+		if !force, let known = registry[query], known.servers == names, known.fetched.timeIntervalSinceNow > -600 { return }
+		guard !registryLoading.contains(query) else { return }
+		registryLoading.insert(query)
+		registryErrors[query] = nil
+		defer { registryLoading.remove(query) }
+		do {
+			let list = try await plugJSON(["discover"] + (query.isEmpty ? [] : [query]), as: DiscoverList.self)
+			registry[query] = RegistryList(entries: list.entries, fetched: .now, servers: names)
+		} catch {
+			registryErrors[query] = describe(error)
+		}
+	}
+
 	func refresh() async {
 		guard let client, !refreshing else { return }
 		refreshing = true
@@ -239,7 +265,9 @@ final class Store {
 	}
 
 	func loadTrace(_ id: String) async {
-		guard traces[id] == nil, let client else { return }
+		guard traces[id] == nil, !tracesLoading.contains(id), let client else { return }
+		tracesLoading.insert(id)
+		defer { tracesLoading.remove(id) }
 		do {
 			traces[id] = try await client.get("api/traces/\(id)") as Trace
 			traceErrors[id] = nil

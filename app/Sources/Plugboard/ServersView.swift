@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Servers: every server across the page. Opening one shows its page in the list's place, coming in
-/// from the right; Back (⌘[ or Esc) slides it away and the list returns from the left. Arriving on
-/// the page always shows the list.
+/// Servers: every server across the page. Opening one shows its page in the list's place, fading in
+/// over the list; Back (⌘[ or Esc) fades it out to reveal the list. Nothing slides. Arriving on the
+/// page always shows the list.
 struct ServersView: View {
 	@Environment(Store.self) private var store
 
@@ -25,11 +25,14 @@ struct ServersView: View {
 						Button("Add Server") { store.sheet = .addServer }.buttonStyle(.borderedProminent)
 					}
 				} else if let name = open {
+					// On top, so it fades in over the list and out to reveal it: one of the two is always
+					// opaque underneath, and the change never shows through to an empty window.
 					ServerDetailView(name: name)
 						.id(name)
-						.transition(Motion.pageTransition(from: .trailing))
+						.zIndex(1)
+						.transition(.opacity)
 				} else {
-					list.transition(Motion.pageTransition(from: .leading))
+					list.transition(.identity)
 				}
 			}
 			.animation(Motion.page, value: open)
