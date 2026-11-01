@@ -10,6 +10,13 @@ app=build/Plugboard.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$(swift build -c release --show-bin-path)/Plugboard" "$app/Contents/MacOS/Plugboard"
+# swift build links with the SDK version set to the minimum macOS (15.0), and macOS draws an app
+# that says it was built with an old SDK in the old style: a separate title bar strip that doesn't
+# line up with the sidebar. Record the SDK it was really built with, so it gets the current look.
+# The 15.0 must match platforms in Package.swift.
+sdk=$(xcrun --sdk macosx --show-sdk-version)
+xcrun vtool -set-build-version macos 15.0 "$sdk" -replace -output build/Plugboard.versioned "$app/Contents/MacOS/Plugboard"
+mv build/Plugboard.versioned "$app/Contents/MacOS/Plugboard"
 cp Info.plist "$app/Contents/Info.plist"
 # The icon is an Icon Composer file: SVG layers and icon.json, which Icon Composer opens. actool
 # (from Xcode) compiles it into Assets.car, Liquid Glass on macOS 26 and later, and AppIcon.icns for

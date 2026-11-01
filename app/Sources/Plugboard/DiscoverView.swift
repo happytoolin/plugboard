@@ -94,6 +94,7 @@ struct DiscoverView: View {
 			}
 			.padding(20)
 		}
+		.softTopEdge()
 		.navigationTitle("Discover")
 		.searchable(text: Bindable(store).discoverQuery, prompt: "Search the MCP Registry")
 		.task(id: query) {

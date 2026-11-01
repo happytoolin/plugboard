@@ -136,6 +136,7 @@ struct ServerDetailView: View {
 			}
 		}
 		.formStyle(.grouped)
+		.softTopEdge()
 		.searchable(text: $query, placement: .toolbar, prompt: "Filter tools")
 		.sheet(isPresented: $addingAccount) {
 			AddServerSheet(prefillURL: server.url, prefillName: nextName(), notePrompt: "Which account is this? e.g. Personal workspace")

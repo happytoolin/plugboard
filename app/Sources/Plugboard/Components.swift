@@ -113,6 +113,16 @@ struct LogoTile: View {
 }
 
 extension View {
+	/// A scroll view's top edge as on a List: content fades under the toolbar, with no hairline
+	/// between them, so every page meets the toolbar the same way.
+	@ViewBuilder func softTopEdge() -> some View {
+		if #available(macOS 26, *) {
+			scrollEdgeEffectStyle(.soft, for: .top).toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+		} else {
+			self
+		}
+	}
+
 	/// The rounded square every icon in the app shares, with a hairline edge.
 	func iconShape(_ size: CGFloat) -> some View {
 		frame(width: size, height: size)
