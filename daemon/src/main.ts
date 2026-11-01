@@ -30,6 +30,9 @@ Customize
   plug unset <tool> [setting]     remove them (--profile NAME for a profile's own)
   plug settings                   every tool setting, and whether agents may change settings
   plug profile [set|rm]           what each agent connection sees (plug connect <client> --profile NAME)
+  plug toolkit [set|rm]           tools grouped across servers, for profiles and search
+  plug prompt [set|rm]            your own prompts: slash commands in agents
+  plug event [set|rm|test]        a command to run when an approval waits, a server goes down or up, or an agent proposes
 
 Tools
   plug tools [server] [-q query]  list or search tools (from the catalog; servers may sleep)
@@ -91,6 +94,9 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
 	unset: async () => (await import("./cli/settings.ts")).unsetCommand,
 	settings: async () => (await import("./cli/settings.ts")).settingsCommand,
 	profile: async () => (await import("./cli/settings.ts")).profileCommand,
+	toolkit: async () => (await import("./cli/settings.ts")).toolkitCommand,
+	prompt: async () => (await import("./cli/settings.ts")).promptCommand,
+	event: async () => (await import("./cli/settings.ts")).eventCommand,
 
 	improve: async () => (await import("./cli/improve.ts")).improveCommand,
 };

@@ -18,6 +18,11 @@ export interface Decision {
 	kind?: "rule" | "read-only" | "destructive" | "read" | "default" | "manage";
 }
 
+/** Whether a tool id matches a pattern: exact, or `*` for any run of characters. */
+export function matchesPattern(pattern: string, id: string): boolean {
+	return pattern.includes("*") ? globToRegExp(pattern).test(id) : pattern === id;
+}
+
 /** `*` matches any run of characters, including `__`. */
 function globToRegExp(pattern: string): RegExp {
 	return new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
@@ -57,6 +62,7 @@ export function profileHides(profile: Profile | undefined, tool: Pick<CatalogToo
 	if (!profile) return false;
 	const own = tool.server === "plugboard" || tool.server === "recipes";
 	if (!own && profile.servers && !profile.servers.includes(tool.server)) return true;
+	if (!own && profile.onlyTools && !profile.onlyTools.some((pattern) => (pattern.includes("*") ? globToRegExp(pattern).test(tool.id) : pattern === tool.id))) return true;
 	return profile.hideTools.some((pattern) => (pattern.includes("*") ? globToRegExp(pattern).test(tool.id) : pattern === tool.id));
 }
 

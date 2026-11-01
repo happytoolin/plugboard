@@ -14,7 +14,7 @@ import type { ExecutionLog } from "../codemode/log.ts";
 import { computeInsights, findRuns, renderInsights, renderRuns, windowMs } from "../improve/insights.ts";
 import { ImprovementError, type Improvements, type Proposal, RECIPES_SERVER } from "../improve/store.ts";
 import type { UsageStore } from "../improve/usage.ts";
-import { looserProfile, looserToolSettings } from "./changes.ts";
+import { looserProfile, looserPrompt, looserToolkit, looserToolSettings } from "./changes.ts";
 
 /**
  * Plugboard's own tools, for agents: list and review servers, search the MCP Registry, add servers,
@@ -164,6 +164,30 @@ export const BUILTIN_TOOLS: Tool[] = [
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 	},
 	{
+		name: "set_toolkit",
+		title: "Set a toolkit",
+		description:
+			'A toolkit groups tools across servers under one name, e.g. "oncall": ["datadog__*", "vercel__get_runtime_logs", "linear__list_issues"]. Agents list one with search({ query: "", server: "oncall" }), and a profile can be limited to toolkits. tools: null removes it. Adding tools to a toolkit a profile uses asks the user.',
+		inputSchema: {
+			type: "object",
+			properties: { name: { type: "string" }, tools: { type: ["array", "null"], items: { type: "string" }, description: "Tool ids or patterns with *." }, reason: REASON },
+			required: ["name", "tools", "reason"],
+		},
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+	},
+	{
+		name: "set_prompt",
+		title: "Set a prompt",
+		description:
+			'A prompt of the user\'s own: a slash command in agents (Claude Code: /mcp__plugboard__<name>). prompt: { "text": "Triage {{service}}: …", "description": "…", "arguments": [{ "name": "service", "required": true }] }; {{name}} is replaced by the argument. null removes it. Adding or changing one asks the user, who sees its text.',
+		inputSchema: {
+			type: "object",
+			properties: { name: { type: "string" }, prompt: { type: ["object", "null"] }, reason: REASON },
+			required: ["name", "prompt", "reason"],
+		},
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+	},
+	{
 		name: "insights",
 		title: "How tools are doing",
 		description:
@@ -253,6 +277,8 @@ export interface BuiltinDeps {
 	run?: (args: string[]) => Promise<{ code: number; out: string; err: string }>;
 	/** For insights, runs, and proposals. */
 	improvements?: Improvements;
+	/** Told of each new proposal (the daemon's proposal.new event). */
+	onProposal?: (summary: string, client: string) => void;
 	log?: ExecutionLog;
 	usage?: UsageStore;
 }
@@ -307,6 +333,15 @@ export class Builtin {
 				const looser = looserToolSettings(current, args);
 				return looser.length ? ask(`It ${looser.join(", and ")}, for ${pattern}${profile ? ` in profile ${profile}` : ""}.`) : run("only tightens");
 			}
+			case "set_toolkit": {
+				const name = str(args.name);
+				const looser = looserToolkit(name, args.tools, config);
+				return looser.length ? ask(`It ${looser.join(", and ")}.`) : run("no profile sees more");
+			}
+			case "set_prompt": {
+				const looser = looserPrompt(str(args.name), args.prompt, config);
+				return looser.length ? ask(`It ${looser.join(", and ")}.`) : run("only removes or keeps a prompt");
+			}
 			case "set_profile": {
 				const name = str(args.name);
 				const looser = looserProfile(config.profiles[name], args.settings, name, config);
@@ -360,6 +395,12 @@ export class Builtin {
 					if (SECRET_NAME.test(key) && !SECRET_REF.test(String(value))) return `Don't put the value of ${key} in a default: it would sit in the config and your conversation. Use \${secret:NAME} and ask the user to set NAME in Plugboard.`;
 				}
 			}
+			return undefined;
+		}
+		if (tool.name === "set_toolkit" || tool.name === "set_prompt") {
+			if (!/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(str(args.name))) return 'name must start with a letter and use letters, digits, "-" and "_".';
+			if (tool.name === "set_toolkit" && args.tools !== null && !(Array.isArray(args.tools) && args.tools.every((t) => typeof t === "string"))) return "tools must be a list of tool ids or patterns, or null to remove the toolkit.";
+			if (tool.name === "set_prompt" && args.prompt !== null && (typeof args.prompt !== "object" || Array.isArray(args.prompt))) return "prompt must be an object with text, or null to remove it.";
 			return undefined;
 		}
 		if (tool.name === "set_profile") {
@@ -435,6 +476,7 @@ export class Builtin {
 				const lookup = { exists: (id: string) => this.deps.catalog.get(id) !== undefined, hash: (id: string) => this.deps.catalog.get(id)?.hash };
 				try {
 					const item = await improvements.propose(proposal, client, lookup);
+					this.deps.onProposal?.(`${client} proposed ${item.id}`, client);
 					return `Proposed ${item.id}. It waits for the user's approval: they review it with \`plug improve\`. Tell them what you proposed and why.`;
 				} catch (error) {
 					if (error instanceof ImprovementError) throw new Error(error.message);
@@ -504,6 +546,18 @@ export class Builtin {
 					done.push(value === null ? `${key} removed` : `${key} set`);
 				}
 				return `${pattern}${profile.length ? ` (profile ${args.profile})` : ""}: ${done.join(", ")}.`;
+			}
+			case "set_toolkit": {
+				const name = str(args.name);
+				if (args.tools === null) await this.plug(["toolkit", "rm", name]);
+				else await this.plug(["toolkit", "set", name, ...(args.tools as string[])]);
+				return args.tools === null ? `Removed toolkit ${name}.` : `Saved toolkit ${name}.`;
+			}
+			case "set_prompt": {
+				const name = str(args.name);
+				if (args.prompt === null) await this.plug(["prompt", "rm", name]);
+				else await this.plug(["prompt", "set", name, JSON.stringify(args.prompt)]);
+				return args.prompt === null ? `Removed the prompt ${name}.` : `Saved the prompt ${name}; it shows as /mcp__plugboard__${name} in Claude Code (after a reconnect).`;
 			}
 			case "set_profile": {
 				const name = str(args.name);

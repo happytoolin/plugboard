@@ -24,6 +24,8 @@ import { computeInsights, effectOf, windowMs } from "../improve/insights.ts";
 import { ImprovementError } from "../improve/store.ts";
 import { cachedIconDataUri, serverIcon, siteIcon } from "./icons.ts";
 import { createPlugboardServer, profileFromRequest } from "./mcp.ts";
+import { type EventData, fireEvent, HealthEvents } from "./events.ts";
+import type { EventName } from "../config/types.ts";
 import { cancelledPage, failurePage, finishingPage, startPage, successPage } from "./pages.ts";
 import { bearerMatches, ensureToken, healthProof } from "./token.ts";
 import { ApiError, errorResponse, jsonBody, query, Router } from "./router.ts";
@@ -86,12 +88,17 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 	const loaded = await ctx.config();
 	const port = options.port ?? loaded.config.port;
 	const token = await ensureToken();
+	// The user's event commands (events in the config), read from the current config each time.
+	const fire = (name: EventName, data: EventData) => void fireEvent(ctx.currentConfig(), name, data);
+	const health = new HealthEvents(fire);
+	ctx.onHealth = (server, state) => health.update(server, state.state, state.message);
 	const approvals = new ApprovalBroker({
 		timeoutMs: () => ctx.currentConfig().approvals.timeoutMs,
 		allowAlways: async (toolId) => ctx.reloadConfig(await setPolicyRule(ctx.path, toolId, "allow")),
 		onRequest: (approval, watched) => {
 			emitEvent("plugboard.approval.requested", { [PB.toolId]: approval.toolId, [PB.server]: approval.server, [PB.client]: approval.client, watched });
 			console.error(`[approvals] ${approval.client} wants ${approval.toolId}; waiting for the user (plug approvals)`);
+			fire("approval.waiting", { tool: approval.toolId, server: approval.server, client: approval.client, message: `${approval.client} wants to call ${approval.toolId}`, watched });
 			// Nobody is watching: bring up the Mac app, in the background, so the user sees the request.
 			if (!watched) openApp();
 		},
@@ -116,6 +123,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 		improvements: ctx.improvements,
 		log: ctx.log,
 		usage: ctx.usage,
+		onProposal: (summary, client) => fire("proposal.new", { client, message: summary }),
 	});
 	const runner = await ctx.runner(false, approvals.approver({ client: "plugboard" }), builtin);
 	const flows = new Map<string, Flow>();

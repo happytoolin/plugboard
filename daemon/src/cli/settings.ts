@@ -1,5 +1,6 @@
 import { setConfigValue } from "../config/file.ts";
-import type { AgentChanges, ToolSettings } from "../config/types.ts";
+import { type AgentChanges, EVENT_NAMES, type EventName, type ToolSettings } from "../config/types.ts";
+import { fireEvent } from "../server/events.ts";
 import { flag, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { emit } from "./output.ts";
@@ -170,4 +171,84 @@ export async function profileCommand(ctx: Context, argv: string[]): Promise<numb
 		return 0;
 	}
 	throw new UsageError(PROFILE_USAGE);
+}
+
+const TOOLKIT_USAGE = `Usage:
+  plug toolkit                         toolkits: tools grouped across servers
+  plug toolkit set <name> <pattern…>   e.g. plug toolkit set oncall "datadog__*" vercel__get_runtime_logs
+  plug toolkit rm <name>
+A profile can be limited to toolkits ("toolkits": ["oncall"]); agents list one with search({ server: "oncall" }).`;
+
+export async function toolkitCommand(ctx: Context, argv: string[]): Promise<number> {
+	const [action = "ls", name, ...patterns] = parseArgs(argv).positionals;
+	const { config, path } = await ctx.config();
+	if (action === "ls" || action === "list") {
+		const kits = Object.entries(config.toolkits);
+		emit(ctx, () => (kits.length ? kits.map(([n, p]) => `${c.bold(n)}  ${p.join(", ")}`).join("\n") : `No toolkits. ${hint("plug toolkit set <name> <pattern…>")}`), config.toolkits);
+		return 0;
+	}
+	if (!name || (action === "set" && patterns.length === 0) || !["set", "rm", "remove"].includes(action)) throw new UsageError(TOOLKIT_USAGE);
+	ctx.reloadConfig(await setConfigValue(path, ["toolkits", name], action === "set" ? patterns : undefined));
+	emit(ctx, `${sym.ok()} toolkit ${c.bold(name)} ${action === "set" ? "saved" : "removed"}`, { toolkit: name, ...(action === "set" ? { tools: patterns } : { removed: true }) });
+	return 0;
+}
+
+const PROMPT_USAGE = `Usage:
+  plug prompt                          your prompts: slash commands in agents (/mcp__plugboard__<name>)
+  plug prompt set <name> '<json>'      '{"text": "Triage {{service}}: …", "description": "…", "arguments": [{"name": "service", "required": true}]}'
+  plug prompt rm <name>`;
+
+export async function promptCommand(ctx: Context, argv: string[]): Promise<number> {
+	const [action = "ls", name, raw] = parseArgs(argv).positionals;
+	const { config, path } = await ctx.config();
+	if (action === "ls" || action === "list") {
+		const prompts = Object.entries(config.prompts);
+		emit(
+			ctx,
+			() => (prompts.length ? prompts.map(([n, p]) => `${c.bold(`/${n}`)}${p.arguments.length ? ` ${c.dim(p.arguments.map((a) => (a.required ? a.name : `${a.name}?`)).join(" "))}` : ""}  ${p.description ?? p.text.split("\n")[0]}`).join("\n") : `No prompts of your own. ${hint("plug prompt set <name> '<json>'")}`),
+			config.prompts,
+		);
+		return 0;
+	}
+	if (!name || !["set", "rm", "remove"].includes(action) || (action === "set" && raw === undefined)) throw new UsageError(PROMPT_USAGE);
+	let value: unknown;
+	if (action === "set") {
+		try {
+			value = JSON.parse(raw as string);
+		} catch {
+			throw new UsageError(`The prompt must be JSON: '{"text": "…"}'`);
+		}
+	}
+	ctx.reloadConfig(await setConfigValue(path, ["prompts", name], value));
+	emit(ctx, `${sym.ok()} prompt ${c.bold(`/${name}`)} ${action === "set" ? "saved; agents see it after they reconnect" : "removed"}`, { prompt: name, ...(value ? { value } : { removed: true }) });
+	return 0;
+}
+
+const EVENT_USAGE = `Usage:
+  plug event                           commands that run when something happens
+  plug event set <event> '<command>'   events: ${EVENT_NAMES.join(", ")}
+  plug event rm <event>
+  plug event test <event>              run it once with sample data
+The command runs with /bin/sh, gets the event as JSON on stdin and in $PLUG_EVENT_JSON, and its
+fields as $PLUG_EVENT, $PLUG_SERVER, $PLUG_TOOL, $PLUG_CLIENT, $PLUG_MESSAGE. Agents can't set these.
+Example: plug event set approval.waiting 'osascript -e "display notification \\"$PLUG_MESSAGE\\" with title \\"Plugboard\\""'`;
+
+export async function eventCommand(ctx: Context, argv: string[]): Promise<number> {
+	const [action = "ls", name, command] = parseArgs(argv).positionals;
+	const { config, path } = await ctx.config();
+	if (action === "ls" || action === "list") {
+		emit(ctx, () => EVENT_NAMES.map((event) => `${c.bold(event.padEnd(17))} ${config.events[event] ?? c.dim("nothing")}`).join("\n"), config.events);
+		return 0;
+	}
+	if (!name || !(EVENT_NAMES as readonly string[]).includes(name)) throw new UsageError(EVENT_USAGE);
+	if (action === "test") {
+		if (!config.events[name as EventName]) throw new UsageError(`No command for ${name}. Set one: plug event set ${name} '<command>'`);
+		const code = await fireEvent(config, name as EventName, { server: "example", tool: "example__tool", client: "plug", message: `A test of ${name} from plug event test` });
+		emit(ctx, code === 0 ? `${sym.ok()} ${name}: the command ran` : `${sym.fail()} ${name}: the command exited with ${code}`, { event: name, exitCode: code });
+		return code === 0 ? 0 : 1;
+	}
+	if (!["set", "rm", "remove"].includes(action) || (action === "set" && !command)) throw new UsageError(EVENT_USAGE);
+	ctx.reloadConfig(await setConfigValue(path, ["events", name], action === "set" ? command : undefined));
+	emit(ctx, `${sym.ok()} ${name}: ${action === "set" ? "set" : "removed"}`, { event: name, ...(action === "set" ? { command } : { removed: true }) });
+	return 0;
 }

@@ -928,9 +928,20 @@ network or file access in the daemon.
    can't slip past a rule), the call, after hooks, masking (so a hook can't undo a mask). They act
    inside `execute` scripts too, which harness hooks can't see into, each in a `plugboard.hook` span.
    Any change to a hook by an agent asks the user, removal included, since hooks are code.
-4. **Toolkits, prompts, event commands.** Named tool groups across servers; the user's own MCP
-   prompts (slash commands in agents); a shell command run on Plugboard events (a server down, an
-   approval waiting, a proposal arriving).
+4. **Toolkits, prompts, event commands** (done: `toolkits`, `prompts`, `events` in the config,
+   `server/events.ts`; tests in `extras.test.ts`).
+   - Toolkits name groups of tool patterns across servers. A profile's `toolkits` limits it to their
+     tools (resolved into `onlyTools` when the config loads); a toolkit name works as `server` in
+     search, and the overview lists them. Agents set them with `set_toolkit`; widening one that a
+     profile uses asks.
+   - The user's prompts are MCP prompts beside Plugboard's review and improve, with `{{argument}}`
+     placeholders, offered in every mode (standalone too). Agents set them with `set_prompt`; any new
+     or changed text asks, since agents follow it when the user runs it.
+   - Event commands: `approval.waiting`, `server.down`, `server.up` (once per change of health),
+     `proposal.new`. `/bin/sh -c` with the event as JSON on stdin and in `PLUG_EVENT_JSON`, plus
+     `PLUG_EVENT`, `PLUG_SERVER`, `PLUG_TOOL`, `PLUG_CLIENT`, `PLUG_MESSAGE`; 15 s at most, output to
+     the daemon log. Only the user sets them (`plug event`, the config): agents have no tool for
+     them, since they run shell commands.
 
 ---
 

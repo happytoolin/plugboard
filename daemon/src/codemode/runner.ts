@@ -8,7 +8,7 @@ import { toolSignature as signature } from "../catalog/signature.ts";
 import type { CatalogTool } from "../catalog/types.ts";
 import type { PlugConfig, Profile } from "../config/types.ts";
 import { context, type Span, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
-import { type Approver, decide, PolicyBlockedError, profileHides, tightenForProfile, toolOffBy } from "../policy/policy.ts";
+import { type Approver, decide, matchesPattern, PolicyBlockedError, profileHides, tightenForProfile, toolOffBy } from "../policy/policy.ts";
 import { applyDefaults, maskResult, presentTool, RateLimiter, ruleDecision, settingsFor } from "../policy/tool-settings.ts";
 import { HookBlocked, replaceResult, runHook } from "../policy/hooks.ts";
 import { jsonBytes, payloadPreview } from "../trace/redact.ts";
@@ -539,7 +539,10 @@ export class CodeRunner {
 		const statuses = new Map((await this.statuses()).filter((s) => inProfile(s.name)).map((s) => [s.name, s]));
 		const recipeCount = this.deps.improvements ? this.deps.catalog.tools(RECIPES_SERVER).length : 0;
 		const isRecipes = options.server === RECIPES_SERVER && this.deps.improvements !== undefined;
-		if (options.server && !notes[options.server] && !isRecipes) return `No server named "${options.server}". Search with an empty query to list servers.`;
+		// A toolkit name works where a server name does: its tools, across servers.
+		const toolkit = options.server && !notes[options.server] && !isRecipes ? config.toolkits[options.server] : undefined;
+		const inKit = (tool: CatalogTool) => !toolkit || toolkit.some((pattern) => matchesPattern(pattern, tool.id));
+		if (options.server && !notes[options.server] && !isRecipes && !toolkit) return `No server or toolkit named "${options.server}". Search with an empty query to list them.`;
 		const tag = (tool: CatalogTool) => `${policyTag(tool)}${isCodeModeTool(tool) ? " [runs its own scripts: send yours to it with call]" : ""}`;
 		const policyTag = (tool: CatalogTool) => {
 			if (tool.server === this.deps.builtin?.server) return this.deps.builtin.tag(tool);
@@ -552,18 +555,26 @@ export class CodeRunner {
 			if (decision.level === "ask") return this.deps.approver ? " [asks the user first]" : ` [blocked: needs approval, and none is set up; the user can allow it with: plug policy set ${tool.id} allow]`;
 			return "";
 		};
+		const kits = Object.entries(config.toolkits);
+		const toolkitsLine = kits.length
+			? `\n\nToolkits (tools grouped across servers): ${kits.map(([name, patterns]) => `${name} (${patterns.join(", ")})`).join("; ")}. List one with search({ query: "", server: "<toolkit>" }).`
+			: "";
 		const recipesLine = recipeCount
 			? `\n\nRecipes: ${recipeCount} saved script${recipeCount === 1 ? "" : "s"} that call several tools in one step, approved by the user. List them with search({ query: "", server: "recipes" }); run one with call, or in a script as recipes.<name>(args).`
 			: "";
 		if (!query.trim()) {
 			if (!options.server) {
 				const overview = describeForAgents([...statuses.values()]);
-				return overview ? `Servers:\n${overview}${recipesLine}\n\nSearch with a query, e.g. search({ query: "list issues" }), or list one server's tools with search({ query: "", server: "linear" }).${this.manageNote()}` : `No servers are configured.${this.manageNote()}`;
+				return overview ? `Servers:\n${overview}${recipesLine}${toolkitsLine}\n\nSearch with a query, e.g. search({ query: "list issues" }), or list one server's tools with search({ query: "", server: "linear" }).${this.manageNote()}` : `No servers are configured.${this.manageNote()}`;
 			}
-			const all = this.deps.catalog.tools(options.server);
+			const all = toolkit ? this.deps.catalog.tools().filter(inKit) : this.deps.catalog.tools(options.server);
 			const tools = all.filter((tool) => this.visible(config, tool, scope));
 			const limit = options.limit ?? 25;
-			const header = isRecipes ? "Recipes: saved scripts that call several tools in one step, approved by the user." : describeForAgents([statuses.get(options.server) as ServerStatus]);
+			const header = isRecipes
+				? "Recipes: saved scripts that call several tools in one step, approved by the user."
+				: toolkit
+					? `Toolkit ${options.server}: ${toolkit.join(", ")}.`
+					: describeForAgents([statuses.get(options.server) as ServerStatus]);
 			const lines = tools.slice(0, limit).map((tool) => `- ${signature(tool)}${tag(tool)}: ${firstLine(this.shown(tool, scope).description)}`);
 			const more = tools.length > limit ? `\n… and ${tools.length - limit} more; search with a query to narrow them down.` : "";
 			return `${header}${lines.length ? `\n\n${lines.join("\n")}${more}` : ""}`;
@@ -571,8 +582,8 @@ export class CodeRunner {
 		// Ask for extra hits: turned-off tools are dropped after ranking.
 		const limit = options.limit ?? 8;
 		const hits = this.deps.catalog
-			.search(query, { ...(options.server ? { server: options.server } : {}), limit: limit + 20 })
-			.filter((hit) => this.visible(config, hit, scope))
+			.search(query, { ...(options.server && !toolkit ? { server: options.server } : {}), limit: toolkit ? 50 : limit + 20 })
+			.filter((hit) => this.visible(config, hit, scope) && inKit(hit))
 			.slice(0, limit);
 		try {
 			this.deps.usage?.recordSearch({ client: options.client ?? "unknown", query, ...(options.server ? { server: options.server } : {}), hits: hits.length });

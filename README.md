@@ -118,10 +118,23 @@ plug set linear__save_issue before @hooks/linear.js
 gets `result` and `args` and returns a new result. They run inside scripts too, rules and masks still
 apply after them, and an agent changing a hook always asks you first.
 
+## Toolkits, prompts, and event commands
+
+- **Toolkits** group tools across servers: `plug toolkit set oncall "datadog__*" vercel__get_runtime_logs`.
+  A profile can be limited to toolkits (`"toolkits": ["oncall"]`), and agents list one with
+  `search({ query: "", server: "oncall" })`.
+- **Your own prompts** show in agents as slash commands (`/mcp__plugboard__triage` in Claude Code):
+  `plug prompt set triage '{"text": "Look at {{service}}\'s errors in the last hour.", "arguments": [{"name": "service", "required": true}]}'`.
+- **Event commands** run when an approval is waiting, a server goes down or comes back, or an agent
+  proposes something: `plug event set approval.waiting 'osascript -e "display notification \"$PLUG_MESSAGE\" with title \"Plugboard\""'`,
+  then `plug event test approval.waiting`. The command gets the event as JSON on stdin, and
+  `$PLUG_EVENT`, `$PLUG_SERVER`, `$PLUG_TOOL`, `$PLUG_CLIENT`, `$PLUG_MESSAGE`. Only you set these.
+
 ## Agents can configure Plugboard
 
 Agents change Plugboard's settings with its own tools: servers, tools, policies, profiles
-(`plugboard__set_profile`), tool settings (`plugboard__set_tool_settings`), and proposals. Changes
+(`plugboard__set_profile`), tool settings (`plugboard__set_tool_settings`), toolkits, prompts, and
+proposals. Event commands are the exception: they run shell commands, so only you set them. Changes
 that only tighten happen at once. Anything that loosens (turning on, allowing, a new default, a
 dropped rule or mask, a raised limit, a profile that sees more) asks you first, showing the agent's
 reason.

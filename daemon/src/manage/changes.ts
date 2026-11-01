@@ -72,6 +72,22 @@ function asChange(next: ToolSettings | undefined): Record<string, unknown> {
 	};
 }
 
+/** What a `set_toolkit` call loosens: new tools for the profiles limited to it. */
+export function looserToolkit(name: string, next: unknown, config: PlugConfig): string[] {
+	const users = Object.entries(config.profiles).filter(([, profile]) => profile.toolkits?.includes(name)).map(([profile]) => profile);
+	if (users.length === 0 || !Array.isArray(next)) return [];
+	const added = (next as unknown[]).map(String).filter((pattern) => !(config.toolkits[name] ?? []).includes(pattern));
+	return added.length ? [`adds ${added.join(", ")} to toolkit ${name}, so profile${users.length === 1 ? "" : "s"} ${users.join(", ")} can use ${added.length === 1 ? "it" : "them"}`] : [];
+}
+
+/** What a `set_prompt` call loosens: any new or changed text agents will follow when the user runs it. */
+export function looserPrompt(name: string, next: unknown, config: PlugConfig): string[] {
+	if (next === null) return [];
+	const text = next && typeof next === "object" ? (next as { text?: unknown }).text : undefined;
+	if (config.prompts[name]?.text === text) return [];
+	return [`${config.prompts[name] ? "changes" : "adds"} the prompt /${name}, which agents follow when you run it: “${short(text, 300)}”`];
+}
+
 /** What a `set_profile` call loosens. A new profile loosens nothing: no connection uses it yet. */
 export function looserProfile(current: Profile | undefined, next: unknown, name: string, config: PlugConfig): string[] {
 	if (next === null) return current ? [`removes profile ${name}, so the agents that use it get no tools until they connect differently`] : [];

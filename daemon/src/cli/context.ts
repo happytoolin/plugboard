@@ -33,6 +33,8 @@ export class Context {
 	private snapshot: Promise<EnvSnapshot> | undefined;
 	readonly resolver = new SecretResolver(process.env, async () => ({ ...(await this.stdioEnv()).env }));
 	readonly healthLog: { server: string; health: Health }[] = [];
+	/** Told of every health change (the daemon turns them into server.down and server.up events). */
+	onHealth: ((server: string, health: Health) => void) | undefined;
 
 	constructor(
 		readonly json: boolean,
@@ -150,6 +152,7 @@ export class Context {
 			oauthRedirectUrl: oauthRedirectUrl(config.port),
 			onHealth: (server, health) => {
 				this.healthLog.push({ server, health });
+				this.onHealth?.(server, health);
 				if (this.healthLog.length > 200) this.healthLog.splice(0, this.healthLog.length - 200);
 			},
 			failureBackoffMs: this.failureBackoffMs,

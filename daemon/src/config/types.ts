@@ -75,6 +75,17 @@ export interface ToolSettings {
 	after?: string;
 }
 
+/** A prompt of the user's own: a slash command in agents, with `{{argument}}` placeholders in its text. */
+export interface UserPrompt {
+	description?: string;
+	arguments: { name: string; description?: string; required: boolean }[];
+	text: string;
+}
+
+/** Plugboard events a shell command can follow (`events` in the config). */
+export const EVENT_NAMES = ["approval.waiting", "server.down", "server.up", "proposal.new"] as const;
+export type EventName = (typeof EVENT_NAMES)[number];
+
 /** Who may change Plugboard's settings through its own tools: as usual (tightening runs, loosening asks), every change asks, or none. */
 export type AgentChanges = "open" | "ask" | "locked";
 
@@ -97,6 +108,9 @@ export interface Profile {
 	maxOutputTokens?: number;
 	/** Tool settings on top of the global ones. */
 	tools: Record<string, ToolSettings>;
+	/** Toolkits it is limited to (as named), and the tool patterns they come to. */
+	toolkits?: string[];
+	onlyTools?: string[];
 }
 
 export interface PlugConfig {
@@ -104,6 +118,11 @@ export interface PlugConfig {
 	profiles: Record<string, Profile>;
 	/** Settings per tool id pattern. */
 	tools: Record<string, ToolSettings>;
+	/** Named groups of tool id patterns, across servers. */
+	toolkits: Record<string, string[]>;
+	prompts: Record<string, UserPrompt>;
+	/** A shell command per event; the user's only (agents can't set these). */
+	events: Partial<Record<EventName, string>>;
 	agentChanges: AgentChanges;
 	policy: { default: "auto" | PolicyLevel; rules: Record<string, PolicyLevel> };
 	codemode: { timeoutMs: number; maxCalls: number; maxOutputTokens: number };

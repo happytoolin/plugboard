@@ -17,6 +17,7 @@ import {
 import { extractContext, inSpan } from "../trace/telemetry.ts";
 import type { Catalog } from "../catalog/catalog.ts";
 import type { CodeRunner, Scope } from "../codemode/runner.ts";
+import { renderPrompt } from "./events.ts";
 import type { ExecutionLog } from "../codemode/log.ts";
 import type { PlugConfig } from "../config/types.ts";
 import type { Approver } from "../policy/policy.ts";
@@ -223,16 +224,29 @@ function clientName(server: Server, ctx: ServerContext): string {
 }
 
 export function createPlugboardServer(deps: ServerDeps): Server {
+	const userPrompts = () => deps.config().prompts;
+	const hasPrompts = Boolean(deps.approvals) || Object.keys(userPrompts()).length > 0;
 	const server = new Server(
 		{ name: "plugboard", title: "Plugboard", version: pkg.version },
-		{ capabilities: { tools: {}, ...(deps.approvals ? { prompts: {} } : {}) }, instructions: serverInstructions(deps.config(), deps.catalog, deps.profile) },
+		{ capabilities: { tools: {}, ...(hasPrompts ? { prompts: {} } : {}) }, instructions: serverInstructions(deps.config(), deps.catalog, deps.profile) },
 	);
 
-	// The daemon offers a prompt to review a server's tools; Claude Code shows it as /mcp__plugboard__review.
-	if (deps.approvals) {
-		server.setRequestHandler("prompts/list", async () => ({ prompts: [REVIEW_PROMPT, IMPROVE_PROMPT] }) as never);
+	// Prompts are slash commands in agents (Claude Code: /mcp__plugboard__<name>): Plugboard's own
+	// review and improve (daemon only, where agents can change settings), and the user's own.
+	if (hasPrompts) {
+		server.setRequestHandler("prompts/list", async () => {
+			const own = Object.entries(userPrompts()).map(([name, prompt]) => ({
+				name,
+				...(prompt.description ? { description: prompt.description } : {}),
+				arguments: prompt.arguments.map((arg) => ({ name: arg.name, ...(arg.description ? { description: arg.description } : {}), required: arg.required })),
+			}));
+			return { prompts: [...(deps.approvals ? [REVIEW_PROMPT, IMPROVE_PROMPT] : []), ...own] } as never;
+		});
 		server.setRequestHandler("prompts/get", async (request) => {
 			const params = request.params as { name: string; arguments?: Record<string, string> };
+			const mine = userPrompts()[params.name];
+			if (mine) return { ...(mine.description ? { description: mine.description } : {}), messages: [{ role: "user", content: { type: "text", text: renderPrompt(mine.text, mine.arguments, params.arguments) } }] } as never;
+			if (!deps.approvals) throw new Error(`Unknown prompt ${params.name}`);
 			if (params.name === IMPROVE_PROMPT.name) {
 				return { description: IMPROVE_PROMPT.description, messages: [{ role: "user", content: { type: "text", text: improvePromptText(params.arguments?.since?.trim(), params.arguments?.tool?.trim()) } }] } as never;
 			}

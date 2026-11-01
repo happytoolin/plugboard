@@ -89,7 +89,7 @@ describe("what a profile sees and may call", () => {
 		expect(overview).toContain("- linear:");
 		expect(overview).not.toContain("vercel");
 		expect(await runner.search("projects", { scope: scope("desktop") })).not.toContain("vercel__");
-		expect(await runner.search("", { server: "vercel", scope: scope("desktop") })).toContain('No server named "vercel"');
+		expect(await runner.search("", { server: "vercel", scope: scope("desktop") })).toContain('No server or toolkit named "vercel"');
 		const script = await runner.execute("return await tools.vercel.list_projects({})", { client: "agent", scope: scope("desktop") });
 		expect(script.ok).toBe(false);
 		await expect(runner.callForAgent(tool("vercel__delete_project"), {}, { client: "agent", scope: scope("codex") })).rejects.toThrow("profile codex does not include it");
