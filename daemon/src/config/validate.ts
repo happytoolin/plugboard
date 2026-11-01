@@ -311,7 +311,7 @@ export function validateTools(raw: unknown, at: string, errors: string[], warnin
 			errors.push(`${where} must be an object`);
 			continue;
 		}
-		for (const key of Object.keys(entry)) if (!["defaults", "rules", "mask", "limit", "description"].includes(key)) warnings.push(`${where}.${key} is not a tool setting and is ignored`);
+		for (const key of Object.keys(entry)) if (!["defaults", "rules", "mask", "limit", "description", "before", "after"].includes(key)) warnings.push(`${where}.${key} is not a tool setting and is ignored`);
 		const settings: ToolSettings = { rules: [], mask: [] };
 		if (entry.defaults !== undefined) {
 			if (isRecord(entry.defaults)) settings.defaults = entry.defaults;
@@ -350,6 +350,21 @@ export function validateTools(raw: unknown, at: string, errors: string[], warnin
 		if (entry.description !== undefined) {
 			if (typeof entry.description === "string" && entry.description.trim()) settings.description = entry.description.trim();
 			else errors.push(`${where}.description must be text`);
+		}
+		for (const hook of ["before", "after"] as const) {
+			const code = entry[hook];
+			if (code === undefined) continue;
+			if (typeof code !== "string" || !code.trim() || code.length > 20_000) {
+				errors.push(`${where}.${hook} must be JavaScript (at most 20,000 characters)`);
+				continue;
+			}
+			try {
+				// Parsed, not run: the body of an async function with args (and result) in scope.
+				new ((async () => {}).constructor as new (...params: string[]) => unknown)("args", "result", "block", code);
+				settings[hook] = code;
+			} catch (error) {
+				errors.push(`${where}.${hook} does not parse: ${error instanceof Error ? error.message : String(error)}`);
+			}
 		}
 		tools[pattern] = settings;
 	}

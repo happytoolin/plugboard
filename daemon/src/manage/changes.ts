@@ -51,6 +51,11 @@ export function looserToolSettings(current: ToolSettings | undefined, change: Re
 	if ("description" in change && change.description !== null && change.description !== current?.description) {
 		out.push(`changes what agents read about it to “${short(change.description)}”`);
 	}
+	// Hooks are code that rewrites or blocks calls: any change, removal included, is the user's call.
+	for (const hook of ["before", "after"] as const) {
+		if (!(hook in change) || (change[hook] ?? undefined) === current?.[hook]) continue;
+		out.push(change[hook] === null ? `removes its ${hook} hook` : `sets its ${hook} hook to this code: ${short(change[hook], 300)}`);
+	}
 	return out;
 }
 
@@ -62,6 +67,8 @@ function asChange(next: ToolSettings | undefined): Record<string, unknown> {
 		mask: next?.mask ?? null,
 		limit: next?.limit?.text ?? null,
 		description: next?.description ?? null,
+		before: next?.before ?? null,
+		after: next?.after ?? null,
 	};
 }
 

@@ -70,6 +70,9 @@ export interface ToolSettings {
 	limit?: { count: number; perMs: number; text: string };
 	/** What agents read instead of the server's description. */
 	description?: string;
+	/** Call hooks: JavaScript run before the call (`args` in scope) or after it (`result`, `args`). */
+	before?: string;
+	after?: string;
 }
 
 /** Who may change Plugboard's settings through its own tools: as usual (tightening runs, loosening asks), every change asks, or none. */

@@ -921,9 +921,13 @@ network or file access in the daemon.
      invitations from the instructions; reads still work. It governs agents acting through
      Plugboard: an agent with an unrestricted shell can still edit files as the user, which the
      agent's own sandbox or permissions must stop.
-3. **Call hooks.** `before(args)` and `after(result)` in the QuickJS sandbox for tools matching a
-   pattern: rewrite, trim, mask, or block with a reason. They also act inside `execute` scripts,
-   which harness hooks can't see into. Traced as their own span.
+3. **Call hooks** (done: `policy/hooks.ts`, `before`/`after` in tool settings). JavaScript in a fresh
+   QuickJS sandbox per call (no network, files, or tools; 2 s, 64 MB). `before` has `args`: return
+   new arguments, nothing to keep them, or `block("why")`. `after` has `result` and `args`: return a
+   new result, or nothing. Order: defaults, before hooks, the argument check and rules (so a hook
+   can't slip past a rule), the call, after hooks, masking (so a hook can't undo a mask). They act
+   inside `execute` scripts too, which harness hooks can't see into, each in a `plugboard.hook` span.
+   Any change to a hook by an agent asks the user, removal included, since hooks are code.
 4. **Toolkits, prompts, event commands.** Named tool groups across servers; the user's own MCP
    prompts (slash commands in agents); a shell command run on Plugboard events (a server down, an
    approval waiting, a proposal arriving).

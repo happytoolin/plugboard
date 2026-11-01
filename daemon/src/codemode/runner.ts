@@ -10,6 +10,7 @@ import type { PlugConfig, Profile } from "../config/types.ts";
 import { context, type Span, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import { type Approver, decide, PolicyBlockedError, profileHides, tightenForProfile, toolOffBy } from "../policy/policy.ts";
 import { applyDefaults, maskResult, presentTool, RateLimiter, ruleDecision, settingsFor } from "../policy/tool-settings.ts";
+import { HookBlocked, replaceResult, runHook } from "../policy/hooks.ts";
 import { jsonBytes, payloadPreview } from "../trace/redact.ts";
 import {
 	ATTR_ERROR_TYPE,
@@ -318,6 +319,21 @@ export class CodeRunner {
 		return lines.length ? `Hint: the results this script got look like this:\n${lines.join("\n")}` : undefined;
 	}
 
+	/** One call hook, in its own span. */
+	private hook(kind: "before" | "after", hook: { code: string; from: string }, input: { args: unknown; result?: unknown }, signal?: AbortSignal): Promise<unknown> {
+		return inSpan(`plugboard.hook ${kind}`, { attributes: { [PB.hook]: hook.from } }, async (span) => {
+			try {
+				const value = await runHook(hook.code, hook.from, input, kind, signal);
+				span.setAttribute(PB.hookChanged, value !== undefined);
+				return value;
+			} catch (error) {
+				span.setStatus({ code: SpanStatusCode.ERROR, message: error instanceof Error ? error.message : String(error) });
+				span.setAttribute(ATTR_ERROR_TYPE, error instanceof HookBlocked ? "hook_blocked" : "hook_failed");
+				throw error;
+			}
+		});
+	}
+
 	/** Approved notes on a tool, as text agents read next to it. */
 	notesText(tool: CatalogTool): string | undefined {
 		const notes = this.deps.improvements?.notesFor(tool.id) ?? [];
@@ -383,6 +399,14 @@ export class CodeRunner {
 		// The user's settings for this tool: defaults fill in what the call left out.
 		const settings = builtin ? undefined : settingsFor(this.deps.config(), tool, scope);
 		if (settings) args = applyDefaults(args, settings.defaults);
+		// The user's before hooks may rewrite the arguments or block the call; the checks and rules below see what they return.
+		for (const hook of settings?.before ?? []) {
+			const changed = await this.hook("before", hook, { args }, signal);
+			if (changed !== undefined) {
+				if (!changed || typeof changed !== "object" || Array.isArray(changed)) throw new Error(`The user's hook (${hook.from}) must return the arguments object, or nothing to keep them.`);
+				args = changed;
+			}
+		}
 		// Arguments that can't work, said plainly before the call goes anywhere.
 		const invalid = builtin ? undefined : checkArgs(tool, args);
 		if (invalid) {
@@ -445,6 +469,24 @@ export class CodeRunner {
 			// A server that is down or signed out is not this call's fault: the pool's own backoff covers it.
 			if (!signal?.aborted && !(error instanceof UpstreamUnavailableError)) this.repeats.failed(tool.id, args ?? {}, error instanceof Error ? error.message : String(error));
 			throw error;
+		}
+		// The user's after hooks reshape a successful result; masking comes last, so a hook can't undo it.
+		if (!result.isError) {
+			for (const hook of settings?.after ?? []) {
+				let value: unknown;
+				try {
+					value = unwrapResult(result, tool.id);
+				} catch {
+					break;
+				}
+				try {
+					const changed = await this.hook("after", hook, { args, result: value }, signal);
+					if (changed !== undefined) result = replaceResult(result, changed);
+				} catch (error) {
+					if (!(error instanceof HookBlocked)) throw error;
+					result = { content: [{ type: "text", text: error.message }], isError: true };
+				}
+			}
 		}
 		// Masked fields never reach a script, the model, or a trace.
 		if (settings?.masks.length) result = maskResult(result, settings.masks);

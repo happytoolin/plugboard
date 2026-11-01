@@ -143,6 +143,8 @@ export const BUILTIN_TOOLS: Tool[] = [
 				mask: { type: ["array", "null"], items: { type: "string" } },
 				limit: { type: ["string", "null"] },
 				description: { type: ["string", "null"] },
+				before: { type: ["string", "null"], description: "JavaScript run before each call, with args in scope: return new args, nothing to keep them, or block(\"why\"). Always asks the user." },
+				after: { type: ["string", "null"], description: "JavaScript run after each call, with result and args in scope: return a new result, or nothing to keep it. Always asks the user." },
 				reason: REASON,
 			},
 			required: ["tool", "reason"],
@@ -351,7 +353,7 @@ export class Builtin {
 	check(tool: CatalogTool, args: Record<string, unknown>): string | undefined {
 		if (tool.name === "set_tool_settings") {
 			if (!/^[A-Za-z0-9_$*]+$/.test(str(args.tool))) return 'tool must be a tool id or a pattern with *, e.g. "supabase__*".';
-			if (!["defaults", "rules", "mask", "limit", "description"].some((key) => key in args)) return "Pass at least one of defaults, rules, mask, limit, or description (null removes one).";
+			if (!["defaults", "rules", "mask", "limit", "description", "before", "after"].some((key) => key in args)) return "Pass at least one of defaults, rules, mask, limit, description, before, or after (null removes one).";
 			const defaults = args.defaults;
 			if (defaults && typeof defaults === "object") {
 				for (const [key, value] of Object.entries(defaults)) {
@@ -494,7 +496,7 @@ export class Builtin {
 				const pattern = str(args.tool);
 				const profile = typeof args.profile === "string" && args.profile ? ["--profile", args.profile] : [];
 				const done: string[] = [];
-				for (const key of ["defaults", "rules", "mask", "limit", "description"] as const) {
+				for (const key of ["defaults", "rules", "mask", "limit", "description", "before", "after"] as const) {
 					if (!(key in args)) continue;
 					const value = args[key];
 					if (value === null) await this.plug(["unset", pattern, key, ...profile]);

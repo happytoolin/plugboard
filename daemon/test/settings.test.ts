@@ -124,6 +124,55 @@ describe("tool settings", () => {
 	});
 });
 
+describe("call hooks", () => {
+	it("lets a before hook rewrite arguments, and rules still see the result", async () => {
+		const { runner, sent } = setup({
+			tools: {
+				linear__save_issue: {
+					before: "args.title = args.title.trim(); if (!args.team) args.team = 'ENG'; return args",
+					rules: [{ if: { team: { not: "ENG" } }, then: "deny", reason: "ENG only" }],
+				},
+			},
+		});
+		const outcome = await runner.execute('return await tools.linear.save_issue({ title: "  Bug  " })', { client: "agent" });
+		expect(outcome.ok).toBe(true);
+		expect(sent[0]?.args).toEqual({ title: "Bug", team: "ENG" });
+		const denied = await runner.execute('await tools.linear.save_issue({ title: "x", team: "OPS" })', { client: "agent" });
+		expect(denied.text).toContain("ENG only");
+	});
+
+	it("blocks a call when the hook says so, before anything is sent", async () => {
+		const { runner, sent } = setup({ tools: { linear__save_issue: { before: 'if (/urgent/i.test(args.title)) block("No urgent issues from agents"); return args' } } });
+		const outcome = await runner.execute('await tools.linear.save_issue({ title: "URGENT fix", team: "ENG" })', { client: "agent" });
+		expect(outcome.text).toContain(`Blocked by the user's hook (tools["linear__save_issue"].before): No urgent issues from agents`);
+		expect(sent).toHaveLength(0);
+	});
+
+	it("lets an after hook reshape a result, and masking still applies after it", async () => {
+		const { runner } = setup({ tools: { linear__list_users: { after: "return result.map((u) => ({ name: u.name.toUpperCase(), email: u.email }))", mask: ["email"] } } });
+		const outcome = await runner.execute("return await tools.linear.list_users({})", { client: "agent" });
+		expect(outcome.text).toContain('"name": "ADA"');
+		expect(outcome.text).toContain('"email": "[masked]"');
+		expect(outcome.text).not.toContain("phone");
+	});
+
+	it("reports a broken or endless hook, and keeps it from running forever", async () => {
+		const { runner } = setup({ tools: { linear__list_users: { before: "while (true) {}" }, linear__save_issue: { before: "return 5" } } });
+		const endless = await runner.execute("await tools.linear.list_users({})", { client: "agent" });
+		expect(endless.text).toContain("ran longer than 2 seconds");
+		const wrong = await runner.execute('await tools.linear.save_issue({ title: "x", team: "ENG" })', { client: "agent" });
+		expect(wrong.text).toContain("must return the arguments object");
+		expect(validateConfig({ tools: { x: { before: "return (" } } }).errors.join()).toContain("before does not parse");
+	}, 15_000);
+
+	it("asks the user for any change to a hook", () => {
+		const current = validateConfig({ tools: { t: { before: "return args" } } }).config.tools.t;
+		expect(looserToolSettings(undefined, { before: "return args" })[0]).toContain("sets its before hook to this code: return args");
+		expect(looserToolSettings(current, { before: null })).toEqual(["removes its before hook"]);
+		expect(looserToolSettings(current, { before: "return args" })).toEqual([]);
+	});
+});
+
 describe("which changes loosen", () => {
 	const current = validateConfig({ tools: { t: { defaults: { team: "ENG" }, rules: [{ if: { team: "OPS" }, then: "deny" }], mask: ["email"], limit: "10/h", description: "Mine." } } }).config.tools.t;
 

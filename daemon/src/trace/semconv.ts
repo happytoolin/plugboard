@@ -71,6 +71,9 @@ export const PB = {
 	isError: "plugboard.tool.is_error",
 	/** The call was not sent: the same call kept failing (repeat guard). */
 	held: "plugboard.tool.held",
+	/** Which call hook ran (tools["…"].before or .after), and whether it changed anything. */
+	hook: "plugboard.hook",
+	hookChanged: "plugboard.hook.changed",
 	/** The connection's profile (PLAN.md §15a). */
 	profile: "plugboard.profile",
 	/** A direct call's result was cut to an overview or trimmed by a view before the model saw it. */

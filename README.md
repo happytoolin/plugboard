@@ -105,6 +105,19 @@ plug settings
 
 Add `--profile NAME` to set them for one profile only; they apply on top of the global ones.
 
+**Hooks** are a few lines of JavaScript run around each call, in a sandbox with no network or files:
+
+```sh
+plug set linear__save_issue before 'if (!args.labels) args.labels = ["from-agent"]; return args'
+plug set "slack__send_*" before 'if (/#general/.test(args.channel)) block("Not in #general"); return args'
+plug set vercel__list_deployments after 'return result.deployments.slice(0, 10)'
+plug set linear__save_issue before @hooks/linear.js
+```
+
+`before` gets `args` and returns new ones (or nothing to keep them), or calls `block("why")`. `after`
+gets `result` and `args` and returns a new result. They run inside scripts too, rules and masks still
+apply after them, and an agent changing a hook always asks you first.
+
 ## Agents can configure Plugboard
 
 Agents change Plugboard's settings with its own tools: servers, tools, policies, profiles

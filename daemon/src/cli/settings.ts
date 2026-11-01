@@ -12,7 +12,7 @@ import { c, formatHelp, heading, hint, sym } from "./style.ts";
  * agent with a shell can't unlock it with a command.
  */
 
-const SETTINGS = ["defaults", "rules", "mask", "limit", "description"] as const;
+const SETTINGS = ["defaults", "rules", "mask", "limit", "description", "before", "after"] as const;
 type Setting = (typeof SETTINGS)[number];
 
 const SET_USAGE = `Usage:
@@ -22,6 +22,8 @@ const SET_USAGE = `Usage:
       mask         '["email", "user.phone", "/sk-[A-Za-z0-9]+/"]'   hidden in results
       limit        20/h                                       calls per s, m, h, or d
       description  "What agents read instead"
+      before       'if (!args.team) args.team = "ENG"; return args'   JavaScript, or @file.js
+      after        'return result.filter((x) => !x.archived)'          (block("why") refuses)
   plug unset <tool pattern> [setting] [--profile NAME]
   plug settings                    every tool setting, profile, and the agent lock
 
@@ -34,8 +36,13 @@ const PROFILE_USAGE = `Usage:
   plug profile rm <name>
 Connect an agent with one: plug connect <client> --profile <name>`;
 
+async function readValue(setting: Setting, raw: string): Promise<unknown> {
+	if ((setting === "before" || setting === "after") && raw.startsWith("@")) return Bun.file(raw.slice(1)).text();
+	return parseValue(setting, raw);
+}
+
 function parseValue(setting: Setting, raw: string): unknown {
-	if (setting === "limit" || setting === "description") {
+	if (setting === "limit" || setting === "description" || setting === "before" || setting === "after") {
 		try {
 			const parsed = JSON.parse(raw) as unknown;
 			if (typeof parsed === "string") return parsed;
@@ -63,8 +70,9 @@ export async function setCommand(ctx: Context, argv: string[]): Promise<number> 
 	if (!pattern || !setting || raw === undefined || !SETTINGS.includes(setting as Setting)) throw new UsageError(SET_USAGE);
 	const keys = [...(await base(ctx, flag(args, "profile"))), pattern, setting];
 	const { path } = await ctx.config();
-	ctx.reloadConfig(await setConfigValue(path, keys, parseValue(setting as Setting, raw)));
-	emit(ctx, `${sym.ok()} ${keys.join(".")} set`, { set: keys, value: parseValue(setting as Setting, raw) });
+	const value = await readValue(setting as Setting, raw);
+	ctx.reloadConfig(await setConfigValue(path, keys, value));
+	emit(ctx, `${sym.ok()} ${keys.join(".")} set`, { set: keys, value });
 	return 0;
 }
 
@@ -87,6 +95,8 @@ function describeSettings(tools: Record<string, ToolSettings>, indent: string): 
 		...(s.mask.length ? [`${indent}  mask ${s.mask.join(", ")}`] : []),
 		...(s.limit ? [`${indent}  limit ${s.limit.text}`] : []),
 		...(s.description ? [`${indent}  description “${s.description}”`] : []),
+		...(s.before ? [`${indent}  before hook: ${s.before.split("\n")[0]}${s.before.includes("\n") ? " …" : ""}`] : []),
+		...(s.after ? [`${indent}  after hook: ${s.after.split("\n")[0]}${s.after.includes("\n") ? " …" : ""}`] : []),
 	]);
 }
 

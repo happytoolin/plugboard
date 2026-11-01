@@ -15,6 +15,9 @@ export interface EffectiveSettings {
 	masks: string[];
 	limits: { count: number; perMs: number; text: string; key: string }[];
 	description?: string;
+	/** Hooks in order: global ones, least specific first, then the profile's. */
+	before: { code: string; from: string }[];
+	after: { code: string; from: string }[];
 }
 
 const glob = (pattern: string) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
@@ -29,7 +32,7 @@ function matching(tools: Record<string, ToolSettings>, id: string): [string, Too
 
 /** Everything that applies to one tool: the global settings, then the profile's on top. */
 export function settingsFor(config: PlugConfig, tool: Pick<CatalogTool, "id">, profile?: { name: string; profile: Profile }): EffectiveSettings {
-	const out: EffectiveSettings = { defaults: {}, rules: [], masks: [], limits: [] };
+	const out: EffectiveSettings = { defaults: {}, rules: [], masks: [], limits: [], before: [], after: [] };
 	const layers: [string, Record<string, ToolSettings>][] = [["", config.tools], ...(profile ? [[`profile ${profile.name}: `, profile.profile.tools] as [string, Record<string, ToolSettings>]] : [])];
 	for (const [prefix, tools] of layers) {
 		for (const [pattern, settings] of matching(tools, tool.id)) {
@@ -38,6 +41,8 @@ export function settingsFor(config: PlugConfig, tool: Pick<CatalogTool, "id">, p
 			out.masks.push(...settings.mask);
 			if (settings.limit) out.limits.push({ ...settings.limit, key: `${prefix}${pattern}` });
 			if (settings.description !== undefined) out.description = settings.description;
+			if (settings.before) out.before.push({ code: settings.before, from: `${prefix}tools["${pattern}"].before` });
+			if (settings.after) out.after.push({ code: settings.after, from: `${prefix}tools["${pattern}"].after` });
 		}
 	}
 	out.masks = [...new Set(out.masks)];
