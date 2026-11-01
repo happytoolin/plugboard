@@ -156,12 +156,22 @@ struct MenuBarMenu: View {
 	/// The server's icon at menu size, with a status dot in its corner when it needs the user.
 	private func menuIcon(_ server: Server) -> NSImage {
 		let size = NSSize(width: 16, height: 16)
+		let icon = store.icons[server.name]
+		let look = icon.map { IconLook.of($0) }
 		let image = NSImage(size: size, flipped: false) { rect in
-			if let icon = store.icons[server.name] {
+			if let icon, let look {
+				// As in LogoTile: edge to edge when the logo has its own background; a plain mark the
+				// menu's shade would hide is drawn in the opposite one.
+				NSGraphicsContext.saveGraphicsState()
 				NSBezierPath(roundedRect: rect, xRadius: 3.5, yRadius: 3.5).addClip()
-				NSColor.white.setFill()
-				rect.fill()
-				icon.draw(in: rect.insetBy(dx: 1.5, dy: 1.5))
+				if look.fullBleed {
+					icon.draw(in: rect)
+				} else {
+					let dark = NSAppearance.currentDrawing().bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+					let flip = (look.tone == .dark && dark) || (look.tone == .light && !dark)
+					(flip ? icon.filled(with: dark ? .white : .black) : icon).draw(in: rect.insetBy(dx: 1, dy: 1))
+				}
+				NSGraphicsContext.restoreGraphicsState()
 			} else {
 				server.statusColor.setFill()
 				NSBezierPath(ovalIn: rect.insetBy(dx: 4, dy: 4)).fill()

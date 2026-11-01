@@ -65,12 +65,14 @@ final class Store {
 
 	/// Where the window is: the sidebar page, restored at launch (PLUGBOARD_SECTION overrides it).
 	var section: Page? = Store.restoredSection() {
-		didSet { UserDefaults.standard.set(section?.rawValue, forKey: "lastSection") }
+		didSet {
+			UserDefaults.standard.set(section?.rawValue, forKey: "lastSection")
+			// Arriving on Servers shows them all; a link to one server selects it right after.
+			if section == .servers, oldValue != .servers { selectedServer = nil }
+		}
 	}
-	/// The server whose page shows beside the list, restored at launch (PLUGBOARD_SERVER overrides it).
-	var selectedServer: String? = ProcessInfo.processInfo.environment["PLUGBOARD_SERVER"] ?? UserDefaults.standard.string(forKey: "lastServer") {
-		didSet { UserDefaults.standard.set(selectedServer, forKey: "lastServer") }
-	}
+	/// The server whose page is open beside the list. None at launch (PLUGBOARD_SERVER opens one, for snapshots).
+	var selectedServer: String? = ProcessInfo.processInfo.environment["PLUGBOARD_SERVER"]
 	/// A sheet to open on the main window, from a menu command or a button anywhere.
 	var sheet: AppSheet? = ProcessInfo.processInfo.environment["PLUGBOARD_SHEET"].flatMap { ["add": AppSheet.addServer, "import": .importServers][$0] }
 	/// Discover's search, so a link can open it already searching.
@@ -179,7 +181,7 @@ final class Store {
 		Log.app.info("Navigate to \(route.url.absoluteString, privacy: .public)")
 		if let page = route.page { section = page }
 		switch route {
-		case let .servers(name): if let name { selectedServer = name }
+		case let .servers(name): selectedServer = name
 		case let .activity(run): focusedRun = run
 		case let .discover(query): discoverQuery = query ?? ""
 		case .agents: break

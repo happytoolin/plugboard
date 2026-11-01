@@ -17,6 +17,107 @@ func plural(_ count: Int, _ one: String, _ many: String? = nil) -> String {
 	"\(count.formatted()) \(count == 1 ? one : many ?? one + "s")"
 }
 
+/// What a logo needs to sit well in a tile: whether it already fills its square (its own background,
+/// like Datadog's or Linear's), and whether it is a plain dark or light mark that would vanish on a
+/// tile of the same shade. Measured once per image.
+struct IconLook: Equatable {
+	enum Tone { case dark, light }
+	var fullBleed: Bool
+	var tone: Tone?
+
+	@MainActor private static let cache = NSMapTable<NSImage, Box>.weakToStrongObjects()
+	private final class Box { let look: IconLook; init(_ look: IconLook) { self.look = look } }
+
+	@MainActor static func of(_ image: NSImage) -> IconLook {
+		if let known = cache.object(forKey: image) { return known.look }
+		let look = measure(image)
+		cache.setObject(Box(look), forKey: image)
+		return look
+	}
+
+	static func measure(_ image: NSImage) -> IconLook {
+		let side = 64
+		guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+		else { return IconLook(fullBleed: false) }
+		NSGraphicsContext.saveGraphicsState()
+		NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+		image.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+		NSGraphicsContext.restoreGraphicsState()
+		func alpha(_ x: Int, _ y: Int) -> CGFloat { rep.colorAt(x: x, y: y)?.alphaComponent ?? 0 }
+		// Opaque at the middle of every edge: a square, rounded square, or circle with its own background.
+		let fullBleed = [alpha(side / 2, 2), alpha(side / 2, side - 3), alpha(2, side / 2), alpha(side - 3, side / 2)].allSatisfy { $0 > 0.9 }
+		var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, count: CGFloat = 0
+		for x in stride(from: 0, to: side, by: 2) {
+			for y in stride(from: 0, to: side, by: 2) {
+				guard let color = rep.colorAt(x: x, y: y), color.alphaComponent > 0.5 else { continue }
+				red += color.redComponent
+				green += color.greenComponent
+				blue += color.blueComponent
+				count += 1
+			}
+		}
+		guard !fullBleed, count > 0 else { return IconLook(fullBleed: fullBleed) }
+		let average = NSColor(red: red / count, green: green / count, blue: blue / count, alpha: 1)
+		guard average.saturationComponent < 0.2 else { return IconLook(fullBleed: false) }
+		let luminance = 0.2126 * average.redComponent + 0.7152 * average.greenComponent + 0.0722 * average.blueComponent
+		return IconLook(fullBleed: false, tone: luminance < 0.3 ? .dark : luminance > 0.85 ? .light : nil)
+	}
+}
+
+extension NSImage {
+	/// The image's shape in one color, drawn into a bitmap of its own (for menus, which can't tint).
+	func filled(with color: NSColor, side: Int = 64) -> NSImage {
+		guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+		else { return self }
+		let rect = NSRect(x: 0, y: 0, width: side, height: side)
+		NSGraphicsContext.saveGraphicsState()
+		NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+		draw(in: rect)
+		color.set()
+		rect.fill(using: .sourceAtop)
+		NSGraphicsContext.restoreGraphicsState()
+		let image = NSImage(size: rect.size)
+		image.addRepresentation(rep)
+		return image
+	}
+}
+
+/// A logo in a tile. A logo with its own background fills the tile to the edges; one without sits on a
+/// soft tile that follows light and dark mode. A plain black mark turns white in dark mode (and a plain
+/// white one black in light mode), so it never disappears.
+struct LogoTile: View {
+	let image: NSImage
+	let size: CGFloat
+	@Environment(\.colorScheme) private var scheme
+
+	var body: some View {
+		let look = IconLook.of(image)
+		let flip = (look.tone == .dark && scheme == .dark) || (look.tone == .light && scheme == .light)
+		ZStack {
+			Rectangle().fill(.fill.quaternary)
+			if look.fullBleed {
+				Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
+			} else if flip {
+				Image(nsImage: image).renderingMode(.template).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+					.foregroundStyle(scheme == .dark ? Color.white : Color.black)
+					.padding(size * 0.14)
+			} else {
+				Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit).padding(size * 0.14)
+			}
+		}
+		.frame(width: size, height: size)
+	}
+}
+
+extension View {
+	/// The rounded square every icon in the app shares, with a hairline edge.
+	func iconShape(_ size: CGFloat) -> some View {
+		frame(width: size, height: size)
+			.clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+			.overlay(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous).strokeBorder(.separator.opacity(0.6), lineWidth: 0.5))
+	}
+}
+
 /// A server's icon: its own (from the daemon), else a monogram on a color of its own, else a symbol.
 struct ServerIcon: View {
 	@Environment(Store.self) private var store
@@ -27,13 +128,7 @@ struct ServerIcon: View {
 	var body: some View {
 		Group {
 			if let image = store.icons[name] {
-				Image(nsImage: image)
-					.resizable()
-					.interpolation(.high)
-					.aspectRatio(contentMode: .fit)
-					.padding(size * 0.12)
-					.frame(maxWidth: .infinity, maxHeight: .infinity)
-					.background(.white)
+				LogoTile(image: image, size: size)
 			} else if kind == "stdio" {
 				Image(systemName: "terminal.fill")
 					.font(.system(size: size * 0.45, weight: .semibold))
@@ -48,9 +143,7 @@ struct ServerIcon: View {
 					.background(monogramColor)
 			}
 		}
-		.frame(width: size, height: size)
-		.clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
-		.overlay(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous).strokeBorder(.separator.opacity(0.6), lineWidth: 0.5))
+		.iconShape(size)
 	}
 
 	/// The same name always gets the same color.

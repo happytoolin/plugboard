@@ -160,13 +160,9 @@ private struct RegistryIcon: View {
 
 	var body: some View {
 		if let image = store.siteIcons[key] {
-			Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit).padding(size * 0.12).frame(width: size, height: size).background(.white)
-				.frame(width: size, height: size)
-				.clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+			LogoTile(image: image, size: size).iconShape(size)
 		} else if let icon = entry.icon, icon.hasPrefix("data:"), let data = dataURI(icon), let image = NSImage(data: data) {
-			Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).padding(size * 0.12).frame(width: size, height: size).background(.white)
-				.frame(width: size, height: size)
-				.clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+			LogoTile(image: image, size: size).iconShape(size)
 		} else {
 			ServerIcon(name: entry.title, kind: entry.install.kind == "remote" ? "http" : "stdio", size: size)
 				.task(id: key) {
