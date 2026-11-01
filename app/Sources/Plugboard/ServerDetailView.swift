@@ -28,7 +28,14 @@ struct ServerDetailView: View {
 		}
 		.navigationTitle(name)
 		// Before the first frame, so the field doesn't fill in while the page comes in.
-		.onAppear { note = server?.note ?? "" }
+		.onAppear {
+			note = server?.note ?? ""
+			// Opened from a search for one of its tools: show that tool.
+			if let filter = store.pendingToolFilter {
+				query = filter
+				store.pendingToolFilter = nil
+			}
+		}
 		.task {
 			// One frame later, so the rest of the page is drawn first.
 			try? await Task.sleep(for: .milliseconds(16))

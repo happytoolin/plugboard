@@ -23,7 +23,7 @@ import SwiftUI
 			settings.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
 			settings.orderFront(nil)
 			// The sidebar again, in a plain window: in the main window it sits on glass a snapshot can't draw.
-			let sidebar = NSWindow(contentViewController: NSHostingController(rootView: Sidebar(search: "").environment(Store.shared).frame(width: 250, height: 520)))
+			let sidebar = NSWindow(contentViewController: NSHostingController(rootView: Sidebar(search: ProcessInfo.processInfo.environment["PLUGBOARD_SNAPSHOT_SEARCH"] ?? "").environment(Store.shared).frame(width: 250, height: 520)))
 			sidebar.title = "Sidebar"
 			sidebar.setFrameOrigin(NSPoint(x: -10_000, y: -12_000))
 			sidebar.orderFront(nil)

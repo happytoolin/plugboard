@@ -47,6 +47,7 @@ import { ApiError, errorResponse, jsonBody, query, Router } from "./router.ts";
  *   /api/review       a safety review of one server's tools             bearer token
  *   /api/insights     what keeps failing, repeating, or returning too much  bearer token
  *   /api/lock         whether agents may change settings (only the app sets it)  bearer token
+ *   /api/catalog      every tool, one line each, for the app's search             bearer token
  *   /api/improvements proposed and approved notes, recipes, views; approve or remove  bearer token
  *   /oauth/start/     before the provider: where you are going      flow id (in the URL)
  *   /oauth/callback   the provider's redirect                       OAuth state
@@ -269,6 +270,20 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			return reviewServer(ctx.currentConfig(), name, ctx.catalog.tools(name));
 		})
 		.get("/api/log", ({ url }) => ctx.log.recent(Math.min(Math.max(wholeNumber(url, "limit", 20) ?? 20, 1), 500)))
+		.get("/api/catalog", () => {
+			// Every tool of every configured server (and the recipes), one line each: what the app's search looks through.
+			const servers = ctx.currentConfig().servers;
+			return ctx.catalog
+				.tools()
+				.filter((tool) => tool.server === "recipes" || servers[tool.server] !== undefined)
+				.map((tool) => ({
+					id: tool.id,
+					server: tool.server,
+					name: tool.name,
+					...(tool.title ? { title: tool.title } : {}),
+					summary: (tool.description ?? "").trim().split("\n")[0]?.slice(0, 200) ?? "",
+				}));
+		})
 		.get("/api/lock", () => ({ agentChanges: ctx.currentConfig().agentChanges }))
 		.post("/api/lock", async ({ request }) => {
 			// The app's switch: whether agents may change Plugboard's settings. The CLI has no command for it.

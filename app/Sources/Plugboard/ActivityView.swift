@@ -13,14 +13,20 @@ struct ActivityView: View {
 	/// The run at the top of the view.
 	@State private var top: String?
 
+	/// The runs listed: the latest ones, and a run opened from search above them when it is older.
+	private var runs: [Execution] {
+		guard let pinned = store.pinnedRun, !store.activity.contains(where: { $0.id == pinned.id }) else { return store.activity }
+		return [pinned] + store.activity
+	}
+
 	var body: some View {
 		Group {
-			if store.activity.isEmpty {
+			if runs.isEmpty {
 				ContentUnavailableView("Nothing has run yet", systemImage: "waveform.path.ecg")
 			} else {
 				ScrollView {
 					LazyVStack(alignment: .leading, spacing: 0) {
-						ForEach(store.activity, id: \.id) { run in
+						ForEach(runs, id: \.id) { run in
 							VStack(spacing: 0) {
 								RunRow(run: run, expanded: opened.contains(run.id)) { toggle(run.id) }
 								Divider()

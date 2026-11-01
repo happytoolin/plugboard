@@ -101,6 +101,39 @@ final class Store {
 	/// A server by name, without scanning the list (trace rows ask once each).
 	func server(named name: String) -> Server? { serversByName[name] }
 
+	/// Load what search looks through, when a search starts (again after 30 seconds).
+	func loadSearch() async {
+		guard let client, searchLoaded.map({ $0.timeIntervalSinceNow < -30 }) ?? true else { return }
+		searchLoaded = .now
+		do {
+			let tools = try await client.get("api/catalog") as Lossy<CatalogEntry>
+			// Recipes have no page here; agents run them.
+			let found = tools.items.filter { $0.server != "recipes" }
+			if found != catalog { catalog = found }
+		} catch {
+			Log.daemon.error("Catalog for search failed: \(describe(error), privacy: .public)")
+		}
+		do {
+			let runs = try await client.get("api/log", query: [URLQueryItem(name: "limit", value: "500")]) as Lossy<Execution>
+			var seen = Set<String>()
+			searchRuns = runs.items.filter { seen.insert($0.id).inserted }
+		} catch {
+			Log.daemon.error("Runs for search failed: \(describe(error), privacy: .public)")
+		}
+	}
+
+	/// Open a tool found by search: its server's page, filtered to it.
+	func openTool(_ tool: CatalogEntry) {
+		pendingToolFilter = tool.name
+		navigate(to: .servers(tool.server))
+	}
+
+	/// Open a run found by search in Activity, pinned at the top when it is older than the ones listed.
+	func openRun(_ run: Execution) {
+		pinnedRun = activity.contains { $0.id == run.id } ? nil : run
+		navigate(to: .activity(run.id))
+	}
+
 	/// The server a tool id belongs to (linear__list_issues → linear), without scanning the list: a
 	/// page of runs asks for every tool chip.
 	func server(forTool id: String) -> Server? {
@@ -196,6 +229,14 @@ final class Store {
 	var discoverQuery = ""
 	/// A run to open on the Activity page, from a link.
 	var focusedRun: String?
+	/// A run opened from search that is older than the runs Activity lists: shown at its top.
+	var pinnedRun: Execution?
+	/// A tool opened from search: its server's page filters its tools by this name when it opens.
+	var pendingToolFilter: String?
+	/// What the sidebar's search looks through besides the pages: every tool, and the last 500 runs.
+	private(set) var catalog: [CatalogEntry] = []
+	private(set) var searchRuns: [Execution] = []
+	private var searchLoaded: Date?
 	/// Set by a link to Settings; the main window opens the Settings window and clears it.
 
 	private static func restoredSection() -> Page {

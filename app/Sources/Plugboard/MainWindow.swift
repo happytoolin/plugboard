@@ -90,33 +90,36 @@ struct Sidebar: View {
 	let search: String
 
 	var body: some View {
-		List(selection: Binding(get: { store.section }, set: { if let page = $0 { store.go(to: Place(page: page)) } })) {
-			if !found(setting: false).isEmpty {
-				Section {
-					ForEach(found(setting: false)) { row($0) }
-				}
-			}
-			if !found(setting: true).isEmpty {
-				Section {
-					ForEach(found(setting: true)) { row($0) }
-				}
-			}
+		// The footer below the list, not over it: a long list of results ends above it.
+		VStack(spacing: 0) {
+			list
+			footer
 		}
-		.listStyle(.sidebar)
-		.safeAreaInset(edge: .bottom) { footer }
-		.overlay {
-			if !search.isEmpty && found(setting: false).isEmpty && found(setting: true).isEmpty {
-				Text("No Results").foregroundStyle(.secondary)
-			}
+		// Searching looks through every tool and the last 500 runs: load them when it starts.
+		.task(id: search.isEmpty) {
+			if !search.isEmpty { await store.loadSearch() }
 		}
 	}
 
-	/// The pages of one group that match the search.
-	private func found(setting: Bool) -> [Page] {
-		let words = search.trimmingCharacters(in: .whitespaces).lowercased()
-		return Page.allCases.filter { page in
-			page.isSetting == setting && (words.isEmpty || page.rawValue.lowercased().contains(words) || page.keywords.contains { $0.contains(words) })
+	private var list: some View {
+		List(selection: Binding(get: { store.section }, set: { if let page = $0 { store.go(to: Place(page: page)) } })) {
+			if search.trimmingCharacters(in: .whitespaces).isEmpty {
+				Section {
+					ForEach(Page.allCases.filter { !$0.isSetting }) { row($0) }
+				}
+				Section {
+					ForEach(Page.allCases.filter(\.isSetting)) { row($0) }
+				}
+			} else {
+				results
+			}
 		}
+		.overlay {
+			if !search.trimmingCharacters(in: .whitespaces).isEmpty && found.isEmpty {
+				ContentUnavailableView.search(text: search)
+			}
+		}
+		.listStyle(.sidebar)
 	}
 
 	/// One page: its icon on a colored tile, its name, and a count when something needs you there.
@@ -136,6 +139,79 @@ struct Sidebar: View {
 		case .activity: store.activity.prefix(10).filter { !$0.ok || $0.failedCalls > 0 }.count
 		case .agents, .discover, .general, .approvals, .access: 0
 		}
+	}
+
+	/// What the search found: fuzzy for pages, settings, servers, and tools; plain words for runs.
+	private var found: SearchResults {
+		SearchResults.find(search, servers: store.servers, tools: store.catalog, runs: store.searchRuns.isEmpty ? store.activity : store.searchRuns)
+	}
+
+	@ViewBuilder private var results: some View {
+		let found = found
+		if !found.pages.isEmpty {
+			Section("Pages") { ForEach(found.pages) { row($0) } }
+		}
+		if !found.settings.isEmpty {
+			Section("Settings") {
+				ForEach(found.settings) { setting in
+					result(title: setting.title, detail: setting.page.rawValue) {
+						SidebarIcon(symbol: setting.page.symbol, tint: setting.page.tint)
+					} open: {
+						store.go(to: Place(page: setting.page))
+					}
+				}
+			}
+		}
+		if !found.servers.isEmpty {
+			Section("Servers") {
+				ForEach(found.servers) { server in
+					result(title: server.name, detail: server.note ?? server.statusText) {
+						ServerIcon(name: server.name, kind: server.kind, size: 21)
+					} open: {
+						store.navigate(to: .servers(server.name))
+					}
+				}
+			}
+		}
+		if !found.tools.isEmpty {
+			Section(found.toolCount > found.tools.count ? "Tools · \(found.toolCount)" : "Tools") {
+				ForEach(found.tools) { tool in
+					result(title: tool.title ?? tool.name, detail: tool.summary.isEmpty ? tool.server : "\(tool.server) · \(tool.summary)") {
+						ServerIcon(name: tool.server, kind: store.server(named: tool.server)?.kind ?? "http", size: 21)
+					} open: {
+						store.openTool(tool)
+					}
+				}
+			}
+		}
+		if !found.runs.isEmpty {
+			Section(found.runCount > found.runs.count ? "Runs · \(found.runCount)" : "Runs") {
+				ForEach(found.runs) { run in
+					result(title: run.headline, detail: "\(run.ok && run.failedCalls == 0 ? "" : "failed · ")\(run.client) · \(run.date.formatted(.relative(presentation: .named)))") {
+						SidebarIcon(symbol: run.ok && run.failedCalls == 0 ? "checkmark" : "exclamationmark", tint: run.ok && run.failedCalls == 0 ? .green : .red)
+					} open: {
+						store.openRun(run)
+					}
+				}
+			}
+		}
+	}
+
+	/// A search result: its icon, what it is, a line on where it is, and what opens on a click.
+	private func result<Icon: View>(title: String, detail: String, @ViewBuilder icon: () -> Icon, open: @escaping () -> Void) -> some View {
+		Button(action: open) {
+			Label {
+				VStack(alignment: .leading, spacing: 1) {
+					Text(title).lineLimit(1)
+					Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+				}
+			} icon: {
+				icon()
+			}
+			.contentShape(Rectangle())
+		}
+		.buttonStyle(.plain)
+		.help(detail)
 	}
 
 	/// The daemon at the foot of the sidebar, plainly: its version, and the port agents reach it on.
