@@ -6,33 +6,29 @@ struct AgentsView: View {
 	@Environment(Store.self) private var store
 
 	var body: some View {
-		List {
-			SwiftUI.Section("Your agents") {
+		RowsPage {
+			RowsSection(title: "Your agents") {
 				if let error = store.agentsError {
-					LoadFailure(title: "Couldn’t list your agents", detail: error) { await store.loadAgents() }
+					LoadFailure(title: "Couldn’t list your agents", detail: error) { await store.loadAgents() }.pageRow()
 				}
-				ForEach(store.agents) { AgentRow(agent: $0) }
+				ForEach(store.agents) { AgentRow(agent: $0).pageRow() }
 				if store.agents.isEmpty && store.agentsError == nil {
 					HStack(spacing: 8) {
 						ProgressView().controlSize(.small)
 						Text("Looking for agents…").foregroundStyle(.secondary)
 					}
+					.pageRow()
 				}
 			}
-			SwiftUI.Section {
-				ConnectDetail(label: "Command", detail: "A stdio server named “plugboard”", value: store.agentCommand.joined(separator: " "))
+			RowsSection(title: "Other clients", help: "Only this Mac can use these, while Plugboard runs. Claude’s custom connectors reach servers over the internet, so for Claude Desktop use its button above.") {
+				ConnectDetail(label: "Command", detail: "A stdio server named “plugboard”", value: store.agentCommand.joined(separator: " ")).pageRow(8)
 				if let endpoint = store.endpoint, let token = store.agentToken {
-					ConnectDetail(label: "URL", detail: "For clients that connect over HTTP", value: endpoint.absoluteString)
-					ConnectDetail(label: "Header", detail: "Sent with the URL. The key works like a password.", value: "Authorization: Bearer \(token)", shown: "Authorization: Bearer ••••••••")
-					ConnectDetail(label: "URL with key", detail: "For clients that only take a URL. The key works like a password.", value: "\(endpoint.absoluteString)/\(token)", shown: "\(endpoint.absoluteString)/••••••••")
+					ConnectDetail(label: "URL", detail: "For clients that connect over HTTP", value: endpoint.absoluteString).pageRow(8)
+					ConnectDetail(label: "Header", detail: "Sent with the URL. The key works like a password.", value: "Authorization: Bearer \(token)", shown: "Authorization: Bearer ••••••••").pageRow(8)
+					ConnectDetail(label: "URL with key", detail: "For clients that only take a URL. The key works like a password.", value: "\(endpoint.absoluteString)/\(token)", shown: "\(endpoint.absoluteString)/••••••••").pageRow(8)
 				}
-			} header: {
-				Text("Other clients")
-					.help("Only this Mac can use these, while Plugboard runs. Claude’s custom connectors reach servers over the internet, so for Claude Desktop use its button above.")
 			}
 		}
-		.listStyle(.inset)
-		.softTopEdge()
 		.navigationTitle("Agents")
 		.task { await store.loadAgents() }
 	}
@@ -64,7 +60,6 @@ struct AgentRow: View {
 				StatusPill(text: "Not installed", color: .secondary)
 			}
 		}
-		.padding(.vertical, 4)
 		.opacity(agent.present ? 1 : 0.6)
 		.confirmationDialog("Restart \(agent.label)?", isPresented: $confirmingRestart) {
 			Button("Restart") { Task { await store.restartAgent(agent) } }
@@ -105,7 +100,6 @@ private struct ConnectDetail: View {
 			}
 			.help(shown == nil ? "Copy" : "Copy, key included")
 		}
-		.padding(.vertical, 3)
 	}
 }
 

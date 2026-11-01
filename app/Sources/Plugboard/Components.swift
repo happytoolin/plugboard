@@ -85,6 +85,53 @@ extension NSImage {
 	}
 }
 
+/// A page of rows, laid out as Activity lays out its runs: a plain stack in a scroll view on one flat
+/// background, sections under quiet titles that scroll with the page, and a hairline under each row.
+/// Pages use it instead of List, whose background takes the desktop's tint on macOS 26 and whose
+/// section titles stick under the toolbar in a lighter band of their own.
+struct RowsPage<Content: View>: View {
+	@ViewBuilder let content: () -> Content
+
+	var body: some View {
+		ScrollView {
+			VStack(alignment: .leading, spacing: 0) { content() }
+				.padding(.horizontal, 20)
+				.padding(.bottom, 20)
+		}
+		.background(Color(nsColor: .controlBackgroundColor))
+		.softTopEdge()
+	}
+}
+
+/// A titled group of rows on a `RowsPage`.
+struct RowsSection<Content: View>: View {
+	let title: String
+	var help: String?
+	@ViewBuilder let content: () -> Content
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 0) {
+			Text(title)
+				.font(.subheadline.weight(.semibold))
+				.foregroundStyle(.secondary)
+				.help(help ?? title)
+				.padding(.top, 18)
+				.padding(.bottom, 4)
+			content()
+		}
+	}
+}
+
+extension View {
+	/// A row on a `RowsPage`: room above and below, and the hairline under it.
+	func pageRow(_ spacing: CGFloat = 10) -> some View {
+		VStack(spacing: 0) {
+			padding(.vertical, spacing)
+			Divider()
+		}
+	}
+}
+
 /// A logo in a tile. A logo with its own background fills the tile to the edges; one without sits on a
 /// soft tile that follows light and dark mode. A plain black mark turns white in dark mode (and a plain
 /// white one black in light mode), so it never disappears.

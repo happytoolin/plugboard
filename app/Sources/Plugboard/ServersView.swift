@@ -45,17 +45,18 @@ struct ServersView: View {
 	}
 
 	private var list: some View {
-		@Bindable var store = store
-		return List(selection: $store.selectedServer) {
+		RowsPage {
 			if !store.needsUser.isEmpty {
-				SwiftUI.Section("Needs you") { ForEach(store.needsUser) { ServerListRow(server: $0) } }
+				RowsSection(title: "Needs you") { rows(store.needsUser) }
 			}
-			SwiftUI.Section("Ready") { ForEach(store.servers.filter { $0.enabled && !$0.needsUser }) { ServerListRow(server: $0) } }
+			RowsSection(title: "Ready") { rows(store.servers.filter { $0.enabled && !$0.needsUser }) }
 			let off = store.servers.filter { !$0.enabled }
-			if !off.isEmpty { SwiftUI.Section("Off") { ForEach(off) { ServerListRow(server: $0) } } }
+			if !off.isEmpty { RowsSection(title: "Off") { rows(off) } }
 		}
-		.listStyle(.inset)
-		.softTopEdge()
+	}
+
+	private func rows(_ servers: [Server]) -> some View {
+		ForEach(servers) { ServerListRow(server: $0).pageRow() }
 	}
 
 	private func close() {
@@ -80,7 +81,8 @@ struct ServersView: View {
 }
 
 /// One server in the list: icon, name and note, a lock when read-only, the problem or the tool
-/// count, and a status dot. A click opens its page; the other actions are in the context menu.
+/// count, a status dot, and a chevron, since a click opens its page. The other actions are in the
+/// context menu.
 private struct ServerListRow: View {
 	@Environment(Store.self) private var store
 	let server: Server
@@ -91,30 +93,35 @@ private struct ServerListRow: View {
 	private var dot: Color { server.enabled ? server.color : Color.secondary.opacity(0.6) }
 
 	var body: some View {
-		HStack(spacing: 12) {
-			ServerIcon(name: server.name, kind: server.kind, size: 32)
-			VStack(alignment: .leading, spacing: 1) {
-				HStack(spacing: 5) {
-					Text(server.name).fontWeight(.medium).lineLimit(1)
-					if server.readOnly { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary).help("Read-only") }
+		Button {
+			store.selectedServer = server.name
+		} label: {
+			HStack(spacing: 12) {
+				ServerIcon(name: server.name, kind: server.kind, size: 32)
+				VStack(alignment: .leading, spacing: 1) {
+					HStack(spacing: 5) {
+						Text(server.name).fontWeight(.medium).lineLimit(1)
+						if server.readOnly { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary).help("Read-only") }
+					}
+					if let note = server.note, !note.isEmpty {
+						Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+					}
 				}
-				if let note = server.note, !note.isEmpty {
-					Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+				Spacer(minLength: 4)
+				Text(summary).font(.callout).foregroundStyle(loud ? server.color : .secondary).lineLimit(1)
+				if store.signingIn.contains(server.name) {
+					ProgressView().controlSize(.mini)
+				} else {
+					Circle().fill(dot).frame(width: 7, height: 7)
 				}
+				Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
 			}
-			Spacer(minLength: 4)
-			Text(summary).font(.callout).foregroundStyle(loud ? server.color : .secondary).lineLimit(1)
-			if store.signingIn.contains(server.name) {
-				ProgressView().controlSize(.mini)
-			} else {
-				Circle().fill(dot).frame(width: 7, height: 7)
-			}
+			.opacity(server.enabled ? 1 : 0.55)
+			.contentShape(Rectangle())
 		}
-		.padding(.vertical, 4)
-		.opacity(server.enabled ? 1 : 0.55)
+		.buttonStyle(.plain)
 		.animation(Motion.quick, value: server.enabled)
 		.help(tooltip)
-		.tag(server.name)
 		.contextMenu {
 			if server.canSignIn { Button("Sign In…") { Task { await store.signIn(server.name) } } }
 			Button(server.enabled ? "Turn Off" : "Turn On") { Task { await store.setEnabled(server.name, !server.enabled) } }
