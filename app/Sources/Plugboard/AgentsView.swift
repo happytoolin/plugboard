@@ -32,6 +32,7 @@ struct AgentsView: View {
 			}
 		}
 		.listStyle(.inset)
+		.softTopEdge()
 		.navigationTitle("Agents")
 		.task { await store.loadAgents() }
 	}

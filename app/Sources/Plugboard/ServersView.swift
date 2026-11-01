@@ -55,6 +55,7 @@ struct ServersView: View {
 			if !off.isEmpty { SwiftUI.Section("Off") { ForEach(off) { ServerListRow(server: $0) } } }
 		}
 		.listStyle(.inset)
+		.softTopEdge()
 	}
 
 	private func close() {

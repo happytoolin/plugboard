@@ -113,8 +113,9 @@ struct LogoTile: View {
 }
 
 extension View {
-	/// A scroll view's top edge as on a List: content fades under the toolbar, with no hairline
-	/// between them, so every page meets the toolbar the same way.
+	/// How every page meets the toolbar on macOS 26+: no toolbar background and no hairline, the
+	/// page's own background running up under the toolbar and its content fading as it scrolls under.
+	/// Lists, forms, and scroll views all use it, so no page looks different at the top.
 	@ViewBuilder func softTopEdge() -> some View {
 		if #available(macOS 26, *) {
 			scrollEdgeEffectStyle(.soft, for: .top).toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
