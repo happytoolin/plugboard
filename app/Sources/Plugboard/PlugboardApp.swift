@@ -195,29 +195,78 @@ struct MenuBarMenu: View {
 	}
 }
 
-/// Plugboard's settings in one window (⌘,): the same parts the main window's sidebar shows as pages.
+/// Plugboard's settings in one window (⌘,): the same parts the main window's sidebar shows as pages,
+/// laid out as every page is.
 struct SettingsView: View {
 	var body: some View {
-		Form {
+		RowsPage {
 			GeneralSettings()
 			ApprovalSettings()
 			AgentAccessSettings()
 		}
-		.formStyle(.grouped)
-		.frame(width: 460)
-		.fixedSize(horizontal: false, vertical: true)
+		.frame(width: 540, height: 640)
 	}
 }
 
-/// A settings page in the main window, laid out as System Settings lays out its pages.
+/// A settings page in the main window, laid out as Servers and Activity are: rows on a flat page.
 struct SettingsPage<Content: View>: View {
 	let page: Page
 	@ViewBuilder let content: Content
 
 	var body: some View {
-		Form { content }
-			.formStyle(.grouped)
+		RowsPage { content }
 			.navigationTitle(page.rawValue)
+	}
+}
+
+/// One setting: what it is, a line on what it does, and its control on the right.
+struct SettingRow<Control: View>: View {
+	let title: String
+	var detail: String?
+	@ViewBuilder let control: Control
+
+	var body: some View {
+		HStack(alignment: .center, spacing: 16) {
+			VStack(alignment: .leading, spacing: 2) {
+				Text(title)
+				if let detail {
+					Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+				}
+			}
+			Spacer(minLength: 12)
+			control
+		}
+		.pageRow()
+	}
+}
+
+/// One of several choices, as a row: its name, what it means, and a checkmark on the one in effect.
+struct ChoiceRow: View {
+	let title: String
+	let detail: String
+	let chosen: Bool
+	var disabled = false
+	let choose: () -> Void
+
+	var body: some View {
+		Button(action: choose) {
+			HStack(alignment: .center, spacing: 16) {
+				VStack(alignment: .leading, spacing: 2) {
+					Text(title)
+					Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+				}
+				Spacer(minLength: 12)
+				Image(systemName: "checkmark")
+					.font(.body.weight(.semibold))
+					.foregroundStyle(.tint)
+					.opacity(chosen ? 1 : 0)
+			}
+			.contentShape(Rectangle())
+		}
+		.buttonStyle(.plain)
+		.disabled(disabled)
+		.pageRow()
+		.accessibilityAddTraits(chosen ? .isSelected : [])
 	}
 }
 
@@ -229,11 +278,17 @@ struct GeneralSettings: View {
 	@State private var openAtLogin = SMAppService.mainApp.status == .enabled
 
 	var body: some View {
-		Section {
+		RowsSection(title: "App") {
 			// One of the two always stays on, or the app could not be reached.
-			Toggle("Show in Dock", isOn: $showInDock).disabled(showInDock && !showInMenuBar)
-			Toggle("Show in menu bar", isOn: $showInMenuBar).disabled(showInMenuBar && !showInDock)
-			Toggle("Open at login", isOn: $openAtLogin)
+			SettingRow(title: "Show in Dock") {
+				Toggle("Show in Dock", isOn: $showInDock).labelsHidden().toggleStyle(.switch).disabled(showInDock && !showInMenuBar)
+			}
+			SettingRow(title: "Show in menu bar", detail: "The plug icon, with each server’s state.") {
+				Toggle("Show in menu bar", isOn: $showInMenuBar).labelsHidden().toggleStyle(.switch).disabled(showInMenuBar && !showInDock)
+			}
+			SettingRow(title: "Open at login") {
+				Toggle("Open at login", isOn: $openAtLogin).labelsHidden().toggleStyle(.switch)
+			}
 		}
 		.onChange(of: showInDock) { _, show in
 			NSApp.setActivationPolicy(show ? .regular : .accessory)
@@ -247,22 +302,24 @@ struct GeneralSettings: View {
 				openAtLogin = SMAppService.mainApp.status == .enabled
 			}
 		}
-		Section("Daemon") {
-			LabeledContent("Status") {
+		RowsSection(title: "Daemon") {
+			SettingRow(title: "Status") {
 				switch store.daemon {
-				case let .online(version): Text("Running, version \(version)")
-				case .offline: Text("Not running")
-				case .checking: Text("Checking…")
+				case let .online(version): Text("Running, version \(version)").foregroundStyle(.secondary)
+				case .offline: Text("Not running").foregroundStyle(.secondary)
+				case .checking: Text("Checking…").foregroundStyle(.secondary)
 				}
 			}
 			if let endpoint = store.endpoint {
-				LabeledContent("Agents connect to") {
-					Text(endpoint.absoluteString).textSelection(.enabled)
+				SettingRow(title: "Agents connect to") {
+					Text(endpoint.absoluteString).foregroundStyle(.secondary).textSelection(.enabled)
 				}
 			}
-			HStack {
-				Button("Open Config") { NSWorkspace.shared.open(Paths.config) }
-				Button("Open Logs") { NSWorkspace.shared.open(Paths.logs) }
+			SettingRow(title: "Files", detail: "The config, and the daemon’s logs.") {
+				HStack {
+					Button("Open Config") { NSWorkspace.shared.open(Paths.config) }
+					Button("Open Logs") { NSWorkspace.shared.open(Paths.logs) }
+				}
 			}
 		}
 	}
@@ -272,21 +329,20 @@ struct GeneralSettings: View {
 struct ApprovalSettings: View {
 	@Environment(Store.self) private var store
 
+	private let choices: [(level: String, title: String, detail: String)] = [
+		("auto", "Follow the tool’s hints", "Tools that only read run; ones that change data ask you first."),
+		("allow", "Allow", "Every tool without a rule runs."),
+		("ask", "Ask first", "Every call waits for you in a panel, and is denied after 2 minutes."),
+		("deny", "Block", "Only tools with a rule of their own can run."),
+	]
+
 	var body: some View {
-		Section {
-			Picker("Tools without a rule", selection: Binding(get: { store.policyDefault }, set: { level in Task { await store.setDefaultPolicy(level) } })) {
-				Text("Follow the tool’s hints").tag("auto")
-				Text("Allow").tag("allow")
-				Text("Ask first").tag("ask")
-				Text("Block").tag("deny")
+		RowsSection(title: "Tools without a rule", help: "Set single tools on each server’s page; those rules come first.") {
+			ForEach(choices, id: \.level) { choice in
+				ChoiceRow(title: choice.title, detail: choice.detail, chosen: store.policyDefault == choice.level) {
+					Task { await store.setDefaultPolicy(choice.level) }
+				}
 			}
-			.help("Hints: tools that only read are allowed, and ones that change data ask. A call that asks waits for you in a panel and is denied after 2 minutes. Set single tools on each server’s page.")
-		} header: {
-			Text("Approvals")
-		} footer: {
-			Text("A call that asks waits for you in a panel and is denied after 2 minutes. Set single tools on each server’s page.")
-				.font(.caption)
-				.foregroundStyle(.secondary)
 		}
 	}
 }
@@ -295,29 +351,23 @@ struct ApprovalSettings: View {
 struct AgentAccessSettings: View {
 	@Environment(Store.self) private var store
 
+	private let choices: [(mode: String, title: String, detail: String)] = [
+		("open", "Tightening at once, loosening asks", "Agents may turn things off, block, or mask at once; anything that lets them do more asks you."),
+		("ask", "Ask me for every change", "Every change an agent asks for waits for your approval, even one that only tightens."),
+		("locked", "Locked", "Agents can read Plugboard’s settings but not change them; the tools that change them are hidden."),
+	]
+
 	var body: some View {
-		Section {
-			Picker("Changes by agents", selection: Binding(get: { store.agentChanges ?? "open" }, set: { mode in Task { await store.setAgentChanges(mode) } })) {
-				Text("Tightening at once, loosening asks").tag("open")
-				Text("Ask me for every change").tag("ask")
-				Text("Locked").tag("locked")
+		RowsSection(title: "Changes by agents", help: "What agents may change through Plugboard’s own tools: servers, tools, policies, profiles, tool settings, toolkits, prompts, and proposals.") {
+			ForEach(choices, id: \.mode) { choice in
+				ChoiceRow(title: choice.title, detail: choice.detail, chosen: store.agentChanges == choice.mode, disabled: store.agentChanges == nil) {
+					Task { await store.setAgentChanges(choice.mode) }
+				}
 			}
-			.pickerStyle(.inline)
-			.disabled(store.agentChanges == nil)
-		} header: {
-			Text("Agents")
-		} footer: {
-			Text(footer)
+			Text("Only the Plugboard app changes this, and making it looser asks for Touch ID or your password. Changes you make here and with plug always work.")
 				.font(.caption)
 				.foregroundStyle(.secondary)
-		}
-	}
-
-	private var footer: String {
-		switch store.agentChanges {
-		case "locked": "Agents can read Plugboard’s settings but not change them, and the tools that change them are hidden. Changes you make here and with plug still work."
-		case "ask": "Every change an agent asks for waits for your approval, even one that only tightens."
-		default: "What agents may change through Plugboard’s own tools: servers, tools, policies, profiles, tool settings, toolkits, prompts, and proposals. Only the Plugboard app changes this setting (here or in Settings), and loosening it asks for Touch ID or your password."
+				.padding(.top, 10)
 		}
 	}
 }

@@ -91,9 +91,6 @@ struct Sidebar: View {
 
 	var body: some View {
 		List(selection: Binding(get: { store.section }, set: { if let page = $0 { store.go(to: Place(page: page)) } })) {
-			if search.isEmpty {
-				Section { header }
-			}
 			if !found(setting: false).isEmpty {
 				Section {
 					ForEach(found(setting: false)) { row($0) }
@@ -106,6 +103,7 @@ struct Sidebar: View {
 			}
 		}
 		.listStyle(.sidebar)
+		.safeAreaInset(edge: .bottom) { footer }
 		.overlay {
 			if !search.isEmpty && found(setting: false).isEmpty && found(setting: true).isEmpty {
 				Text("No Results").foregroundStyle(.secondary)
@@ -140,40 +138,29 @@ struct Sidebar: View {
 		}
 	}
 
-	/// Plugboard itself at the top of the sidebar, as System Settings shows your account: its icon,
-	/// whether it runs, and where agents reach it. Clicking it opens General.
-	private var header: some View {
-		Button {
-			store.go(to: Place(page: .general))
-		} label: {
-			HStack(spacing: 10) {
-				Image(nsImage: NSApp.applicationIconImage)
-					.resizable()
-					.frame(width: 38, height: 38)
-				VStack(alignment: .leading, spacing: 1) {
-					Text("Plugboard").font(.headline)
-					HStack(spacing: 5) {
-						Circle()
-							.fill(store.daemon == .offline ? Color.secondary : .green)
-							.frame(width: 6, height: 6)
-						Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-					}
+	/// The daemon at the foot of the sidebar, plainly: its version, and the port agents reach it on.
+	private var footer: some View {
+		HStack(alignment: .firstTextBaseline, spacing: 7) {
+			Circle()
+				.fill(store.daemon == .offline ? Color.secondary : .green)
+				.frame(width: 6, height: 6)
+				.alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 3 }
+			VStack(alignment: .leading, spacing: 1) {
+				switch store.daemon {
+				case let .online(version):
+					Text("Plugboard \(version)")
+					if let port = store.endpoint?.port { Text("Port \(String(port))").foregroundStyle(.secondary) }
+				case .offline:
+					Text("Not running")
+				case .checking:
+					Text("Checking…").foregroundStyle(.secondary)
 				}
-				Spacer(minLength: 0)
 			}
-			.padding(.vertical, 4)
-			.contentShape(Rectangle())
+			.font(.caption)
+			Spacer(minLength: 0)
 		}
-		.buttonStyle(.plain)
-		.help("General settings")
-	}
-
-	private var status: String {
-		switch store.daemon {
-		case let .online(version): store.endpoint?.port.map { "Running · v\(version) · port \(String($0))" } ?? "Running · v\(version)"
-		case .offline: "Not running"
-		case .checking: "Checking…"
-		}
+		.padding(.horizontal, 18)
+		.padding(.vertical, 12)
 	}
 }
 
