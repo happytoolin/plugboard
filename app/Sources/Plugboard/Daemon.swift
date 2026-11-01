@@ -309,10 +309,29 @@ struct Trace: Decodable, Sendable {
 
 		var failed: Bool { status_code == 2 }
 		var open: Bool { end_us == nil }
-		/// OpenTelemetry kinds: 2 client (a call out), 3 server (a call in).
-		var isClient: Bool { kind == 2 }
-		var isServer: Bool { kind == 3 }
 		var displayName: String { name.hasPrefix("plugboard.") ? String(name.dropFirst("plugboard.".count)) : name }
+		/// Where it ends; a span still running ends where it is now.
+		var end: Double { end_us ?? (start_us + (duration_us ?? 0)) }
+
+		/// The kind, as OpenTelemetry's JavaScript API numbers them.
+		var kindName: String {
+			switch kind {
+			case 1: "Server"
+			case 2: "Client"
+			case 3: "Producer"
+			case 4: "Consumer"
+			default: "Internal"
+			}
+		}
+
+		/// The service, as OpenTelemetry names the process a span comes from: the MCP server it
+		/// called, the agent bridge (`plug mcp`, which agents run), or Plugboard's daemon.
+		var service: String { server ?? (role == "mcp" ? "agent bridge" : "plugboard") }
+
+		/// The name to show: a call to a tool by the tool's name alone (its server says the rest).
+		var operation: String {
+			server != nil && name.hasPrefix("tools/call ") ? String(name.dropFirst("tools/call ".count)) : displayName
+		}
 	}
 
 	struct Event: Decodable, Sendable {

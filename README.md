@@ -42,9 +42,12 @@ The icon (`app/AppIcon.icon`) opens in Icon Composer. Building it needs Xcode's 
   by URL, command, or pasted JSON; import the ones your agents already use.
 - **Activity:** the last 24 hours in four cards (runs, failed calls, the slowest tool, agents),
   filters by agent, server, or failures, and a timeline grouped by day and agent session, with
-  runs that repeat the same calls folded together. A run opens beside the list: its calls as bars
-  on one time line (click one for its arguments and result), its script, and its output. Up and
-  Down move through runs; Escape closes one.
+  runs that repeat the same calls folded together. A run opens beside the list with its trace, the
+  way OpenTelemetry viewers show one: spans as a tree with bars on one time axis, colored by
+  service, events as ticks; a click opens a span (timing, self time, status, arguments, result,
+  attributes, events). Plumbing shows the agent bridge and the requests around the run; Find dims
+  the spans that don't match. Then its script and output. Up and Down move through runs; Escape
+  closes one.
 - **Agents:** connect Claude Code, Codex, Cursor, Pi, or Claude Desktop with one button.
 - **Menu bar:** every server with its icon and status. Settings (⌘,) has **Show in Dock**: turn
   it off and Plugboard lives in the menu bar only.

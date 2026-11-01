@@ -499,7 +499,8 @@ private struct RunMenu: View {
 
 // MARK: - One run
 
-/// A run opened beside the timeline: what it called on a time line, then its script and its output.
+/// A run opened beside the timeline: its trace (what it called, on a time line), then its script
+/// and its output.
 struct RunInspector: View {
 	@Environment(Store.self) private var store
 	let run: Execution
@@ -525,11 +526,6 @@ struct RunInspector: View {
 				if let output = run.outputPreview, !output.isEmpty {
 					Collapsible("Output", detail: plural(output.count, "character")) {
 						CodeBlock(text: PrettyJSON.readable(output))
-					}
-				}
-				if let traceId = run.traceId, let trace = store.traces[traceId] {
-					Collapsible("Every step", detail: "the full trace") {
-						TraceOutline(trace: trace, showAll: true)
 					}
 				}
 			}
@@ -580,9 +576,9 @@ struct RunInspector: View {
 	@ViewBuilder private var calls: some View {
 		if let traceId = run.traceId {
 			if let trace = store.traces[traceId] {
-				CallWaterfall(trace: trace)
+				TraceView(trace: trace).id(traceId)
 			} else if let error = store.traceErrors[traceId] {
-				LoadFailure(title: "Couldn’t load the calls", detail: error) { await store.retryTrace(traceId) }
+				LoadFailure(title: "Couldn’t load the trace", detail: error) { await store.retryTrace(traceId) }
 			} else {
 				ProgressView().controlSize(.small)
 			}
@@ -601,159 +597,5 @@ struct RunInspector: View {
 				}
 			}
 		}
-	}
-}
-
-/// A run's tool calls as bars on one time line, from the run's start to its end: what ran in
-/// parallel, what waited, what was slow. A click on a call shows its arguments and result.
-struct CallWaterfall: View {
-	@Environment(Store.self) private var store
-	let trace: Trace
-	@State private var open: Set<String> = []
-	/// The width inside the box, measured; the names take a third of it and the bars the rest.
-	@State private var width: CGFloat = 0
-
-	/// Past this many calls, the rest are under Every step.
-	static let shownCalls = 300
-	private static let durationWidth: CGFloat = 56
-	/// Too narrow for names and bars side by side: each bar goes under its name, the full width.
-	private var stacked: Bool { width < 420 }
-	private var labelWidth: CGFloat { stacked ? 0 : min(max(width * 0.34, 110), 220) }
-	private var trackWidth: CGFloat { max(0, width - labelWidth - (stacked ? 0 : Self.durationWidth)) }
-
-	/// The calls to tools: spans that name a server, leaving out any nested inside another call.
-	static func calls(in trace: Trace) -> [Trace.Span] {
-		let callIds = Set(trace.spans.filter { $0.server != nil }.map(\.id))
-		return trace.spans
-			.filter { $0.server != nil && !callIds.contains($0.parent_span_id ?? "") }
-			.sorted { $0.start_us < $1.start_us }
-	}
-
-	/// The time line: the script's span when there is one, else from the first call to the last.
-	static func window(of trace: Trace, calls: [Trace.Span]) -> (start: Double, length: Double) {
-		let end: (Trace.Span) -> Double = { $0.end_us ?? ($0.start_us + ($0.duration_us ?? 0)) }
-		if let script = trace.spans.first(where: { $0.name == "codemode execute" }), script.start_us.isFinite {
-			let length = max(end(script), calls.map(end).max() ?? 0) - script.start_us
-			return (script.start_us, max(1, length))
-		}
-		let start = calls.map(\.start_us).filter(\.isFinite).min() ?? 0
-		return (start, max(1, (calls.map(end).filter(\.isFinite).max() ?? start) - start))
-	}
-
-	var body: some View {
-		let calls = Self.calls(in: trace)
-		let window = Self.window(of: trace, calls: calls)
-		VStack(alignment: .leading, spacing: 6) {
-			HStack(alignment: .firstTextBaseline) {
-				Text("Calls").font(.headline)
-				Text(calls.count.formatted()).foregroundStyle(.secondary)
-				Spacer()
-			}
-			if calls.isEmpty {
-				Text("No tools were called.").font(.callout).foregroundStyle(.secondary)
-			} else {
-				axis(window.length)
-				LazyVStack(alignment: .leading, spacing: 0) {
-					ForEach(Array(calls.prefix(Self.shownCalls).enumerated()), id: \.offset) { _, span in
-						row(span, window: window)
-						if open.contains(span.id) {
-							SpanDetail(span: span).padding(.leading, 24).padding(.vertical, 6)
-						}
-					}
-				}
-				if calls.count > Self.shownCalls {
-					Text("\((calls.count - Self.shownCalls).formatted()) more calls are under Every step.").font(.caption).foregroundStyle(.secondary)
-				}
-			}
-		}
-		.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-		.padding(12)
-		.frame(maxWidth: .infinity, alignment: .leading)
-		.background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
-	}
-
-	/// Times along the top, over the bars.
-	private func axis(_ length: Double) -> some View {
-		HStack {
-			Text("0")
-			Spacer()
-			if trackWidth > 160 {
-				Text(formatMicroseconds(length / 2))
-				Spacer()
-			}
-			Text(formatMicroseconds(length))
-		}
-		.lineLimit(1)
-		.font(.caption2.monospacedDigit())
-		.foregroundStyle(.secondary)
-		.frame(width: trackWidth)
-		.padding(.leading, labelWidth)
-	}
-
-	private func row(_ span: Trace.Span, window: (start: Double, length: Double)) -> some View {
-		let duration = span.duration_us ?? 0
-		let start = min(max(0, (span.start_us - window.start) / window.length), 0.995)
-		let length = min(max(0, duration / window.length), 1 - start)
-		let isOpen = open.contains(span.id)
-		let name = span.name.hasPrefix("tools/call ") ? String(span.name.dropFirst("tools/call ".count)) : span.displayName
-		let server = span.server ?? ""
-		return Button {
-			withAnimation(Motion.standard) {
-				if isOpen { open.remove(span.id) } else { open.insert(span.id) }
-			}
-		} label: {
-			let label = HStack(spacing: 6) {
-				Image(systemName: "chevron.right")
-					.font(.caption2.weight(.semibold))
-					.foregroundStyle(.secondary)
-					.rotationEffect(.degrees(isOpen ? 90 : 0))
-					.frame(width: 10)
-				ServerIcon(name: server, kind: store.server(named: server)?.kind ?? "http", size: 14)
-				Text(name).lineLimit(1).truncationMode(.middle)
-				if span.failed { Image(systemName: "xmark.circle.fill").foregroundStyle(.red) }
-			}
-			let bar = ZStack(alignment: .leading) {
-				Rectangle().fill(Color.primary.opacity(0.06)).frame(height: 1)
-				RoundedRectangle(cornerRadius: 3)
-					.fill(span.failed ? Color.red : span.open ? Color.orange.opacity(0.5) : Self.color(of: server))
-					.frame(width: max(3, trackWidth * length), height: stacked ? 8 : 12)
-					.offset(x: trackWidth * start)
-			}
-			.frame(width: trackWidth, alignment: .leading)
-			.clipped()
-			let time = Text(span.open ? "…" : formatMicroseconds(duration))
-				.font(.caption.monospacedDigit())
-				.foregroundStyle(durationColor(duration))
-			Group {
-				if stacked {
-					VStack(alignment: .leading, spacing: 4) {
-						HStack {
-							label
-							Spacer(minLength: 6)
-							time
-						}
-						bar
-					}
-				} else {
-					HStack(spacing: 0) {
-						label.frame(width: labelWidth, alignment: .leading)
-						bar
-						time.frame(width: Self.durationWidth, alignment: .trailing)
-					}
-				}
-			}
-			.font(.callout)
-			.padding(.vertical, 4)
-			.contentShape(Rectangle())
-		}
-		.buttonStyle(.plain)
-		.help(span.failed ? (span.status_message ?? "Failed") : "\(span.tool ?? name): click for its arguments and result")
-	}
-
-	/// A color for each server, the same every time (not Swift's hash, which changes each launch).
-	static func color(of server: String) -> Color {
-		let palette: [Color] = [.blue, .purple, .teal, .indigo, .mint, .pink, .cyan, .brown]
-		let sum = server.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFF }
-		return palette[sum % palette.count]
 	}
 }

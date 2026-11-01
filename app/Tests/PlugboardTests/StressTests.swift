@@ -100,7 +100,7 @@ struct StressTests {
 		#expect(tree.total >= 1)
 	}
 
-	@Test("the steps on screen follow what is open: detail first, then children, at any depth")
+	@Test("the trace on screen: children unless collapsed, an opened span's detail under it, any depth")
 	func traceLines() throws {
 		var spans = [
 			#"{"span_id":"root","name":"root","kind":1,"start_us":0,"status_code":0}"#,
@@ -113,14 +113,16 @@ struct StressTests {
 		let trace = try JSONDecoder().decode(Trace.self, from: Data(#"{"traceId":"t","spans":[\#(spans.joined(separator: ","))],"events":[]}"#.utf8))
 		let tree = TraceTree(trace: trace, showAll: true)
 
-		#expect(tree.lines(expanded: []).map(\.id) == ["root"])
-		let open = tree.lines(expanded: ["root", "call"])
-		#expect(open.prefix(4).map(\.id) == ["root", "call", "detail-call", "leaf"])
-		#expect(open.prefix(4).map(\.depth) == [0, 1, 2, 2])
+		#expect(tree.lines(collapsed: ["root"], opened: []).map(\.id) == ["root"])
+		let open = tree.lines(collapsed: ["d0"], opened: ["call"])
+		#expect(open.map(\.id) == ["root", "call", "detail-call", "leaf", "d0"])
+		#expect(open.map(\.depth) == [0, 1, 2, 2, 1])
+		// The root's spans one level down: the call and the chain.
+		#expect(tree.allNodes.first { $0.span.id == "root" }?.childCount == 2)
 
-		// Everything open: every span once, the deepest at depth 50,000, no recursion.
-		let all = tree.lines(expanded: Set(["root", "call"] + (0..<50_000).map { "d\($0)" }))
-		#expect(all.count == 3 + 1 + 50_000)
+		// Nothing collapsed: every span once, the deepest at depth 50,000, no recursion.
+		let all = tree.lines(collapsed: [], opened: [])
+		#expect(all.count == 3 + 50_000)
 		#expect(all.last?.depth == 50_000)
 		#expect(Set(all.map(\.id)).count == all.count)
 	}

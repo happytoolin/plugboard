@@ -66,4 +66,21 @@ struct ActivityTests {
 		// Cut short by the log, so not JSON: tidied all the same.
 		#expect(Execution.arguments(of: #"dd__logs({"filter":"service:a","from":"now-1h","query":"sel)"#) == #"filter: service:a, from: now-1h, query: sel"#)
 	}
+
+	@Test func `a trace starts at the run, and self time counts overlapping children once`() throws {
+		let spans = [
+			#"{"span_id":"bridge","name":"tools/call execute","kind":2,"role":"mcp","start_us":0,"end_us":200,"duration_us":200,"status_code":0}"#,
+			#"{"span_id":"script","parent_span_id":"bridge","name":"codemode execute","kind":0,"role":"daemon","start_us":50,"end_us":150,"duration_us":100,"status_code":0}"#,
+			#"{"span_id":"a","parent_span_id":"script","name":"tools/call x","server":"dd","kind":2,"start_us":60,"end_us":90,"duration_us":30,"status_code":0}"#,
+			#"{"span_id":"b","parent_span_id":"script","name":"tools/call y","server":"dd","kind":2,"start_us":80,"end_us":110,"duration_us":30,"status_code":2}"#,
+		]
+		let trace = try JSONDecoder().decode(Trace.self, from: Data(#"{"traceId":"t","spans":[\#(spans.joined(separator: ","))],"events":[]}"#.utf8))
+		let tree = TraceTree(trace: trace, showAll: false)
+		#expect(tree.lines(collapsed: [], opened: []).map(\.id) == ["script", "a", "b"])
+		#expect(tree.start == 50 && tree.total == 100)
+		#expect(tree.allNodes.first { $0.span.id == "script" }?.selfTime == 50)
+		#expect(TraceTree(trace: trace, showAll: true).lines(collapsed: [], opened: []).count == 4)
+		#expect(trace.spans.map(\.service) == ["agent bridge", "plugboard", "dd", "dd"])
+		#expect(trace.spans[2].operation == "x")
+	}
 }

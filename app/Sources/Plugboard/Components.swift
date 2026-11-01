@@ -329,31 +329,6 @@ struct Collapsible<Content: View>: View {
 	}
 }
 
-/// Where a span sits on its trace's time line: a track with a bar. A fixed width, so no geometry
-/// reader per row (a trace can have thousands of rows); out-of-range or broken numbers are clamped.
-struct WaterfallBar: View {
-	/// Start and length as fractions of the trace.
-	let start: Double
-	let length: Double
-	let color: Color
-	var dashed = false
-
-	private static let width: CGFloat = 140
-
-	var body: some View {
-		let start = start.isFinite ? min(max(0, start), 0.99) : 0
-		let length = length.isFinite ? min(max(0, length), 1) : 0
-		ZStack(alignment: .leading) {
-			Capsule().fill(.quaternary.opacity(0.5)).frame(height: 4)
-			Capsule()
-				.fill(color.opacity(dashed ? 0.45 : 1))
-				.frame(width: max(3, Self.width * length), height: 6)
-				.offset(x: Self.width * start)
-		}
-		.frame(width: Self.width, height: 14, alignment: .leading)
-	}
-}
-
 extension Server {
 	var color: Color { Color(nsColor: statusColor) }
 }

@@ -34,8 +34,40 @@ enum TraceItem: Identifiable {
 final class SpanNode {
 	let span: Trace.Span
 	var items: [TraceItem] = []
+	/// Its time not spent in its children, as trace viewers show it.
+	var selfTime: Double = 0
+	/// Its spans one level down, folded ones included.
+	var childCount = 0
 	init(span: Trace.Span) { self.span = span }
 	var hasSpans: Bool { items.contains { if case .span = $0 { true } else { false } } }
+
+	var events: [Trace.Event] {
+		items.compactMap { item in
+			switch item {
+			case let .event(_, event): event
+			case let .moreEvents(_, _, sample): sample
+			default: nil
+			}
+		}
+	}
+
+	/// Its time less the time its children cover (overlapping children counted once).
+	func measureSelfTime() {
+		let begin = span.start_us
+		let end = span.end
+		guard begin.isFinite, end.isFinite, end >= begin else { return }
+		let children = items.compactMap { item -> (Double, Double)? in
+			guard case let .span(child) = item, child.span.start_us.isFinite, child.span.end.isFinite else { return nil }
+			return (max(child.span.start_us, begin), min(child.span.end, end))
+		}.sorted { $0.0 < $1.0 }
+		var covered = 0.0
+		var cursor = begin
+		for (from, to) in children where to > cursor {
+			covered += to - max(from, cursor)
+			cursor = to
+		}
+		selfTime = max(0, end - begin - covered)
+	}
 }
 
 /// A trace as a tree, built once per trace and setting, not on every redraw. It holds up against
@@ -47,7 +79,7 @@ final class TraceTree {
 	let start: Double
 	let total: Double
 	/// Every node, to take the tree apart without recursion when it goes (see deinit).
-	private let allNodes: [SpanNode]
+	let allNodes: [SpanNode]
 
 	init(trace: Trace, showAll: Bool) {
 		var nodes: [String: SpanNode] = [:]
@@ -90,18 +122,35 @@ final class TraceTree {
 		}
 		for node in order {
 			node.items.sort { $0.time < $1.time }
+			node.measureSelfTime()
+		}
+		// The plumbing (agent bridge, HTTP request, MCP request) leads down to the run itself: the
+		// script, or for a direct call the tool call. Without the plumbing, the run is the top.
+		let script = order.first { $0.span.name == "codemode execute" }
+		let calls = order.filter { $0.span.server != nil && nodes[$0.span.parent_span_id ?? ""]?.span.server == nil }
+		let top: [SpanNode] = showAll ? tops : script.map { [$0] } ?? (calls.isEmpty ? tops : calls)
+		// The time line runs from the first span shown to the last, before folding hides any.
+		var low = Double.infinity
+		var high = -Double.infinity
+		var walk = top
+		while let node = walk.popLast() {
+			if node.span.start_us.isFinite { low = min(low, node.span.start_us) }
+			if node.span.end.isFinite { high = max(high, node.span.end) }
+			for case let .span(child) in node.items { walk.append(child) }
+		}
+		for node in order {
 			node.items = Self.fold(node.items, under: node.span.id)
+			node.childCount = node.items.reduce(0) { count, item in
+				switch item {
+				case .span: count + 1
+				case let .more(_, more, _, _): count + more
+				default: count
+				}
+			}
 		}
-		// The plumbing (agent bridge, HTTP request, MCP request) is one chain down to the script.
-		if !showAll, let script = order.first(where: { $0.span.name == "codemode execute" }) {
-			roots = script.items
-		} else {
-			roots = tops.map(TraceItem.span)
-		}
-		let starts = trace.spans.map(\.start_us).filter(\.isFinite)
-		let ends = trace.spans.map { $0.end_us ?? ($0.start_us + ($0.duration_us ?? 0)) }.filter(\.isFinite)
-		start = starts.min() ?? 0
-		total = max(1, (ends.max() ?? start) - start)
+		roots = top.map(TraceItem.span)
+		start = low.isFinite ? low : 0
+		total = max(1, high.isFinite ? high - start : 1)
 		allNodes = order
 	}
 
@@ -149,14 +198,12 @@ final class TraceTree {
 	}
 }
 
-/// How far a row at this depth is indented. Capped, so a deep chain stays on screen.
-private func indent(_ depth: Int) -> CGFloat { CGFloat(min(depth, 12)) * 18 }
-
-/// One line of the steps as shown: a row of the tree at its depth, or an opened step's detail.
+/// One line of the trace as shown: a span at its depth, a fold of repeats, or an opened span's detail.
 struct TraceLine: Identifiable {
 	enum Content {
-		case item(TraceItem)
-		case detail(Trace.Span)
+		case span(SpanNode)
+		case more(count: Int, sample: Trace.Span, durations: [Double])
+		case detail(SpanNode)
 	}
 
 	let id: String
@@ -165,199 +212,32 @@ struct TraceLine: Identifiable {
 }
 
 extension TraceTree {
-	/// The lines on screen, in order, given which steps are open: an open step's detail and children
-	/// follow it. Walked without recursion, so a deep open chain is fine.
-	func lines(expanded: Set<String>) -> [TraceLine] {
+	/// The lines on screen, in order. A span's children follow it unless it is collapsed, and an
+	/// opened span's detail comes right under it. Events show on the bars and in the detail, not as
+	/// lines. Walked without recursion, so a deep chain is fine.
+	func lines(collapsed: Set<String>, opened: Set<String>) -> [TraceLine] {
 		var out: [TraceLine] = []
 		var stack: [(TraceItem, Int)] = roots.reversed().map { ($0, 0) }
 		while let (item, depth) = stack.popLast() {
-			out.append(TraceLine(id: item.id, content: .item(item), depth: depth))
-			guard case let .span(node) = item, expanded.contains(node.span.id) else { continue }
-			if Self.hasDetail(node.span) { out.append(TraceLine(id: "detail-\(node.span.id)", content: .detail(node.span), depth: depth + 1)) }
-			stack.append(contentsOf: node.items.reversed().map { ($0, depth + 1) })
+			switch item {
+			case let .span(node):
+				out.append(TraceLine(id: node.span.id, content: .span(node), depth: depth))
+				if opened.contains(node.span.id) { out.append(TraceLine(id: "detail-\(node.span.id)", content: .detail(node), depth: depth + 1)) }
+				if !collapsed.contains(node.span.id) {
+					for child in node.items.reversed() {
+						switch child {
+						case .span, .more: stack.append((child, depth + 1))
+						default: break
+						}
+					}
+				}
+			case let .more(id, count, sample, durations):
+				out.append(TraceLine(id: id, content: .more(count: count, sample: sample, durations: durations), depth: depth))
+			case .event, .moreEvents:
+				break
+			}
 		}
 		return out
-	}
-
-	/// A step with something to show when opened: why it failed, or what went in and came out.
-	static func hasDetail(_ span: Trace.Span) -> Bool {
-		span.failed || span.attributes?["gen_ai.tool.call.arguments"] != nil || span.attributes?["gen_ai.tool.call.result"] != nil
-	}
-}
-
-/// The steps of a run. The tree is flattened into the lines on screen, and past 15 lines they go in
-/// a lazy list of their own height: only the lines in view are made, so a trace of 30,000 steps
-/// opens and scrolls like a short one, all of it reachable.
-struct TraceOutline: View {
-	let trace: Trace
-	let showAll: Bool
-	@State private var tree: TraceTree?
-	@State private var expanded: Set<String> = []
-
-	/// Up to this many lines the steps take their own height; past it, a scrolling box.
-	private static let inline = 15
-
-	var body: some View {
-		Group {
-			if let tree {
-				let lines = tree.lines(expanded: expanded)
-				if lines.isEmpty {
-					Text("No steps recorded.").font(.callout).foregroundStyle(.secondary)
-				} else if lines.count <= Self.inline {
-					VStack(alignment: .leading, spacing: 2) {
-						ForEach(lines) { TraceLineView(line: $0, start: tree.start, total: tree.total, expanded: $expanded) }
-					}
-				} else {
-					ScrollView {
-						LazyVStack(alignment: .leading, spacing: 2) {
-							ForEach(lines) { TraceLineView(line: $0, start: tree.start, total: tree.total, expanded: $expanded) }
-						}
-					}
-					.frame(height: 480)
-				}
-			} else {
-				ProgressView().controlSize(.small)
-			}
-		}
-		.padding(10)
-		.frame(maxWidth: .infinity, alignment: .leading)
-		.background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 10))
-		.task(id: showAll) {
-			let built = TraceTree(trace: trace, showAll: showAll)
-			tree = built
-			// PLUGBOARD_EXPAND=2 also opens the first step (for snapshots of a call's detail).
-			if ProcessInfo.processInfo.environment["PLUGBOARD_EXPAND"] == "2", case let .span(node)? = built.roots.first { expanded.insert(node.span.id) }
-		}
-	}
-}
-
-/// One line of the steps: a step, an event, a fold of repeats, or an opened step's detail.
-private struct TraceLineView: View {
-	@Environment(Store.self) private var store
-	let line: TraceLine
-	let start: Double
-	let total: Double
-	@Binding var expanded: Set<String>
-
-	var body: some View {
-		switch line.content {
-		case let .detail(span):
-			SpanDetail(span: span).padding(.leading, indent(line.depth) + 18).padding(.vertical, 4)
-		case let .item(.span(node)):
-			spanRow(node)
-		case let .item(.event(_, event)):
-			EventRow(event: event).padding(.leading, indent(line.depth) + 18)
-		case let .item(.more(_, count, sample, durations)):
-			HStack(spacing: 8) {
-				Image(systemName: "ellipsis").foregroundStyle(.tertiary).frame(width: 12)
-				Text("\(count.formatted()) more \(callName(sample))").foregroundStyle(.secondary).lineLimit(1)
-				if sample.failed { Text("same error").foregroundStyle(.red) }
-				Spacer()
-				if let low = durations.min(), let high = durations.max() {
-					Text("\(formatMicroseconds(low))–\(formatMicroseconds(high))").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-				}
-			}
-			.font(.callout)
-			.padding(.leading, indent(line.depth))
-			.padding(.vertical, 2)
-		case let .item(.moreEvents(_, count, _)):
-			HStack(spacing: 6) {
-				Image(systemName: "ellipsis").foregroundStyle(.tertiary).font(.caption)
-				Text("\(count.formatted()) more of the same").font(.caption).foregroundStyle(.secondary)
-			}
-			.padding(.leading, indent(line.depth) + 18)
-			.padding(.vertical, 1)
-		}
-	}
-
-	private func callName(_ span: Trace.Span) -> String {
-		let name = span.name.hasPrefix("tools/call ") ? String(span.name.dropFirst("tools/call ".count)) : span.displayName
-		return String(name.prefix(200))
-	}
-
-	private func spanRow(_ node: SpanNode) -> some View {
-		let span = node.span
-		let depth = line.depth
-		let openable = !node.items.isEmpty || TraceTree.hasDetail(span)
-		let isOpen = expanded.contains(span.id)
-		let duration = span.duration_us ?? 0
-		return Button {
-			guard openable else { return }
-			withAnimation(Motion.standard) {
-				if isOpen { expanded.remove(span.id) } else { expanded.insert(span.id) }
-			}
-		} label: {
-			HStack(spacing: 8) {
-				Image(systemName: "chevron.right")
-					.font(.caption2.weight(.semibold))
-					.foregroundStyle(openable ? Color.secondary : Color.clear)
-					.rotationEffect(.degrees(isOpen ? 90 : 0))
-					.frame(width: 10)
-				if let server = span.server {
-					ServerIcon(name: server, kind: store.server(named: server)?.kind ?? "http", size: 16)
-				} else {
-					Image(systemName: span.isServer ? "arrow.down.circle" : span.isClient ? "arrow.up.right.circle" : "circle.dotted")
-						.foregroundStyle(.secondary)
-						.frame(width: 16)
-				}
-				Text(callName(span)).fontWeight(depth == 0 ? .medium : .regular).lineLimit(1)
-				if let server = span.server, !span.name.contains(server) {
-					Text(server).foregroundStyle(.secondary).lineLimit(1)
-				}
-				if span.failed {
-					Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
-				}
-				if span.open {
-					Text("still running").font(.caption).foregroundStyle(.orange)
-				}
-				Spacer(minLength: 12)
-				WaterfallBar(start: (span.start_us - start) / total, length: duration / total, color: span.failed ? .red : span.open ? .orange : .accentColor, dashed: span.open)
-				Text(span.open ? "…" : formatMicroseconds(duration))
-					.font(.caption.monospacedDigit())
-					.foregroundStyle(durationColor(duration))
-					.frame(width: 56, alignment: .trailing)
-			}
-			.font(.callout)
-			.padding(.leading, indent(depth))
-			.padding(.vertical, 3)
-			.contentShape(Rectangle())
-		}
-		.buttonStyle(.plain)
-	}
-}
-
-/// A call opened up: why it failed, what went in, what came out, and every attribute on request.
-struct SpanDetail: View {
-	let span: Trace.Span
-
-	var body: some View {
-		VStack(alignment: .leading, spacing: 8) {
-			if span.failed {
-				Label(shortened(span.status_message ?? span.error_type ?? "Failed", to: 2_000), systemImage: "xmark.octagon.fill")
-					.font(.callout)
-					.foregroundStyle(.red)
-					.textSelection(.enabled)
-			}
-			if let arguments = span.attributes?["gen_ai.tool.call.arguments"]?.string {
-				Text("Arguments").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-				CodeBlock(text: PrettyJSON.format(arguments), maxHeight: 160)
-			}
-			if let result = span.attributes?["gen_ai.tool.call.result"]?.string {
-				Text("Result").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-				CodeBlock(text: PrettyJSON.readable(result), maxHeight: 200)
-			}
-			Collapsible("All attributes", detail: "\(span.attributes?.objectKeys.count ?? 0)") {
-				VStack(alignment: .leading, spacing: 2) {
-					ForEach(span.attributes?.objectKeys ?? [], id: \.self) { key in
-						HStack(alignment: .top) {
-							Text(key).foregroundStyle(.secondary).frame(width: 220, alignment: .leading).lineLimit(2)
-							Text(shortened(span.attributes?[key]?.string ?? "…", to: 500)).textSelection(.enabled).lineLimit(3)
-						}
-						.font(.caption.monospaced())
-					}
-				}
-			}
-		}
 	}
 }
 
@@ -419,7 +299,7 @@ enum PrettyJSON {
 }
 
 /// Health changes and other events, in words.
-private struct EventRow: View {
+struct EventRow: View {
 	let event: Trace.Event
 
 	var body: some View {
