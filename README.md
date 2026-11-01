@@ -115,7 +115,7 @@ ahead. An agent that can run any shell command as you can also edit Plugboard's 
 your agent's own permission prompts on for shell commands.
 
 - **Shortcuts:** ⌘1–⌘4 for Servers, Activity, Agents, and Discover; ⌘N adds a server, ⇧⌘I
-  imports, ⌘R refreshes. The window reopens on the page you left it on; ⌘[ goes back from a server's page.
+  imports, ⌘R refreshes. The window reopens on the page you left it on. Back and Forward (⌘[ and ⌘]) retrace the pages and server pages you visited, as in System Settings.
 - **Links:** `plugboard://servers/<name>`, `plugboard://activity/<run id>`, `plugboard://agents`,
   `plugboard://discover?q=<search>`, `plugboard://approvals`, `plugboard://settings`. A run's
   context menu copies its link.

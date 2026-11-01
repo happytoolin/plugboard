@@ -19,6 +19,13 @@ enum Page: String, CaseIterable, Identifiable {
 	}
 }
 
+/// A place in the main window, for Back and Forward: a page, and on Servers the server whose page
+/// is open (none for the list).
+struct Place: Equatable {
+	var page: Page
+	var server: String?
+}
+
 /// Everything the windows and the menu show, kept fresh by polling the daemon. One instance for the app.
 @MainActor @Observable
 final class Store {
@@ -70,12 +77,44 @@ final class Store {
 	private(set) var agentsError: String?
 
 	/// Where the window is: the sidebar page, restored at launch (PLUGBOARD_SECTION overrides it).
-	var section: Page? = Store.restoredSection() {
-		didSet {
-			UserDefaults.standard.set(section?.rawValue, forKey: "lastSection")
-			// Arriving on Servers shows them all; a link to one server selects it right after.
-			if section == .servers, oldValue != .servers { selectedServer = nil }
-		}
+	/// Change it with `go(to:)`, so Back and Forward know.
+	private(set) var section: Page? = Store.restoredSection() {
+		didSet { UserDefaults.standard.set(section?.rawValue, forKey: "lastSection") }
+	}
+	/// The places Back and Forward lead to, nearest last.
+	private(set) var backList: [Place] = []
+	private(set) var forwardList: [Place] = []
+	var canGoBack: Bool { !backList.isEmpty }
+	var canGoForward: Bool { !forwardList.isEmpty }
+
+	/// Where the window is now, as Back and Forward remember it.
+	var place: Place { Place(page: section ?? .servers, server: section == .servers ? selectedServer : nil) }
+
+	/// Go somewhere: where you were goes on the Back list and Forward empties, as in a browser.
+	func go(to place: Place) {
+		let here = self.place
+		guard place != here else { return }
+		backList.append(here)
+		if backList.count > 50 { backList.removeFirst() }
+		forwardList.removeAll()
+		show(place)
+	}
+
+	func goBack() {
+		guard let previous = backList.popLast() else { return }
+		forwardList.append(place)
+		show(previous)
+	}
+
+	func goForward() {
+		guard let next = forwardList.popLast() else { return }
+		backList.append(place)
+		show(next)
+	}
+
+	private func show(_ place: Place) {
+		section = place.page
+		selectedServer = place.server
 	}
 	/// The server whose page is open in place of the list. None at launch (PLUGBOARD_SERVER opens one, for snapshots).
 	var selectedServer: String? = ProcessInfo.processInfo.environment["PLUGBOARD_SERVER"]
@@ -186,9 +225,11 @@ final class Store {
 	/// Go to a place in the app. Every link, menu command, and button that moves the window uses this.
 	func navigate(to route: Route) {
 		Log.app.info("Navigate to \(route.url.absoluteString, privacy: .public)")
-		if let page = route.page { section = page }
+		if let page = route.page {
+			if case let .servers(name) = route { go(to: Place(page: page, server: name)) } else { go(to: Place(page: page)) }
+		}
 		switch route {
-		case let .servers(name): selectedServer = name
+		case .servers: break
 		case let .activity(run): focusedRun = run
 		case let .discover(query): discoverQuery = query ?? ""
 		case .agents: break

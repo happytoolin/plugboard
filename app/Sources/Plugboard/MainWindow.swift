@@ -7,7 +7,7 @@ struct MainWindow: View {
 	var body: some View {
 		@Bindable var store = store
 		NavigationSplitView {
-			List(Page.allCases, selection: $store.section) { item in
+			List(Page.allCases, selection: Binding(get: { store.section }, set: { if let page = $0 { store.go(to: Place(page: page)) } })) { item in
 				Label(item.rawValue, systemImage: item.symbol)
 					.badge(badge(for: item))
 			}
@@ -41,6 +41,18 @@ struct MainWindow: View {
 			}
 		}
 		.toolbar {
+			// Back and Forward through the pages and server pages visited, as in System Settings.
+			ToolbarItem(placement: .navigation) {
+				ControlGroup {
+					Button { store.goBack() } label: { Label("Back", systemImage: "chevron.backward") }
+						.help("Back (⌘[)")
+						.disabled(!store.canGoBack)
+					Button { store.goForward() } label: { Label("Forward", systemImage: "chevron.forward") }
+						.help("Forward (⌘])")
+						.disabled(!store.canGoForward)
+				}
+				.controlGroupStyle(.navigation)
+			}
 			if !store.approvals.isEmpty {
 				ToolbarItem(placement: .primaryAction) {
 					Button { ApprovalPanel.shared.show() } label: {

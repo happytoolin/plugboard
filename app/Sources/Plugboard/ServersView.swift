@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// Servers: every server across the page. Opening one shows its page in the list's place, fading in
-/// over the list; Back (⌘[ or Esc) fades it out to reveal the list. Nothing slides. Arriving on the
-/// page always shows the list.
+/// over the list; Back in the toolbar (⌘[) or Esc fades it out to reveal the list. Nothing slides.
+/// Arriving from the sidebar always shows the list.
 struct ServersView: View {
 	@Environment(Store.self) private var store
 
@@ -59,18 +59,12 @@ struct ServersView: View {
 		ForEach(servers) { ServerListRow(server: $0).pageRow() }
 	}
 
+	/// Esc: back to the list, whichever way the page was reached.
 	private func close() {
-		store.selectedServer = nil
+		store.go(to: Place(page: .servers))
 	}
 
 	@ToolbarContentBuilder private var toolbar: some ToolbarContent {
-		if open != nil {
-			ToolbarItem(placement: .navigation) {
-				Button(action: close) { Label("All Servers", systemImage: "chevron.backward") }
-					.keyboardShortcut("[", modifiers: .command)
-					.help("Back to all servers (⌘[)")
-			}
-		}
 		ToolbarItemGroup {
 			Button { store.sheet = .importServers } label: { Label("Import", systemImage: "square.and.arrow.down") }
 				.help("Add servers you already use in Claude Code, Cursor, Codex, and others (⇧⌘I)")
@@ -94,7 +88,7 @@ private struct ServerListRow: View {
 
 	var body: some View {
 		Button {
-			store.selectedServer = server.name
+			store.go(to: Place(page: .servers, server: server.name))
 		} label: {
 			HStack(spacing: 12) {
 				ServerIcon(name: server.name, kind: server.kind, size: 32)

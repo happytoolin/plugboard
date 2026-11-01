@@ -60,6 +60,13 @@ struct PlugboardCommands: Commands {
 				.keyboardShortcut("i", modifiers: [.command, .shift])
 		}
 		CommandGroup(before: .sidebar) {
+			Button("Back") { store.goBack() }
+				.keyboardShortcut("[")
+				.disabled(!store.canGoBack)
+			Button("Forward") { store.goForward() }
+				.keyboardShortcut("]")
+				.disabled(!store.canGoForward)
+			Divider()
 			ForEach(Array(Page.allCases.enumerated()), id: \.element) { index, page in
 				Button(page.rawValue) { store.navigate(to: page.route) }
 					.keyboardShortcut(KeyEquivalent(Character("\(index + 1)")))
