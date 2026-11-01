@@ -31,7 +31,7 @@ struct ActivityView: View {
 					.padding(.horizontal, 20)
 				}
 				.scrollPosition(id: $top, anchor: .top)
-				.softTopEdge()
+				.blurUnderToolbar()
 				.background(Color(nsColor: .controlBackgroundColor))
 				.onChange(of: store.activity.first?.id) { old, new in
 					if top == nil || top == old { top = new }

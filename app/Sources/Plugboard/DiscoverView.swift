@@ -96,7 +96,7 @@ struct DiscoverView: View {
 		}
 		// The same flat background as every other page, not the window's.
 		.background(Color(nsColor: .controlBackgroundColor))
-		.softTopEdge()
+		.blurUnderToolbar()
 		.navigationTitle("Discover")
 		.searchable(text: Bindable(store).discoverQuery, prompt: "Search the MCP Registry")
 		.task(id: query) {

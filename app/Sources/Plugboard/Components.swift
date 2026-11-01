@@ -98,8 +98,8 @@ struct RowsPage<Content: View>: View {
 				.padding(.horizontal, 20)
 				.padding(.bottom, 20)
 		}
+		.blurUnderToolbar()
 		.background(Color(nsColor: .controlBackgroundColor))
-		.softTopEdge()
 	}
 }
 
@@ -160,15 +160,11 @@ struct LogoTile: View {
 }
 
 extension View {
-	/// How every page meets the toolbar on macOS 26+: no toolbar background and no hairline, the
-	/// page's own background running up under the toolbar and its content fading as it scrolls under.
-	/// Lists, forms, and scroll views all use it, so no page looks different at the top.
-	@ViewBuilder func softTopEdge() -> some View {
-		if #available(macOS 26, *) {
-			scrollEdgeEffectStyle(.soft, for: .top).toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-		} else {
-			self
-		}
+	/// The toolbar edge System Settings has on macOS 26+: the system's hard scroll edge effect, a
+	/// blurred bar behind the toolbar that shows only while content is under it, so a page at the
+	/// top stays flat. The system draws it; this only picks the style. Put it on the scroll view.
+	@ViewBuilder func blurUnderToolbar() -> some View {
+		if #available(macOS 26, *) { scrollEdgeEffectStyle(.hard, for: .top) } else { self }
 	}
 
 	/// The rounded square every icon in the app shares, with a hairline edge.
