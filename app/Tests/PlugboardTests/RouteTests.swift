@@ -8,7 +8,7 @@ struct RouteTests {
 		Route.servers(nil), .servers("linear"), .servers("linear-2"), .servers("my.server_1"),
 		.activity(nil), .activity("x_1a2b3c4d5e6f"),
 		.agents, .discover(nil), .discover("sentry"), .discover("two words"),
-		.approvals, .settings,
+		.approvals, .settings(nil), .settings("approvals"), .settings("agent-access"),
 	])
 	func roundTrip(route: Route) {
 		#expect(Route(url: route.url) == route)
@@ -31,7 +31,9 @@ struct RouteTests {
 	@Test func `knows the sidebar page of each place`() {
 		#expect(Route.servers("linear").page == .servers)
 		#expect(Route.discover("x").page == .discover)
-		#expect(Route.settings.page == nil)
+		#expect(Route.settings(nil).page == .general)
+		#expect(Route.settings("agent-access").page == .access)
+		#expect(Route(url: URL(string: "plugboard://settings/nowhere")!) == nil)
 		#expect(Route.approvals.page == nil)
 		for page in Page.allCases { #expect(page.route.page == page) }
 	}

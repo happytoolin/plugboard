@@ -67,7 +67,7 @@ struct PlugboardCommands: Commands {
 				.keyboardShortcut("]")
 				.disabled(!store.canGoForward)
 			Divider()
-			ForEach(Array(Page.allCases.enumerated()), id: \.element) { index, page in
+			ForEach(Array(Page.allCases.filter { !$0.isSetting }.enumerated()), id: \.element) { index, page in
 				Button(page.rawValue) { store.navigate(to: page.route) }
 					.keyboardShortcut(KeyEquivalent(Character("\(index + 1)")))
 			}
@@ -88,6 +88,7 @@ extension Page {
 		case .activity: .activity(nil)
 		case .agents: .agents
 		case .discover: .discover(nil)
+		case .general, .approvals, .access: .settings(settingsSlug)
 		}
 	}
 }
@@ -194,70 +195,46 @@ struct MenuBarMenu: View {
 	}
 }
 
+/// Plugboard's settings in one window (⌘,): the same parts the main window's sidebar shows as pages.
 struct SettingsView: View {
+	var body: some View {
+		Form {
+			GeneralSettings()
+			ApprovalSettings()
+			AgentAccessSettings()
+		}
+		.formStyle(.grouped)
+		.frame(width: 460)
+		.fixedSize(horizontal: false, vertical: true)
+	}
+}
+
+/// A settings page in the main window, laid out as System Settings lays out its pages.
+struct SettingsPage<Content: View>: View {
+	let page: Page
+	@ViewBuilder let content: Content
+
+	var body: some View {
+		Form { content }
+			.formStyle(.grouped)
+			.navigationTitle(page.rawValue)
+	}
+}
+
+/// The app itself and the daemon: Dock, menu bar, login, and where its files are.
+struct GeneralSettings: View {
 	@Environment(Store.self) private var store
 	@AppStorage(Pref.showInDock) private var showInDock = true
 	@AppStorage(Pref.showInMenuBar) private var showInMenuBar = true
 	@State private var openAtLogin = SMAppService.mainApp.status == .enabled
 
 	var body: some View {
-		Form {
-			Section {
-				// One of the two always stays on, or the app could not be reached.
-				Toggle("Show in Dock", isOn: $showInDock).disabled(showInDock && !showInMenuBar)
-				Toggle("Show in menu bar", isOn: $showInMenuBar).disabled(showInMenuBar && !showInDock)
-				Toggle("Open at login", isOn: $openAtLogin)
-			}
-			Section {
-				Picker("Tools without a rule", selection: Binding(get: { store.policyDefault }, set: { level in Task { await store.setDefaultPolicy(level) } })) {
-					Text("Follow the tool’s hints").tag("auto")
-					Text("Allow").tag("allow")
-					Text("Ask first").tag("ask")
-					Text("Block").tag("deny")
-				}
-				.help("Hints: tools that only read are allowed, and ones that change data ask. A call that asks waits for you in a panel and is denied after 2 minutes. Set single tools on each server’s page.")
-			} header: {
-				Text("Approvals")
-			}
-			Section {
-				Picker("Changes by agents", selection: Binding(get: { store.agentChanges ?? "open" }, set: { mode in Task { await store.setAgentChanges(mode) } })) {
-					Text("Tightening at once, loosening asks").tag("open")
-					Text("Ask me for every change").tag("ask")
-					Text("Locked").tag("locked")
-				}
-				.disabled(store.agentChanges == nil)
-				.help("What agents may change in Plugboard through its own tools: servers, tools, policies, profiles, tool settings, and proposals. Locked hides those tools from agents; they can still read settings. Only this window changes it, and loosening it asks for Touch ID or your password.")
-			} header: {
-				Text("Agents")
-			} footer: {
-				if store.agentChanges == "locked" {
-					Text("Agents can read Plugboard’s settings but not change them. Changes you make here and with plug still work.")
-						.font(.caption)
-						.foregroundStyle(.secondary)
-				}
-			}
-			Section("Daemon") {
-				LabeledContent("Status") {
-					switch store.daemon {
-					case let .online(version): Text("Running, version \(version)")
-					case .offline: Text("Not running")
-					case .checking: Text("Checking…")
-					}
-				}
-				if let endpoint = store.endpoint {
-					LabeledContent("Agents connect to") {
-						Text(endpoint.absoluteString).textSelection(.enabled)
-					}
-				}
-				HStack {
-					Button("Open Config") { NSWorkspace.shared.open(Paths.config) }
-					Button("Open Logs") { NSWorkspace.shared.open(Paths.logs) }
-				}
-			}
+		Section {
+			// One of the two always stays on, or the app could not be reached.
+			Toggle("Show in Dock", isOn: $showInDock).disabled(showInDock && !showInMenuBar)
+			Toggle("Show in menu bar", isOn: $showInMenuBar).disabled(showInMenuBar && !showInDock)
+			Toggle("Open at login", isOn: $openAtLogin)
 		}
-		.formStyle(.grouped)
-		.frame(width: 440)
-		.fixedSize(horizontal: false, vertical: true)
 		.onChange(of: showInDock) { _, show in
 			NSApp.setActivationPolicy(show ? .regular : .accessory)
 			NSApp.activate()
@@ -269,6 +246,78 @@ struct SettingsView: View {
 				store.report(on ? "Couldn’t open Plugboard at login" : "Couldn’t stop opening Plugboard at login", describe(error))
 				openAtLogin = SMAppService.mainApp.status == .enabled
 			}
+		}
+		Section("Daemon") {
+			LabeledContent("Status") {
+				switch store.daemon {
+				case let .online(version): Text("Running, version \(version)")
+				case .offline: Text("Not running")
+				case .checking: Text("Checking…")
+				}
+			}
+			if let endpoint = store.endpoint {
+				LabeledContent("Agents connect to") {
+					Text(endpoint.absoluteString).textSelection(.enabled)
+				}
+			}
+			HStack {
+				Button("Open Config") { NSWorkspace.shared.open(Paths.config) }
+				Button("Open Logs") { NSWorkspace.shared.open(Paths.logs) }
+			}
+		}
+	}
+}
+
+/// What happens to calls of tools no rule names.
+struct ApprovalSettings: View {
+	@Environment(Store.self) private var store
+
+	var body: some View {
+		Section {
+			Picker("Tools without a rule", selection: Binding(get: { store.policyDefault }, set: { level in Task { await store.setDefaultPolicy(level) } })) {
+				Text("Follow the tool’s hints").tag("auto")
+				Text("Allow").tag("allow")
+				Text("Ask first").tag("ask")
+				Text("Block").tag("deny")
+			}
+			.help("Hints: tools that only read are allowed, and ones that change data ask. A call that asks waits for you in a panel and is denied after 2 minutes. Set single tools on each server’s page.")
+		} header: {
+			Text("Approvals")
+		} footer: {
+			Text("A call that asks waits for you in a panel and is denied after 2 minutes. Set single tools on each server’s page.")
+				.font(.caption)
+				.foregroundStyle(.secondary)
+		}
+	}
+}
+
+/// Whether agents may change Plugboard's settings through its own tools. Only the app changes this.
+struct AgentAccessSettings: View {
+	@Environment(Store.self) private var store
+
+	var body: some View {
+		Section {
+			Picker("Changes by agents", selection: Binding(get: { store.agentChanges ?? "open" }, set: { mode in Task { await store.setAgentChanges(mode) } })) {
+				Text("Tightening at once, loosening asks").tag("open")
+				Text("Ask me for every change").tag("ask")
+				Text("Locked").tag("locked")
+			}
+			.pickerStyle(.inline)
+			.disabled(store.agentChanges == nil)
+		} header: {
+			Text("Agents")
+		} footer: {
+			Text(footer)
+				.font(.caption)
+				.foregroundStyle(.secondary)
+		}
+	}
+
+	private var footer: String {
+		switch store.agentChanges {
+		case "locked": "Agents can read Plugboard’s settings but not change them, and the tools that change them are hidden. Changes you make here and with plug still work."
+		case "ask": "Every change an agent asks for waits for your approval, even one that only tightens."
+		default: "What agents may change through Plugboard’s own tools: servers, tools, policies, profiles, tool settings, toolkits, prompts, and proposals. Only the Plugboard app changes this setting (here or in Settings), and loosening it asks for Touch ID or your password."
 		}
 	}
 }

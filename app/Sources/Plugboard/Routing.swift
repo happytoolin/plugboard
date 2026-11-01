@@ -9,14 +9,15 @@ import Foundation
 ///     plugboard://agents
 ///     plugboard://discover?q=sentry       Discover, searching
 ///     plugboard://approvals               the waiting requests
-///     plugboard://settings
+///     plugboard://settings                General settings, in the main window
+///     plugboard://settings/agent-access   one settings page (approvals, agent-access)
 enum Route: Hashable, Sendable {
 	case servers(String?)
 	case activity(String?)
 	case agents
 	case discover(String?)
 	case approvals
-	case settings
+	case settings(String?)
 
 	static let scheme = "plugboard"
 
@@ -32,7 +33,9 @@ enum Route: Hashable, Sendable {
 			let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value
 			self = .discover(query.flatMap { $0.isEmpty ? nil : $0 })
 		case "approvals": self = .approvals
-		case "settings": self = .settings
+		case "settings":
+			guard item == nil || Page.allCases.contains(where: { $0.settingsSlug == item?.lowercased() }) else { return nil }
+			self = .settings(item?.lowercased())
 		default: return nil
 		}
 	}
@@ -54,21 +57,23 @@ enum Route: Hashable, Sendable {
 			if let query, !query.isEmpty { parts.queryItems = [URLQueryItem(name: "q", value: query)] }
 		case .approvals:
 			parts.host = "approvals"
-		case .settings:
+		case let .settings(slug):
 			parts.host = "settings"
+			if let slug { parts.path = "/\(slug)" }
 		}
 		// Always valid: a fixed scheme and host, and a path URLComponents encodes itself.
 		return parts.url ?? URL(string: "\(Self.scheme)://servers")!
 	}
 
-	/// The sidebar page it lives on, if any (approvals open a panel, settings their own window).
+	/// The sidebar page it lives on, if any (the waiting requests open a panel).
 	var page: Page? {
 		switch self {
 		case .servers: .servers
 		case .activity: .activity
 		case .agents: .agents
 		case .discover: .discover
-		case .approvals, .settings: nil
+		case let .settings(slug): Page.allCases.first { $0.isSetting && $0.settingsSlug == slug } ?? .general
+		case .approvals: nil
 		}
 	}
 }

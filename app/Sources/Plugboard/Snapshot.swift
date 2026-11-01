@@ -5,6 +5,9 @@ import SwiftUI
 /// launch, then quit. The app draws its own windows, so no screen-recording permission is involved.
 /// With `PLUGBOARD_BENCH=1` (and `PLUGBOARD_FIXTURES=stress`) it times each page instead (Fixtures).
 @MainActor enum Snapshot {
+	/// Running to take snapshots: views that draw in ways a snapshot can't capture draw plainly.
+	static let active = ProcessInfo.processInfo.environment["PLUGBOARD_SNAPSHOT"] != nil
+
 	static func runIfRequested() {
 		guard let dir = ProcessInfo.processInfo.environment["PLUGBOARD_SNAPSHOT"] else { return }
 		Task {
@@ -19,6 +22,11 @@ import SwiftUI
 			settings.title = "Settings"
 			settings.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
 			settings.orderFront(nil)
+			// The sidebar again, in a plain window: in the main window it sits on glass a snapshot can't draw.
+			let sidebar = NSWindow(contentViewController: NSHostingController(rootView: Sidebar(search: "").environment(Store.shared).frame(width: 250, height: 520)))
+			sidebar.title = "Sidebar"
+			sidebar.setFrameOrigin(NSPoint(x: -10_000, y: -12_000))
+			sidebar.orderFront(nil)
 			// PLUGBOARD_SNAPSHOT_HEIGHT=<points> makes the main window taller, to see below the fold.
 			if let height = ProcessInfo.processInfo.environment["PLUGBOARD_SNAPSHOT_HEIGHT"].flatMap(Double.init),
 			   let main = NSApp.windows.first(where: { $0.isVisible && $0 !== settings && $0.frame.width > 100 }) {

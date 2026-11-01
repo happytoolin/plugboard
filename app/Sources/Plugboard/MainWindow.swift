@@ -2,17 +2,15 @@ import SwiftUI
 
 struct MainWindow: View {
 	@Environment(Store.self) private var store
-	@Environment(\.openSettings) private var openSettings
+	/// The sidebar's search, as in System Settings: it narrows the pages by name and by what's on them.
+	@State private var search = ""
 
 	var body: some View {
 		@Bindable var store = store
 		NavigationSplitView {
-			List(Page.allCases, selection: Binding(get: { store.section }, set: { if let page = $0 { store.go(to: Place(page: page)) } })) { item in
-				Label(item.rawValue, systemImage: item.symbol)
-					.badge(badge(for: item))
-			}
-			.navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
-			.safeAreaInset(edge: .bottom) { daemonFooter }
+			Sidebar(search: search)
+				.searchable(text: $search, placement: .sidebar, prompt: "Search")
+				.navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
 		} detail: {
 			Group {
 				switch store.daemon {
@@ -26,6 +24,9 @@ struct MainWindow: View {
 					case .activity: ActivityView()
 					case .agents: AgentsView()
 					case .discover: DiscoverView()
+					case .general: SettingsPage(page: .general) { GeneralSettings() }
+					case .approvals: SettingsPage(page: .approvals) { ApprovalSettings() }
+					case .access: SettingsPage(page: .access) { AgentAccessSettings() }
 					}
 				}
 			}
@@ -79,42 +80,114 @@ struct MainWindow: View {
 			case .importServers: ImportSheet()
 			}
 		}
-		.onChange(of: store.settingsRequested) { _, requested in
-			guard requested else { return }
-			store.settingsRequested = false
-			openSettings()
+	}
+}
+
+/// The sidebar as System Settings lays it out: Plugboard itself at the top, its pages, then its
+/// settings, each with its icon on a colored tile.
+struct Sidebar: View {
+	@Environment(Store.self) private var store
+	let search: String
+
+	var body: some View {
+		List(selection: Binding(get: { store.section }, set: { if let page = $0 { store.go(to: Place(page: page)) } })) {
+			if search.isEmpty {
+				Section { header }
+			}
+			if !found(setting: false).isEmpty {
+				Section {
+					ForEach(found(setting: false)) { row($0) }
+				}
+			}
+			if !found(setting: true).isEmpty {
+				Section {
+					ForEach(found(setting: true)) { row($0) }
+				}
+			}
 		}
+		.listStyle(.sidebar)
+		.overlay {
+			if !search.isEmpty && found(setting: false).isEmpty && found(setting: true).isEmpty {
+				Text("No Results").foregroundStyle(.secondary)
+			}
+		}
+	}
+
+	/// The pages of one group that match the search.
+	private func found(setting: Bool) -> [Page] {
+		let words = search.trimmingCharacters(in: .whitespaces).lowercased()
+		return Page.allCases.filter { page in
+			page.isSetting == setting && (words.isEmpty || page.rawValue.lowercased().contains(words) || page.keywords.contains { $0.contains(words) })
+		}
+	}
+
+	/// One page: its icon on a colored tile, its name, and a count when something needs you there.
+	private func row(_ page: Page) -> some View {
+		Label {
+			Text(page.rawValue)
+		} icon: {
+			SidebarIcon(symbol: page.symbol, tint: page.tint)
+		}
+		.badge(badge(for: page))
+		.tag(page)
 	}
 
 	private func badge(for section: Page) -> Int {
 		switch section {
 		case .servers: store.needsUser.count
 		case .activity: store.activity.prefix(10).filter { !$0.ok || $0.failedCalls > 0 }.count
-		case .agents, .discover: 0
+		case .agents, .discover, .general, .approvals, .access: 0
 		}
 	}
 
-	/// The daemon's state, plain at the foot of the sidebar (no card on the sidebar's material).
-	private var daemonFooter: some View {
-		HStack(spacing: 8) {
-			Circle()
-				.fill(store.daemon == .offline ? Color.secondary : .green)
-				.frame(width: 7, height: 7)
-			VStack(alignment: .leading, spacing: 0) {
-				switch store.daemon {
-				case let .online(version):
-					Text("Plugboard is running").font(.caption.weight(.medium))
-					Text(store.endpoint?.port.map { "v\(version) · port \(String($0))" } ?? "v\(version)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-				case .offline:
-					Text("Not running").font(.caption.weight(.medium))
-				case .checking:
-					Text("Checking…").font(.caption)
+	/// Plugboard itself at the top of the sidebar, as System Settings shows your account: its icon,
+	/// whether it runs, and where agents reach it. Clicking it opens General.
+	private var header: some View {
+		Button {
+			store.go(to: Place(page: .general))
+		} label: {
+			HStack(spacing: 10) {
+				Image(nsImage: NSApp.applicationIconImage)
+					.resizable()
+					.frame(width: 38, height: 38)
+				VStack(alignment: .leading, spacing: 1) {
+					Text("Plugboard").font(.headline)
+					HStack(spacing: 5) {
+						Circle()
+							.fill(store.daemon == .offline ? Color.secondary : .green)
+							.frame(width: 6, height: 6)
+						Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+					}
 				}
+				Spacer(minLength: 0)
 			}
-			Spacer()
+			.padding(.vertical, 4)
+			.contentShape(Rectangle())
 		}
-		.padding(.horizontal, 18)
-		.padding(.vertical, 12)
+		.buttonStyle(.plain)
+		.help("General settings")
+	}
+
+	private var status: String {
+		switch store.daemon {
+		case let .online(version): store.endpoint?.port.map { "Running · v\(version) · port \(String($0))" } ?? "Running · v\(version)"
+		case .offline: "Not running"
+		case .checking: "Checking…"
+		}
+	}
+}
+
+/// A sidebar icon as System Settings draws them: a white symbol on a small rounded tile of color.
+struct SidebarIcon: View {
+	let symbol: String
+	let tint: Color
+
+	var body: some View {
+		Image(systemName: symbol)
+			.font(.system(size: 11, weight: .semibold))
+			.foregroundStyle(.white)
+			.frame(width: 21, height: 21)
+			.background(tint.gradient, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
 	}
 }
 

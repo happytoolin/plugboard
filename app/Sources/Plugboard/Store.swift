@@ -4,19 +4,65 @@ import Observation
 import SwiftUI
 import LocalAuthentication
 
-/// The sections of the main window.
+/// The sections of the main window: Plugboard's pages, then its settings, as System Settings groups
+/// its sidebar.
 enum Page: String, CaseIterable, Identifiable {
 	case servers = "Servers"
 	case activity = "Activity"
 	case agents = "Agents"
 	case discover = "Discover"
+	case general = "General"
+	case approvals = "Approvals"
+	case access = "Agent Access"
 	var id: Self { self }
+
 	var symbol: String {
 		switch self {
 		case .servers: "server.rack"
 		case .activity: "waveform.path.ecg"
 		case .agents: "sparkles"
 		case .discover: "safari"
+		case .general: "gearshape.fill"
+		case .approvals: "hand.raised.fill"
+		case .access: "lock.shield.fill"
+		}
+	}
+
+	/// The color of the tile behind its icon in the sidebar.
+	var tint: Color {
+		switch self {
+		case .servers: .blue
+		case .activity: .pink
+		case .agents: .purple
+		case .discover: .teal
+		case .general: .gray
+		case .approvals: .orange
+		case .access: .indigo
+		}
+	}
+
+	/// A settings page, in the sidebar's second group.
+	var isSetting: Bool { self == .general || self == .approvals || self == .access }
+
+	/// More words the sidebar's search finds it by.
+	var keywords: [String] {
+		switch self {
+		case .servers: ["mcp", "tools", "sign in", "secrets"]
+		case .activity: ["runs", "scripts", "calls", "traces", "log"]
+		case .agents: ["connect", "claude", "codex", "cursor", "pi"]
+		case .discover: ["registry", "add", "install"]
+		case .general: ["dock", "menu bar", "login", "daemon", "config", "logs", "port"]
+		case .approvals: ["policy", "ask", "allow", "block", "rules"]
+		case .access: ["lock", "locked", "unlock", "agents", "change", "settings", "security"]
+		}
+	}
+
+	/// Its part of a plugboard://settings link: none for General.
+	var settingsSlug: String? {
+		switch self {
+		case .approvals: "approvals"
+		case .access: "agent-access"
+		default: nil
 		}
 	}
 }
@@ -151,7 +197,6 @@ final class Store {
 	/// A run to open on the Activity page, from a link.
 	var focusedRun: String?
 	/// Set by a link to Settings; the main window opens the Settings window and clears it.
-	var settingsRequested = false
 
 	private static func restoredSection() -> Page {
 		if let forced = ProcessInfo.processInfo.environment["PLUGBOARD_SECTION"].flatMap({ Page(rawValue: $0.capitalized) }) { return forced }
@@ -287,7 +332,7 @@ final class Store {
 		case let .discover(query): discoverQuery = query ?? ""
 		case .agents: break
 		case .approvals: if !approvals.isEmpty { ApprovalPanel.shared.show() }
-		case .settings: settingsRequested = true
+		case .settings: break
 		}
 	}
 
