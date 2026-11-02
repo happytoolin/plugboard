@@ -82,5 +82,34 @@ struct ActivityTests {
 		#expect(TraceTree(trace: trace, showAll: true).lines(collapsed: [], opened: []).count == 4)
 		#expect(trace.spans.map(\.service) == ["agent bridge", "plugboard", "dd", "dd"])
 		#expect(trace.spans[2].operation == "x")
+
+		// The critical path walks back from the end: b finished last, a before b started, and the
+		// script's own time around them.
+		#expect(tree.critical["script"] == [110...150, 50...60])
+		#expect(tree.critical["b"] == [80...110])
+		#expect(tree.critical["a"] == [60...80])
+		// Time by service is self time: the script's 50 for plugboard, its two calls' 60 for dd.
+		#expect(tree.services.map(\.service) == ["dd", "plugboard"])
+		#expect(tree.services.map(\.selfTime) == [60, 50] && tree.selfTotal == 110)
+		#expect(tree.services.first?.errors == 1)
+		#expect(tree.groups.map(\.operation) == ["codemode execute", "x", "y"])
+		#expect(tree.shown.map(\.depth) == [0, 1, 1] && tree.depth == 2)
+	}
+
+	@Test func `a result the log cut short still reads as its text`() {
+		#expect(PrettyJSON.readable(#"[{"type":"text","text":"[6]:\n  - id: 1\n    name: \"A\"\n  - id: 2"#) == "[6]:\n  - id: 1\n    name: \"A\"\n  - id: 2…")
+		#expect(PrettyJSON.cutTextContent("plain text") == nil)
+	}
+
+	@Test func `the critical path holds up on a chain 50,000 deep`() throws {
+		var spans = [#"{"span_id":"d0","name":"codemode execute","kind":0,"start_us":0,"end_us":100000,"duration_us":100000,"status_code":0}"#]
+		for i in 1..<50_000 {
+			spans.append(#"{"span_id":"d\#(i)","parent_span_id":"d\#(i - 1)","name":"step","kind":0,"start_us":\#(i),"end_us":\#(100_000 - i),"duration_us":\#(100_000 - 2 * i),"status_code":0}"#)
+		}
+		let trace = try JSONDecoder().decode(Trace.self, from: Data(#"{"traceId":"t","spans":[\#(spans.joined(separator: ","))],"events":[]}"#.utf8))
+		let tree = TraceTree(trace: trace, showAll: false)
+		#expect(tree.critical.count == 50_000)
+		#expect(tree.critical["d0"] == [99_999...100_000, 0...1])
+		#expect(tree.depth == 50_000)
 	}
 }

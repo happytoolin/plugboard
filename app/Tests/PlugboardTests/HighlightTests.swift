@@ -71,8 +71,9 @@ struct HighlightTests {
 		#expect(PrettyJSON.readable(#"{"content":[{"type":"text","text":"{\"a\":1}"},{"type":"text","text":"b"}]}"#) == "{\n  \"a\" : 1\n}\n\nb")
 		// An image item has no text: the whole result is shown, indented.
 		#expect(PrettyJSON.readable(#"[{"type":"image","data":"x"}]"#).contains("\"type\" : \"image\""))
-		// Cut short (previews are capped), it is not JSON: shown as it came.
-		#expect(PrettyJSON.readable(#"[{"type":"text","text":"cut sh"#) == #"[{"type":"text","text":"cut sh"#)
+		// Cut short (previews are capped), it is not JSON: its text all the same, marked as cut.
+		#expect(PrettyJSON.readable(#"[{"type":"text","text":"cut sh"#) == "cut sh…")
+		#expect(PrettyJSON.readable("not json") == "not json")
 	}
 
 	@Test("output that looks like JSON is read as JSON")

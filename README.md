@@ -42,11 +42,18 @@ The icon (`app/AppIcon.icon`) opens in Icon Composer. Building it needs Xcode's 
   by URL, command, or pasted JSON; import the ones your agents already use.
 - **Activity:** the last 24 hours in four cards (runs, failed calls, the slowest tool, agents),
   filters by agent, server, or failures, and a timeline grouped by day and agent session, with
-  runs that repeat the same calls folded together. A run opens beside the list with its trace, the
-  way OpenTelemetry viewers show one: spans as a tree with bars on one time axis, colored by
-  service, events as ticks; a click opens a span (timing, self time, status, arguments, result,
-  attributes, events). Plumbing shows the agent bridge and the requests around the run; Find dims
-  the spans that don't match. Then its script and output. Up and Down move through runs; Escape
+  runs that repeat the same calls folded together. A run opens beside the list with its trace, after
+  Datadog's and Jaeger's trace views:
+  - three views: a waterfall (spans as a tree with bars on one time axis, the critical path drawn
+    on them), a flame graph, and a span list grouped by operation with each one's share of the time;
+  - each service's share of the time (a click picks out its spans), and the errors (a click picks
+    out the failed spans);
+  - a minimap to drag across and zoom in, and Zoom to Span on any span;
+  - a span opens to tabs: overview (timing, self time, critical path, status, arguments, result),
+    attributes, and events.
+
+  Plumbing shows the agent bridge and the requests around the run; Find dims the spans that don't
+  match. Then its script and output. Up and Down move through runs; Escape
   closes one.
 - **Agents:** connect Claude Code, Codex, Cursor, Pi, or Claude Desktop with one button.
 - **Menu bar:** every server with its icon and status. Settings (⌘,) has **Show in Dock**: turn
