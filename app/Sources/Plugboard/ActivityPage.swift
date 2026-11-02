@@ -8,6 +8,9 @@ struct ActivityView: View {
 	@State private var selected: String?
 	@State private var filter = ActivityFilter()
 	@State private var openBursts: Set<String> = []
+	/// Where the clicked run sat in the list, so it stays there while the layout changes around it.
+	@State private var keep: UnitPoint?
+	@State private var spots = RowSpots()
 	@FocusState private var focused: Bool
 
 	var body: some View {
@@ -20,13 +23,17 @@ struct ActivityView: View {
 				ContentUnavailableView("Nothing has run yet", systemImage: "waveform.path.ecg", description: Text("Runs show here when an agent uses a tool through Plugboard."))
 			} else {
 				HStack(spacing: 0) {
-					ActivityFeed(runs: runs, days: days, compact: run != nil, selected: $selected, filter: $filter, openBursts: $openBursts) { select($0) }
+					ActivityFeed(runs: runs, days: days, compact: run != nil, selected: $selected, filter: $filter, openBursts: $openBursts, keep: keep, spots: spots) { select($0) }
 						.frame(width: run == nil ? nil : 300)
 					if let run {
-						Divider()
-						RunInspector(run: run) { selected = nil }
-							.id(run.id)
-							.frame(maxWidth: .infinity)
+						// One container for any run, so only opening and closing slide it in and out.
+						HStack(spacing: 0) {
+							Divider()
+							RunInspector(run: run) { close() }
+								.id(run.id)
+								.frame(maxWidth: .infinity)
+						}
+						.transition(.move(edge: .trailing).combined(with: .opacity))
 					}
 				}
 			}
@@ -37,7 +44,7 @@ struct ActivityView: View {
 		.focused($focused)
 		.onKeyPress(.escape) {
 			guard selected != nil else { return .ignored }
-			selected = nil
+			close()
 			return .handled
 		}
 		.onKeyPress(.downArrow) { move(1, in: days) }
@@ -47,6 +54,7 @@ struct ActivityView: View {
 			guard let id = store.focusedRun else { return }
 			store.focusedRun = nil
 			reveal(id, in: Timeline.build(store.allRuns))
+			keep = nil
 			selected = id
 		}
 		.task { await store.loadActivityStats() }
@@ -62,9 +70,22 @@ struct ActivityView: View {
 		store.server(forTool: tool)?.name ?? tool.range(of: "__").map { String(tool[..<$0.lowerBound]) }
 	}
 
+	/// A click opens a run, keeping the run where it was in the list. Opening the first one changes
+	/// the layout (the cards go, the list narrows), so that animates; moving between runs is instant.
 	private func select(_ id: String) {
-		selected = id
+		keep = spots.anchor(for: id)
+		if selected == nil {
+			withAnimation(Motion.standard) { selected = id }
+		} else {
+			selected = id
+		}
 		focused = true
+	}
+
+	/// Closes the run, keeping it where it was in the list as the layout widens again.
+	private func close() {
+		keep = selected.flatMap(spots.anchor(for:))
+		withAnimation(Motion.standard) { selected = nil }
 	}
 
 	/// The next or previous run on the timeline, opening a fold it is in.
@@ -78,7 +99,12 @@ struct ActivityView: View {
 			next = order[0]
 		}
 		reveal(next, in: days)
-		selected = next
+		keep = nil
+		if selected == nil {
+			withAnimation(Motion.standard) { selected = next }
+		} else {
+			selected = next
+		}
 		return .handled
 	}
 
@@ -102,6 +128,9 @@ private struct ActivityFeed: View {
 	@Binding var selected: String?
 	@Binding var filter: ActivityFilter
 	@Binding var openBursts: Set<String>
+	/// Where to hold the run being opened or closed in the visible list; nil scrolls only as needed.
+	let keep: UnitPoint?
+	let spots: RowSpots
 	let open: (String) -> Void
 
 	var body: some View {
@@ -109,7 +138,9 @@ private struct ActivityFeed: View {
 			ScrollView {
 				LazyVStack(alignment: .leading, spacing: 0) {
 					if !compact, let stats = store.activityStats {
-						OverviewCards(stats: stats, filter: $filter).padding(.top, 14)
+						OverviewCards(stats: stats, filter: $filter)
+							.padding(.top, 14)
+							.transition(.opacity)
 					}
 					FilterBar(runs: runs, filter: $filter).padding(.top, compact ? 10 : 14)
 					if days.isEmpty {
@@ -133,11 +164,24 @@ private struct ActivityFeed: View {
 				.padding(.horizontal, compact ? 10 : 20)
 				.padding(.bottom, 20)
 			}
+			.coordinateSpace(.named(RowSpots.space))
+			.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { spots.height = $0 }
 			.blurUnderToolbar()
 			.background(Color(nsColor: .controlBackgroundColor))
-			// Keys move the selection: keep it in view, scrolling no more than needed.
-			.onChange(of: selected) { _, id in
-				if let id { withAnimation(Motion.standard) { proxy.scrollTo(id) } }
+			// A click keeps the run where it was while the layout changes around it; keys keep the
+			// selection in view, scrolling no more than needed.
+			.onChange(of: selected) { old, id in
+				guard let target = id ?? old else { return }
+				if let keep {
+					// Opening or closing moves everything: the scroll goes with it, in step.
+					if old == nil || id == nil {
+						withAnimation(Motion.standard) { proxy.scrollTo(target, anchor: keep) }
+					} else {
+						proxy.scrollTo(target, anchor: keep)
+					}
+				} else if id != nil {
+					withAnimation(Motion.standard) { proxy.scrollTo(target) }
+				}
 			}
 		}
 	}
@@ -145,7 +189,7 @@ private struct ActivityFeed: View {
 	@ViewBuilder private func rows(_ item: Timeline.Item) -> some View {
 		switch item {
 		case let .run(run):
-			RunLine(run: run, compact: compact, selected: selected == run.id) { open(run.id) }.id(run.id)
+			RunLine(run: run, compact: compact, selected: selected == run.id) { open(run.id) }.id(run.id).spot(run.id, in: spots)
 		case let .burst(runs):
 			let isOpen = openBursts.contains(item.id)
 			BurstLine(runs: runs, compact: compact, open: isOpen) {
@@ -155,10 +199,30 @@ private struct ActivityFeed: View {
 			}
 			if isOpen {
 				ForEach(runs) { run in
-					RunLine(run: run, compact: compact, selected: selected == run.id, nested: true) { open(run.id) }.id(run.id)
+					RunLine(run: run, compact: compact, selected: selected == run.id, nested: true) { open(run.id) }.id(run.id).spot(run.id, in: spots)
 				}
 			}
 		}
+	}
+}
+
+/// Where each run on screen sits in the visible list, kept without redrawing anything as the list
+/// scrolls: read only when a run opens or closes.
+final class RowSpots {
+	static let space = "activity-feed"
+	var middles: [String: CGFloat] = [:]
+	var height: CGFloat = 0
+
+	/// The run's place in the visible list, as a scroll anchor; nil when it is out of view.
+	func anchor(for id: String) -> UnitPoint? {
+		guard let y = middles[id], height > 0, y >= 0, y <= height else { return nil }
+		return UnitPoint(x: 0.5, y: y / height)
+	}
+}
+
+private extension View {
+	func spot(_ id: String, in spots: RowSpots) -> some View {
+		onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(RowSpots.space)).midY } action: { spots.middles[id] = $0 }
 	}
 }
 
