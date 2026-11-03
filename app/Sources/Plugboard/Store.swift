@@ -901,9 +901,18 @@ extension ActivityStats {
 		var hourly = Array(repeating: 0, count: 24)
 		for run in runs { hourly[min(23, Int((run.startedAt - since) / 3_600_000))] += 1 }
 		let byTool = Dictionary(grouping: calls, by: \.id)
-		let slowest = byTool.map { tool, calls in Slowest(tool: tool, avgMs: calls.map(\.ms).filter(\.isFinite).reduce(0, +) / Double(calls.count), calls: calls.count) }.filter { $0.avgMs.isFinite }.max { $0.avgMs < $1.avgMs }
+		var failedHourly = Array(repeating: 0, count: 24)
+		for run in runs where !run.ok || run.failedCalls > 0 { failedHourly[min(23, Int((run.startedAt - since) / 3_600_000))] += 1 }
+		let average = { (calls: [Execution.Call]) in calls.map(\.ms).filter(\.isFinite).reduce(0, +) / Double(max(1, calls.count)) }
+		let slowest = byTool.map { tool, calls in Slowest(tool: tool, avgMs: average(calls), calls: calls.count) }.filter { $0.avgMs.isFinite }.max { $0.avgMs < $1.avgMs }
+		let tools = byTool.map { tool, calls in ToolUse(tool: tool, calls: calls.count, failedCalls: calls.filter { !$0.ok }.count, avgMs: average(calls)) }
+			.sorted { $0.calls != $1.calls ? $0.calls > $1.calls : $0.tool < $1.tool }
 		let agents = Dictionary(grouping: runs, by: \.client).map { Agent(client: $0.key, runs: $0.value.count) }.sorted { $0.runs > $1.runs }
-		self.init(since: since, runs: runs.count, failedRuns: runs.filter { !$0.ok }.count, calls: calls.count, failedCalls: calls.filter { !$0.ok }.count, agents: agents, slowest: slowest, hourly: hourly)
+		let failedRuns = runs.filter { !$0.ok }.count
+		let failedCalls = calls.filter { !$0.ok }.count
+		// Made-up runs have no day before: a steady one, so the comparison shows.
+		let previous = Totals(runs: max(1, runs.count * 4 / 5), failedRuns: failedRuns, calls: max(1, calls.count * 6 / 5), failedCalls: max(0, failedCalls / 2))
+		self.init(since: since, runs: runs.count, failedRuns: failedRuns, calls: calls.count, failedCalls: failedCalls, agents: agents, slowest: slowest, hourly: hourly, failedHourly: failedHourly, tools: Array(tools.prefix(10)), previous: previous)
 	}
 }
 

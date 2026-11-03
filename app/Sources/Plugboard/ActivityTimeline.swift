@@ -1,6 +1,6 @@
 import Foundation
 
-/// The last 24 hours' totals from the daemon (`/api/log/stats`), for the cards above Activity.
+/// The last 24 hours' totals from the daemon (`/api/log/stats`), for Overview.
 struct ActivityStats: Decodable, Sendable, Equatable {
 	let since: Double
 	let runs: Int
@@ -11,6 +11,27 @@ struct ActivityStats: Decodable, Sendable, Equatable {
 	let slowest: Slowest?
 	/// Runs in each hour since `since`, oldest first.
 	let hourly: [Int]
+	/// Of those, the runs that failed or had a failed call (empty from an older daemon).
+	var failedHourly: [Int] = []
+	/// The most called tools, most first.
+	var tools: [ToolUse] = []
+	/// The same totals for the window before, for "since yesterday" (none from an older daemon).
+	var previous: Totals?
+
+	struct ToolUse: Decodable, Sendable, Equatable, Identifiable {
+		let tool: String
+		let calls: Int
+		let failedCalls: Int
+		let avgMs: Double
+		var id: String { tool }
+	}
+
+	struct Totals: Decodable, Sendable, Equatable {
+		let runs: Int
+		let failedRuns: Int
+		let calls: Int
+		let failedCalls: Int
+	}
 
 	struct Agent: Decodable, Sendable, Equatable {
 		let client: String
@@ -21,6 +42,28 @@ struct ActivityStats: Decodable, Sendable, Equatable {
 		let tool: String
 		let avgMs: Double
 		let calls: Int
+	}
+}
+
+extension ActivityStats {
+	private enum Keys: String, CodingKey { case since, runs, failedRuns, calls, failedCalls, agents, slowest, hourly, failedHourly, tools, previous }
+
+	/// The fields an older daemon doesn't send default to empty.
+	init(from decoder: Decoder) throws {
+		let c = try decoder.container(keyedBy: Keys.self)
+		self.init(
+			since: try c.decode(Double.self, forKey: .since),
+			runs: try c.decode(Int.self, forKey: .runs),
+			failedRuns: try c.decode(Int.self, forKey: .failedRuns),
+			calls: try c.decode(Int.self, forKey: .calls),
+			failedCalls: try c.decode(Int.self, forKey: .failedCalls),
+			agents: try c.decode([Agent].self, forKey: .agents),
+			slowest: try c.decodeIfPresent(Slowest.self, forKey: .slowest),
+			hourly: try c.decode([Int].self, forKey: .hourly),
+			failedHourly: (try? c.decodeIfPresent([Int].self, forKey: .failedHourly)) ?? [],
+			tools: (try? c.decodeIfPresent([ToolUse].self, forKey: .tools)) ?? [],
+			previous: try? c.decodeIfPresent(Totals.self, forKey: .previous)
+		)
 	}
 }
 

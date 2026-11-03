@@ -60,6 +60,15 @@ describe("the activity log", () => {
 		expect(stats.agents).toEqual([{ client: "claude-code", runs: 2 }, { client: "cli", runs: 1 }]);
 		// vc__get is slower, but called once: a tool called twice ranks first.
 		expect(stats.slowest).toEqual({ tool: "dd__logs", avgMs: 1000, calls: 2 });
+		// Runs a (a failed call) and c (failed) count as failing in their hours.
+		expect(stats.failedHourly).toEqual([1, 0, 1]);
+		expect(stats.tools).toEqual([
+			{ tool: "dd__logs", calls: 2, failedCalls: 1, avgMs: 1000 },
+			{ tool: "ln__list", calls: 1, failedCalls: 0, avgMs: 20 },
+			{ tool: "vc__get", calls: 1, failedCalls: 0, avgMs: 5000 },
+		]);
+		// The three hours before: only "old".
+		expect(stats.previous).toEqual({ runs: 1, failedRuns: 0, calls: 1, failedCalls: 0 });
 	});
 });
 

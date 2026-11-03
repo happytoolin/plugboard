@@ -51,7 +51,16 @@ export interface ActivityStats {
 	slowest?: { tool: string; avgMs: number; calls: number };
 	/** Runs in each hour from `since`, oldest first. */
 	hourly: number[];
+	/** Of those, the runs that failed or had a failed call, each hour. */
+	failedHourly: number[];
+	/** The most called tools, most first: calls, failed calls, and the average time. */
+	tools: { tool: string; calls: number; failedCalls: number; avgMs: number }[];
+	/** The same totals for the window just before, as long as this one: for "since yesterday". */
+	previous: { runs: number; failedRuns: number; calls: number; failedCalls: number };
 }
+
+/** Tools in the stats' list. */
+const TOP_TOOLS = 10;
 
 type Row = {
 	id: string;
@@ -138,32 +147,35 @@ export class ExecutionLog {
 		const rows = this.db.query<Slim, [number]>("select client, ok, calls, started_at from executions where started_at >= ?").all(since);
 		const hours = Math.min(48, Math.max(1, Math.ceil((now - since) / 3_600_000)));
 		const hourly = new Array<number>(hours).fill(0);
+		const failedHourly = new Array<number>(hours).fill(0);
 		const agents = new Map<string, number>();
-		const tools = new Map<string, { ms: number; calls: number }>();
+		const tools = new Map<string, { ms: number; calls: number; failed: number }>();
 		let failedRuns = 0;
 		let calls = 0;
 		let failedCalls = 0;
 		for (const row of rows) {
 			if (row.ok !== 1) failedRuns++;
 			agents.set(row.client, (agents.get(row.client) ?? 0) + 1);
+			const list = callsOf(row.calls);
 			const hour = Math.floor((row.started_at - since) / 3_600_000);
-			if (hour >= 0 && hour < hours) hourly[hour] = (hourly[hour] ?? 0) + 1;
-			let list: CallRecord[] = [];
-			try {
-				list = JSON.parse(row.calls) as CallRecord[];
-			} catch {}
-			for (const call of Array.isArray(list) ? list : []) {
+			if (hour >= 0 && hour < hours) {
+				hourly[hour] = (hourly[hour] ?? 0) + 1;
+				if (row.ok !== 1 || list.some((call) => !call.ok)) failedHourly[hour] = (failedHourly[hour] ?? 0) + 1;
+			}
+			for (const call of list) {
 				calls++;
 				if (!call.ok) failedCalls++;
-				const tool = tools.get(call.id) ?? { ms: 0, calls: 0 };
+				const tool = tools.get(call.id) ?? { ms: 0, calls: 0, failed: 0 };
 				tool.ms += Number.isFinite(call.ms) ? call.ms : 0;
 				tool.calls++;
+				if (!call.ok) tool.failed++;
 				tools.set(call.id, tool);
 			}
 		}
-		const ranked = [...tools].map(([tool, { ms, calls }]) => ({ tool, avgMs: Math.round(ms / calls), calls }));
+		const ranked = [...tools].map(([tool, { ms, calls, failed }]) => ({ tool, avgMs: Math.round(ms / calls), calls, failedCalls: failed }));
 		const repeated = ranked.filter((tool) => tool.calls > 1);
-		const slowest = (repeated.length ? repeated : ranked).sort((a, b) => b.avgMs - a.avgMs)[0];
+		const slowest = [...(repeated.length ? repeated : ranked)].sort((a, b) => b.avgMs - a.avgMs)[0];
+		const busiest = [...ranked].sort((a, b) => b.calls - a.calls || a.tool.localeCompare(b.tool)).slice(0, TOP_TOOLS);
 		return {
 			since,
 			runs: rows.length,
@@ -171,9 +183,26 @@ export class ExecutionLog {
 			calls,
 			failedCalls,
 			agents: [...agents].map(([client, runs]) => ({ client, runs })).sort((a, b) => b.runs - a.runs),
-			...(slowest ? { slowest } : {}),
+			...(slowest ? { slowest: { tool: slowest.tool, avgMs: slowest.avgMs, calls: slowest.calls } } : {}),
 			hourly,
+			failedHourly,
+			tools: busiest,
+			previous: this.totals(since - Math.max(0, now - since), since),
 		};
+	}
+
+	/** Runs and calls started in [from, to): the window before the stats', for comparison. */
+	private totals(from: number, to: number): ActivityStats["previous"] {
+		const rows = this.db.query<{ ok: number; calls: string }, [number, number]>("select ok, calls from executions where started_at >= ? and started_at < ?").all(from, to);
+		let calls = 0;
+		let failedCalls = 0;
+		for (const row of rows) {
+			for (const call of callsOf(row.calls)) {
+				calls++;
+				if (!call.ok) failedCalls++;
+			}
+		}
+		return { runs: rows.length, failedRuns: rows.filter((row) => row.ok !== 1).length, calls, failedCalls };
 	}
 
 	/** Runs since a time, oldest first (insights read these). Past `limit`, the newest are kept. */
@@ -184,5 +213,15 @@ export class ExecutionLog {
 	get(id: string): ExecutionRecord | undefined {
 		const row = this.db.query<Row, [string]>("select * from executions where id = ?").get(id);
 		return row ? toRecord(row) : undefined;
+	}
+}
+
+/** A run's calls as stored (JSON), or none when they don't parse. */
+function callsOf(json: string): CallRecord[] {
+	try {
+		const list = JSON.parse(json) as unknown;
+		return Array.isArray(list) ? (list as CallRecord[]) : [];
+	} catch {
+		return [];
 	}
 }
