@@ -9,7 +9,7 @@ import type { CatalogTool } from "../catalog/types.ts";
 import type { PlugConfig, Profile } from "../config/types.ts";
 import { context, type Span, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import { type Approver, decide, matchesPattern, PolicyBlockedError, profileHides, tightenForProfile, toolOffBy } from "../policy/policy.ts";
-import { applyDefaults, maskMessage, maskResult, presentTool, RateLimiter, ruleDecision, settingsFor } from "../policy/tool-settings.ts";
+import { addedParamsTool, applyDefaults, maskMessage, maskResult, presentTool, RateLimiter, ruleDecision, settingsFor, withoutAddedParams } from "../policy/tool-settings.ts";
 import { HookBlocked, replaceResult, runHook } from "../policy/hooks.ts";
 import { jsonBytes, payloadPreview } from "../trace/redact.ts";
 import {
@@ -510,6 +510,17 @@ export class CodeRunner {
 		// The user's settings for this tool: defaults fill in what the call left out.
 		const settings = builtin ? undefined : settingsFor(this.deps.config(), tool, scope);
 		if (settings) args = applyDefaults(args, settings.defaults);
+		// Arguments the user added to this tool: checked as given, before a hook turns them into the server's own.
+		const added = settings ? addedParamsTool(tool, settings) : undefined;
+		if (added && (args === undefined || args === null || (typeof args === "object" && !Array.isArray(args)))) {
+			const names = Object.keys((added.inputSchema as { properties: Record<string, unknown> }).properties);
+			const wrong = checkArgs(added, Object.fromEntries(Object.entries(args ?? {}).filter(([name]) => names.includes(name))));
+			if (wrong) {
+				span.setStatus({ code: SpanStatusCode.ERROR, message: "invalid arguments" });
+				span.setAttribute(ATTR_ERROR_TYPE, "invalid_arguments");
+				throw new Error(wrong);
+			}
+		}
 		// The user's before hooks may rewrite the arguments or block the call; the checks and rules below see what they return.
 		for (const hook of settings?.before ?? []) {
 			const changed = await this.hook("before", hook, { args }, signal);
@@ -518,6 +529,9 @@ export class CodeRunner {
 				args = changed;
 			}
 		}
+		// What the call was given, added arguments included: argument rules and after hooks read these.
+		const given = args;
+		if (settings) args = withoutAddedParams(args, tool, settings);
 		// Arguments that can't work, said plainly before the call goes anywhere.
 		const invalid = builtin ? undefined : checkArgs(tool, args);
 		if (invalid) {
@@ -536,7 +550,7 @@ export class CodeRunner {
 		// Plugboard's own tools decide by the change asked for: tightening runs, loosening asks.
 		let decision = builtin ? tightenForProfile(await builtin.decide(tool, (args ?? {}) as Record<string, unknown>), tool, scope) : decide(this.deps.config(), tool, scope);
 		// Argument rules only tighten: the stricter of the policy and the first matching rule.
-		const ruled = settings ? ruleDecision(settings.rules, args) : undefined;
+		const ruled = settings ? ruleDecision(settings.rules, given) : undefined;
 		const strictness = { allow: 0, ask: 1, deny: 2 } as const;
 		if (ruled && strictness[ruled.level] > strictness[decision.level]) decision = { level: ruled.level, reason: ruled.reason, kind: "rule" };
 		span.setAttributes({ [PB.policyLevel]: decision.level, [PB.policyReason]: decision.reason });
@@ -610,7 +624,7 @@ export class CodeRunner {
 					break;
 				}
 				try {
-					const changed = await this.hook("after", hook, { args, result: value }, signal);
+					const changed = await this.hook("after", hook, { args: given, result: value }, signal);
 					if (changed !== undefined) result = replaceResult(result, changed);
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
@@ -652,7 +666,7 @@ export class CodeRunner {
 	private manageNote(): string {
 		if (!this.deps.builtin) return "";
 		if (this.deps.config().agentChanges === "locked") return "\n\nThe user locked Plugboard's settings: agents can read them (plugboard__list_servers, review_server, insights) but not change them.";
-		return "\n\nTo change Plugboard itself, call its own tools with call: plugboard__change_tool turns one tool on or off (enable, disable) or sets allow, ask, or deny; plugboard__change_server turns a whole server on or off or makes it read-only; plugboard__set_tool_settings sets defaults, argument rules, masks, limits, and descriptions per tool; plugboard__set_profile shapes what one agent connection sees; plugboard__list_servers, review_server, search_registry, add_server, remove_server, and sign_in do the rest. Changes that tighten happen at once; enabling, allowing, adding, and anything that loosens ask the user.";
+		return "\n\nTo change Plugboard itself, call its own tools with call: plugboard__change_tool turns one tool on or off (enable, disable) or sets allow, ask, or deny; plugboard__change_server turns a whole server on or off or makes it read-only; plugboard__set_tool_settings sets defaults, new arguments (with a hook that maps them), argument rules, masks, limits, and descriptions per tool; plugboard__set_profile shapes what one agent connection sees; plugboard__list_servers, review_server, search_registry, add_server, remove_server, and sign_in do the rest. Changes that tighten happen at once; enabling, allowing, adding, and anything that loosens ask the user.";
 	}
 
 	/**

@@ -232,6 +232,32 @@ return issues.map((i) => ({ id: i.id, team: i.team, alert: alerts.find((a) => a.
 		expect(sent.filter((call) => call.name === "list_issues")).toHaveLength(3);
 	});
 
+	it("changes an approved recipe by proposing it again under its name, and removes one on approval", async () => {
+		const { runner, improvements, lookup } = setup(handlers);
+		const first = await improvements.approve((await improvements.propose({ kind: "recipe", name: "alerts", description: "Alerts.", code: "return await tools.t__list_alerts({})" }, "agent", lookup)).id, lookup);
+		// An agent reads the current code to change it.
+		expect(runner.describe(["recipes__alerts"])).toContain("//   return await tools.t__list_alerts({})");
+		await expect(improvements.propose({ kind: "recipe", name: "alerts", description: "Alerts.", code: "return await tools.t__list_alerts({})" }, "agent", lookup)).rejects.toThrow("already exactly this");
+		const edit = await improvements.propose({ kind: "recipe", name: "alerts", description: "High alerts only.", code: "return (await tools.t__list_alerts({})).filter((a) => a.level === 'high')" }, "agent", lookup);
+		expect(edit).toMatchObject({ replaces: first.id, status: "pending" });
+		// Until the user approves, agents keep the old version.
+		expect(runner.describe(["recipes__alerts"])).not.toContain("filter");
+		await improvements.approve(edit.id, lookup);
+		expect(improvements.recipes().map((r) => r.description)).toEqual(["High alerts only."]);
+		expect(runner.describe(["recipes__alerts"])).toContain("filter");
+
+		await expect(improvements.propose({ kind: "recipe", name: "nothing_here", remove: true }, "agent", lookup)).rejects.toThrow("no approved recipe named nothing_here");
+		const removal = await improvements.propose({ kind: "recipe", name: "alerts", remove: true, reason: "nobody uses it" }, "agent", lookup);
+		expect(removal).toMatchObject({ remove: true, replaces: edit.id, code: expect.stringContaining("filter") });
+		await expect(improvements.propose({ kind: "recipe", name: "alerts", remove: true }, "agent", lookup)).rejects.toThrow("already proposed");
+		// A pending removal changes nothing yet.
+		expect(improvements.recipes()).toHaveLength(1);
+		await improvements.approve(removal.id, lookup);
+		expect(improvements.recipes()).toHaveLength(0);
+		expect(improvements.all()).toHaveLength(0);
+		expect(runner.visibleTool("recipes__alerts")).toBeUndefined();
+	});
+
 	it("follows the policy inside a recipe", async () => {
 		const { runner, improvements, lookup } = setup(handlers, { policy: { rules: { "t__list_alerts": "deny" } } });
 		const recipe = await improvements.propose({ kind: "recipe", name: "issues_with_alerts", description: "d", code }, "agent", lookup);

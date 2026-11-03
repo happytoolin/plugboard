@@ -53,7 +53,10 @@ function detail(item: Improvement): string {
 	if (item.reason) lines.push(`${c.dim("reason (the agent's words):")} ${printable(item.reason)}`);
 	if (item.kind === "note") lines.push("", `${c.dim("tool")} ${item.tool}`, printable(item.text));
 	if (item.kind === "view") lines.push("", `${c.dim("tool")} ${item.tool}`, `${c.dim("keeps")} ${printable(item.fields.join(", "))}`, c.dim("Direct calls (call) return only these fields; scripts still get the full result."));
-	if (item.kind === "recipe") {
+	if (item.kind === "recipe" && item.remove) {
+		lines.push("", `${c.dim("Approving it removes the recipe")} ${item.name} ${c.dim(`(${item.replaces}), so agents can no longer run it. Its code:`)}`, printable(item.code));
+	} else if (item.kind === "recipe") {
+		if (item.replaces && item.status === "pending") lines.push("", c.dim(`A new version of ${item.name}: approving it replaces ${item.replaces} (plug improve show ${item.replaces} shows the current code).`));
 		lines.push("", printable(item.description), `${c.dim("calls")} ${item.uses.join(", ")}`, `${c.dim("params")} ${JSON.stringify(item.params)}`, "", c.dim("code (args in scope):"), printable(item.code));
 		lines.push("", c.dim("Each call inside follows your policies and approvals, as in any script."));
 	}

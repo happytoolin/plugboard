@@ -70,10 +70,19 @@ export interface ToolSettings {
 	limit?: { count: number; perMs: number; text: string };
 	/** What agents read instead of the server's description. */
 	description?: string;
+	/**
+	 * New arguments agents see on the tool, as JSON Schema per name (`required: true` marks one
+	 * required). A before hook turns them into the server's own arguments; Plugboard drops them
+	 * before the call, so the server never sees them.
+	 */
+	params?: Record<string, AddedParam>;
 	/** Call hooks: JavaScript run before the call (`args` in scope) or after it (`result`, `args`). */
 	before?: string;
 	after?: string;
 }
+
+/** One argument added to a tool: a JSON Schema, plus whether calls must pass it. */
+export type AddedParam = Record<string, unknown> & { required?: boolean };
 
 /** A prompt of the user's own: a slash command in agents, with `{{argument}}` placeholders in its text. */
 export interface UserPrompt {

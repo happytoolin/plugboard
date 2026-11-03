@@ -98,7 +98,8 @@ function callsOf(runs: ExecutionRecord[]): { run: ExecutionRecord; call: CallRec
 export function summarize(item: Improvement): string {
 	if (item.kind === "note") return `note on ${item.tool}: ${item.text}`;
 	if (item.kind === "view") return `view on ${item.tool}: keeps ${item.fields.join(", ")}`;
-	return `recipe ${item.name}: ${item.description} (calls ${item.uses.join(", ")})`;
+	if (item.remove) return `remove recipe ${item.name}: ${item.description}`;
+	return `recipe ${item.name}${item.replaces && item.status === "pending" ? " (a new version)" : ""}: ${item.description} (calls ${item.uses.join(", ")})`;
 }
 
 function side(runs: ExecutionRecord[], failed: (run: ExecutionRecord) => boolean, extra: Partial<Side> = {}): Side {

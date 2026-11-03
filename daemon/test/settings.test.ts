@@ -173,6 +173,52 @@ describe("call hooks", () => {
 	});
 });
 
+describe("added arguments", () => {
+	const days = {
+		linear__save_issue: {
+			params: { priority_word: { type: "string", enum: ["low", "high"], description: "Priority as a word.", required: true }, team: { type: "integer" } },
+			before: "args.title = `[${args.priority_word}] ${args.title}`; return args",
+			rules: [{ if: { priority_word: "high" }, then: "deny", reason: "No high priority from agents" }],
+		},
+	};
+
+	it("shows them on the tool, and the server's own argument of the same name wins", () => {
+		const { runner } = setup({ tools: days });
+		const described = runner.describe(["linear__save_issue"]);
+		expect(described).toContain("priority_word");
+		expect(described).toContain("Priority as a word.");
+		// team stays the server's string, not the added integer.
+		expect(described).toContain("team: string");
+	});
+
+	it("hands them to the before hook and rules, then drops them before the call", async () => {
+		const { runner, sent } = setup({ tools: days });
+		const outcome = await runner.execute('return await tools.linear.save_issue({ title: "Bug", team: "ENG", priority_word: "low" })', { client: "agent" });
+		expect(outcome.ok).toBe(true);
+		expect(sent[0]?.args).toEqual({ title: "[low] Bug", team: "ENG" });
+		const denied = await runner.execute('await tools.linear.save_issue({ title: "x", team: "ENG", priority_word: "high" })', { client: "agent" });
+		expect(denied.text).toContain("No high priority from agents");
+		expect(sent).toHaveLength(1);
+	});
+
+	it("checks them as given: required, and one of the options", async () => {
+		const { runner, sent } = setup({ tools: days });
+		const missing = await runner.execute('await tools.linear.save_issue({ title: "x", team: "ENG" })', { client: "agent" });
+		expect(missing.text).toContain('missing "priority_word"');
+		const wrong = await runner.execute('await tools.linear.save_issue({ title: "x", team: "ENG", priority_word: "urgent" })', { client: "agent" });
+		expect(wrong.text).toContain('"priority_word" must be one of "low", "high"');
+		expect(sent).toHaveLength(0);
+	});
+
+	it("refuses added arguments that can't work, and asks before adding them", () => {
+		expect(validateConfig({ tools: { t: { params: { "bad name": {} } } } }).errors.join()).toContain('"bad name" is not an argument name');
+		expect(validateConfig({ tools: { t: { params: { x: { type: "text" } } } } }).errors.join()).toContain("x.type must be one of");
+		const current = validateConfig({ tools: { t: { params: { x: { type: "string" } } } } }).config.tools.t;
+		expect(looserToolSettings(current, { params: { x: { type: "string" }, y: { type: "number" } } })[0]).toContain('adds or changes arguments agents see on it: y {"type":"number"}');
+		expect(looserToolSettings(current, { params: null })).toEqual([]);
+	});
+});
+
 describe("which changes loosen", () => {
 	const current = validateConfig({ tools: { t: { defaults: { team: "ENG" }, rules: [{ if: { team: "OPS" }, then: "deny" }], mask: ["email"], limit: "10/h", description: "Mine." } } }).config.tools.t;
 
@@ -293,6 +339,17 @@ describe("agents changing settings, and the lock", () => {
 		expect((await builtin.decide(tool("set_profile"), { name: "fresh", settings: { servers: ["linear"] }, reason: "r" })).level).toBe("allow");
 	});
 
+	it("asks before an agent adds arguments, and checks them first", async () => {
+		const { builtin, tool, ran } = await builtinWith("open");
+		const add = { tool: "linear__save_issue", params: { days: { type: "integer" } }, before: "return args", reason: "agents keep computing dates" };
+		const decision = await builtin.decide(tool("set_tool_settings"), add);
+		expect(decision.level).toBe("ask");
+		expect(decision.reason).toContain("adds or changes arguments agents see on it: days");
+		expect(builtin.check(tool("set_tool_settings"), { tool: "x", params: { days: "integer" }, reason: "r" })).toContain("days must be a JSON Schema object");
+		await builtin.call(tool("set_tool_settings"), add, "agent");
+		expect(ran.find((args) => args.includes("params"))?.slice(-3)).toEqual(["linear__save_issue", "params", '{"days":{"type":"integer"}}']);
+	});
+
 	it("asks for every change when the user chose that", async () => {
 		const { builtin, tool } = await builtinWith("ask");
 		const decision = await builtin.decide(tool("set_tool_settings"), { tool: "linear__save_issue", mask: ["email", "phone"], reason: "r" });
@@ -321,5 +378,7 @@ describe("agents changing settings, and the lock", () => {
 		expect(run("settings").stdout.toString()).toContain("change it in the Plugboard app");
 		expect(run("set", "linear__save_issue", "limit", "5/m").exitCode).toBe(0);
 		expect(run("settings").stdout.toString()).toContain("limit 5/m");
+		expect(run("set", "linear__save_issue", "params", '{"days": {"type": "integer", "required": true}}').exitCode).toBe(0);
+		expect(run("settings").stdout.toString()).toContain("added arguments days");
 	});
 });

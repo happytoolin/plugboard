@@ -333,7 +333,7 @@ export function validateTools(raw: unknown, at: string, errors: string[], warnin
 			errors.push(`${where} must be an object`);
 			continue;
 		}
-		for (const key of Object.keys(entry)) if (!["defaults", "rules", "mask", "limit", "description", "before", "after"].includes(key)) warnings.push(`${where}.${key} is not a tool setting and is ignored`);
+		for (const key of Object.keys(entry)) if (!["defaults", "rules", "mask", "limit", "description", "params", "before", "after"].includes(key)) warnings.push(`${where}.${key} is not a tool setting and is ignored`);
 		const settings: ToolSettings = { rules: [], mask: [] };
 		if (entry.defaults !== undefined) {
 			if (isRecord(entry.defaults)) settings.defaults = entry.defaults;
@@ -374,6 +374,11 @@ export function validateTools(raw: unknown, at: string, errors: string[], warnin
 		if (entry.description !== undefined) {
 			if (typeof entry.description === "string" && entry.description.trim()) settings.description = entry.description.trim();
 			else errors.push(`${where}.description must be text`);
+		}
+		if (entry.params !== undefined) {
+			const problem = paramsProblem(entry.params);
+			if (problem) errors.push(`${where}.params: ${problem}`);
+			else settings.params = entry.params as ToolSettings["params"];
 		}
 		for (const hook of ["before", "after"] as const) {
 			const code = entry[hook];
@@ -442,4 +447,25 @@ function validatePrompts(raw: unknown, errors: string[]): Record<string, UserPro
 		};
 	}
 	return prompts;
+}
+
+const PARAM_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+const PARAM_TYPES = new Set(["string", "number", "integer", "boolean", "array", "object", "null"]);
+
+/** Why a tool's added arguments (`params`) can't be used, or undefined when they can. */
+export function paramsProblem(params: unknown): string | undefined {
+	if (!isRecord(params)) return 'params must map argument names to JSON Schemas, e.g. {"team_key": {"type": "string", "description": "…"}}';
+	const entries = Object.entries(params);
+	if (entries.length > 20) return "at most 20 added arguments";
+	if (JSON.stringify(params).length > 10_000) return "too long (at most 10,000 characters of JSON)";
+	for (const [name, schema] of entries) {
+		if (!PARAM_NAME.test(name)) return `"${name}" is not an argument name (letters, digits, "_", "-"; starting with a letter or "_")`;
+		if (!isRecord(schema)) return `${name} must be a JSON Schema object, e.g. {"type": "string"}`;
+		const types = Array.isArray(schema.type) ? schema.type : schema.type === undefined ? [] : [schema.type];
+		if (!types.every((type) => typeof type === "string" && PARAM_TYPES.has(type))) return `${name}.type must be one of ${[...PARAM_TYPES].join(", ")}`;
+		if (schema.required !== undefined && typeof schema.required !== "boolean") return `${name}.required must be true or false`;
+		if (schema.description !== undefined && typeof schema.description !== "string") return `${name}.description must be text`;
+		if (schema.enum !== undefined && !Array.isArray(schema.enum)) return `${name}.enum must be a list`;
+	}
+	return undefined;
 }

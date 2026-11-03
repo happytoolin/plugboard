@@ -53,6 +53,10 @@ export interface Recipe extends Base {
 	code: string;
 	/** Tool ids the code calls, found in the code when proposed. */
 	uses: string[];
+	/** A proposal to change an approved recipe: the id it replaces once approved. */
+	replaces?: string;
+	/** A proposal to remove the approved recipe of this name (its fields are a copy of that one). */
+	remove?: true;
 }
 
 export interface View extends Base {
@@ -68,7 +72,7 @@ export type ImprovementKind = Improvement["kind"];
 
 export type Proposal =
 	| { kind: "note"; tool: string; text: string; reason?: string }
-	| { kind: "recipe"; name: string; description: string; params?: Record<string, unknown>; code: string; reason?: string }
+	| { kind: "recipe"; name: string; description?: string; params?: Record<string, unknown>; code?: string; remove?: boolean; reason?: string }
 	| { kind: "view"; tool: string; fields: string[]; reason?: string };
 
 /** What a store needs to check proposals: which tools exist. */
@@ -204,7 +208,7 @@ export class Improvements {
 	}
 
 	recipes(): Recipe[] {
-		return this.approved().filter((item): item is Recipe => item.kind === "recipe");
+		return this.approved().filter((item): item is Recipe => item.kind === "recipe" && !item.remove);
 	}
 
 	/** Check and save a proposal as pending. Nothing changes for agents until the user approves it. */
@@ -231,6 +235,14 @@ export class Improvements {
 				item = { ...base, id: newId("view"), kind: "view", tool, fields };
 			} else {
 				const name = String(proposal.name ?? "").trim();
+				const current = items.find((other): other is Recipe => other.status === "approved" && other.kind === "recipe" && other.name === name);
+				if (proposal.remove === true) {
+					if (!current) throw new ImprovementError(`There is no approved recipe named ${name} to remove.`);
+					if (items.some((other) => other.status === "pending" && other.kind === "recipe" && other.name === name && other.remove)) throw new ImprovementError(`Removing ${name} is already proposed.`);
+					const { description, params, code, uses } = current;
+					const removal: Recipe = { ...base, id: newId("recipe"), kind: "recipe", name, description, params, code, uses, replaces: current.id, remove: true };
+					return { items: [...items, removal], result: removal };
+				}
 				if (!RECIPE_NAME.test(name) || name.startsWith("recipe")) {
 					throw new ImprovementError('name must be lowercase letters, digits, and underscores, start with a letter, and not start with "recipe", e.g. "open_issues_with_alerts".');
 				}
@@ -254,7 +266,8 @@ export class Improvements {
 				if (typeof params !== "object" || params === null || Array.isArray(params) || (params as { type?: unknown }).type !== "object") {
 					throw new ImprovementError('params must be a JSON Schema object, e.g. { "type": "object", "properties": { "team": { "type": "string" } }, "required": ["team"] }.');
 				}
-				item = { ...base, id: newId("recipe"), kind: "recipe", name, description, params, code, uses };
+				if (current && current.code === code && current.description === description && JSON.stringify(current.params) === JSON.stringify(params)) throw new ImprovementError(`The approved recipe ${name} is already exactly this.`);
+				item = { ...base, id: newId("recipe"), kind: "recipe", name, description, params, code, uses, ...(current ? { replaces: current.id } : {}) };
 			}
 			return { items: [...items, item], result: item };
 		});
@@ -274,6 +287,10 @@ export class Improvements {
 			if (item.kind === "view") {
 				if (!tools.exists(item.tool)) throw new ImprovementError(`${item.tool} no longer exists. Reject this view: plug improve reject ${item.id}`);
 				rest = rest.filter((other) => !(other.status === "approved" && other.kind === "view" && other.tool === item.tool));
+			}
+			if (item.kind === "recipe" && item.remove) {
+				// Approving a removal takes the recipe away; the proposal itself goes too.
+				return { items: rest.filter((other) => !(other.status === "approved" && other.kind === "recipe" && other.name === item.name)), result: { ...item, status: "approved" as const, approvedAt: Date.now() } };
 			}
 			if (item.kind === "recipe") {
 				const missing = item.uses.filter((use) => use !== `${RECIPES_SERVER}__${item.name}` && !tools.exists(use));

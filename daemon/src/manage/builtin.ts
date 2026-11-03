@@ -3,6 +3,7 @@ import type { CallToolResult, Tool } from "@plugboard/mcp";
 import type { Catalog } from "../catalog/catalog.ts";
 import type { CatalogTool } from "../catalog/types.ts";
 import { loadConfig } from "../config/file.ts";
+import { paramsProblem } from "../config/validate.ts";
 import type { PlugConfig, PolicyLevel } from "../config/types.ts";
 
 /** Plugboard's own tools that only read: they run whatever the lock says. */
@@ -132,7 +133,7 @@ export const BUILTIN_TOOLS: Tool[] = [
 		name: "set_tool_settings",
 		title: "Set how a tool is called",
 		description:
-			'Plugboard\'s settings for the tools matching an id pattern (or, with profile, for one profile): defaults (arguments filled in when a call leaves them out, e.g. {"team": "ENG"}), rules (e.g. [{"if": {"team": {"not": "ENG"}}, "then": "deny", "reason": "ENG only"}]; conditions: a value, or {in, notIn, not, matches, contains, missing}), mask (fields hidden in results before anyone sees them: a key name, a.path, or /regex/), limit ("20/h"), and description (what agents read instead of the server\'s). Fields you leave out stay as they are; null removes one. Adding rules, masks, and lower limits happens at once; anything else asks the user.',
+			'Plugboard\'s settings for the tools matching an id pattern (or, with profile, for one profile): defaults (arguments filled in when a call leaves them out, e.g. {"team": "ENG"}), rules (e.g. [{"if": {"team": {"not": "ENG"}}, "then": "deny", "reason": "ENG only"}]; conditions: a value, or {in, notIn, not, matches, contains, missing}), mask (fields hidden in results before anyone sees them: a key name, a.path, or /regex/), limit ("20/h"), description (what agents read instead of the server\'s), params (new arguments agents see on the tool), and before/after hooks. To add an argument the server lacks, set params and a before hook that turns it into the server\'s own arguments, e.g. params {"days": {"type": "integer", "description": "How many days back"}} with before "if (args.days) args.since = new Date(Date.now() - args.days * 86400000).toISOString(); return args". Plugboard drops added arguments before the call, so the server never sees them. Fields you leave out stay as they are; null removes one. Adding rules, masks, and lower limits, and removing added arguments, happen at once; anything else asks the user.',
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -143,6 +144,11 @@ export const BUILTIN_TOOLS: Tool[] = [
 				mask: { type: ["array", "null"], items: { type: "string" } },
 				limit: { type: ["string", "null"] },
 				description: { type: ["string", "null"] },
+				params: {
+					type: ["object", "null"],
+					description: 'New arguments, as JSON Schema per name; "required": true makes one required. The server\'s own arguments of the same name win. Use them in a before hook.',
+					additionalProperties: { type: "object" },
+				},
 				before: { type: ["string", "null"], description: "JavaScript run before each call, with args in scope: return new args, nothing to keep them, or block(\"why\"). Always asks the user." },
 				after: { type: ["string", "null"], description: "JavaScript run after each call, with result and args in scope: return a new result, or nothing to keep it. Always asks the user." },
 				reason: REASON,
@@ -230,7 +236,7 @@ export const BUILTIN_TOOLS: Tool[] = [
 	{
 		name: "propose_recipe",
 		title: "Propose a recipe",
-		description: `Propose a recipe: a script that keeps being written, saved under a name with typed params, so any agent runs it in one step (call, or recipes.<name>(args) in a script). The code is the body of an async function with \`args\` in scope; it calls tools like any script and returns the result. Test it with execute first. Its calls follow the same rules and approvals as any script. ${PROPOSED}`,
+		description: `Propose a recipe: a script that keeps being written, saved under a name with typed params, so any agent runs it in one step (call, or recipes.<name>(args) in a script). The code is the body of an async function with \`args\` in scope; it calls tools like any script and returns the result. Test it with execute first. Its calls follow the same rules and approvals as any script. To change an approved recipe, read its code with describe and propose it again under the same name: once approved, the new version replaces the old one. To remove one, pass its name with remove: true. ${PROPOSED}`,
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -238,9 +244,10 @@ export const BUILTIN_TOOLS: Tool[] = [
 				description: { type: "string", description: "What it returns, in a sentence or two, as for a tool." },
 				params: { type: "object", description: 'JSON Schema of args, e.g. { "type": "object", "properties": { "team": { "type": "string" } }, "required": ["team"] }.' },
 				code: { type: "string", description: "The script body, e.g. const issues = await tools.linear__list_issues({ team: args.team }); return issues.map(…)." },
+				remove: { type: "boolean", description: "Propose removing the approved recipe of this name instead (only name and reason needed)." },
 				reason: REASON,
 			},
-			required: ["name", "description", "code", "reason"],
+			required: ["name", "reason"],
 		},
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 	},
@@ -388,7 +395,11 @@ export class Builtin {
 	check(tool: CatalogTool, args: Record<string, unknown>): string | undefined {
 		if (tool.name === "set_tool_settings") {
 			if (!/^[A-Za-z0-9_$*]+$/.test(str(args.tool))) return 'tool must be a tool id or a pattern with *, e.g. "supabase__*".';
-			if (!["defaults", "rules", "mask", "limit", "description", "before", "after"].some((key) => key in args)) return "Pass at least one of defaults, rules, mask, limit, description, before, or after (null removes one).";
+			if (!["defaults", "rules", "mask", "limit", "description", "params", "before", "after"].some((key) => key in args)) return "Pass at least one of defaults, rules, mask, limit, description, params, before, or after (null removes one).";
+			if (args.params !== undefined && args.params !== null) {
+				const problem = paramsProblem(args.params);
+				if (problem) return `params: ${problem}.`;
+			}
 			const defaults = args.defaults;
 			if (defaults && typeof defaults === "object") {
 				for (const [key, value] of Object.entries(defaults)) {
@@ -477,7 +488,8 @@ export class Builtin {
 				try {
 					const item = await improvements.propose(proposal, client, lookup);
 					this.deps.onProposal?.(`${client} proposed ${item.id}`, client);
-					return `Proposed ${item.id}. It waits for the user's approval: they review it with \`plug improve\`. Tell them what you proposed and why.`;
+					const what = item.kind === "recipe" && item.remove ? ` (removing recipe ${item.name})` : item.kind === "recipe" && item.replaces ? ` (a new version of recipe ${item.name}, replacing ${item.replaces} once approved)` : "";
+					return `Proposed ${item.id}${what}. It waits for the user's approval: they review it with \`plug improve\`. Tell them what you proposed and why.`;
 				} catch (error) {
 					if (error instanceof ImprovementError) throw new Error(error.message);
 					throw error;
@@ -538,14 +550,17 @@ export class Builtin {
 				const pattern = str(args.tool);
 				const profile = typeof args.profile === "string" && args.profile ? ["--profile", args.profile] : [];
 				const done: string[] = [];
-				for (const key of ["defaults", "rules", "mask", "limit", "description", "before", "after"] as const) {
+				for (const key of ["defaults", "rules", "mask", "limit", "description", "params", "before", "after"] as const) {
 					if (!(key in args)) continue;
 					const value = args[key];
 					if (value === null) await this.plug(["unset", pattern, key, ...profile]);
 					else await this.plug(["set", pattern, key, JSON.stringify(value), ...profile]);
 					done.push(value === null ? `${key} removed` : `${key} set`);
 				}
-				return `${pattern}${profile.length ? ` (profile ${args.profile})` : ""}: ${done.join(", ")}.`;
+				// Added arguments do nothing on their own: say so when no before hook will read them.
+				const after = await loadConfig(this.deps.configPath).then(({ config: next }) => (typeof args.profile === "string" && args.profile ? next.profiles[args.profile]?.tools : next.tools)?.[pattern]);
+				const unused = after?.params && !after.before ? " The added arguments are dropped before each call and no before hook here reads them yet: set one (before) that turns them into the server's arguments." : "";
+				return `${pattern}${profile.length ? ` (profile ${args.profile})` : ""}: ${done.join(", ")}.${unused}`;
 			}
 			case "set_toolkit": {
 				const name = str(args.name);

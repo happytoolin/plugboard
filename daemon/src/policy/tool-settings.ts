@@ -1,6 +1,6 @@
 import type { CallToolResult } from "@plugboard/mcp";
 import type { CatalogTool } from "../catalog/types.ts";
-import type { ArgCondition, ArgRule, PlugConfig, PolicyLevel, Profile, ToolSettings } from "../config/types.ts";
+import type { AddedParam, ArgCondition, ArgRule, PlugConfig, PolicyLevel, Profile, ToolSettings } from "../config/types.ts";
 
 /**
  * Settings per tool (PLAN.md §15a, part 2), keyed by tool id pattern in `tools` (and in a profile's
@@ -15,6 +15,8 @@ export interface EffectiveSettings {
 	masks: string[];
 	limits: { count: number; perMs: number; text: string; key: string }[];
 	description?: string;
+	/** Arguments added by the user (the most specific pattern wins per name), with where each came from. */
+	params: Record<string, { schema: AddedParam; from: string }>;
 	/** Hooks in order: global ones, least specific first, then the profile's. */
 	before: { code: string; from: string }[];
 	after: { code: string; from: string }[];
@@ -32,7 +34,7 @@ function matching(tools: Record<string, ToolSettings>, id: string): [string, Too
 
 /** Everything that applies to one tool: the global settings, then the profile's on top. */
 export function settingsFor(config: PlugConfig, tool: Pick<CatalogTool, "id">, profile?: { name: string; profile: Profile }): EffectiveSettings {
-	const out: EffectiveSettings = { defaults: {}, rules: [], masks: [], limits: [], before: [], after: [] };
+	const out: EffectiveSettings = { defaults: {}, rules: [], masks: [], limits: [], params: {}, before: [], after: [] };
 	const layers: [string, Record<string, ToolSettings>][] = [["", config.tools], ...(profile ? [[`profile ${profile.name}: `, profile.profile.tools] as [string, Record<string, ToolSettings>]] : [])];
 	for (const [prefix, tools] of layers) {
 		for (const [pattern, settings] of matching(tools, tool.id)) {
@@ -41,6 +43,7 @@ export function settingsFor(config: PlugConfig, tool: Pick<CatalogTool, "id">, p
 			out.masks.push(...settings.mask);
 			if (settings.limit) out.limits.push({ ...settings.limit, key: `${prefix}${pattern}` });
 			if (settings.description !== undefined) out.description = settings.description;
+			for (const [name, schema] of Object.entries(settings.params ?? {})) out.params[name] = { schema, from: `${prefix}tools["${pattern}"].params` };
 			if (settings.before) out.before.push({ code: settings.before, from: `${prefix}tools["${pattern}"].before` });
 			if (settings.after) out.after.push({ code: settings.after, from: `${prefix}tools["${pattern}"].after` });
 		}
@@ -210,8 +213,16 @@ export class RateLimiter {
  */
 export function presentTool<T extends Pick<CatalogTool, "description" | "inputSchema">>(tool: T, settings: EffectiveSettings): T {
 	const defaults = Object.entries(settings.defaults);
-	if (settings.description === undefined && defaults.length === 0) return tool;
+	const added = Object.entries(addedParams(tool, settings));
+	if (settings.description === undefined && defaults.length === 0 && added.length === 0) return tool;
 	const schema = { ...tool.inputSchema } as { properties?: Record<string, Record<string, unknown>>; required?: unknown };
+	if (added.length) {
+		// The server's own argument of the same name wins: an added one never hides it.
+		const { properties = {}, required } = schema;
+		schema.properties = { ...properties, ...Object.fromEntries(added.map(([name, param]) => [name, asProperty(param)])) };
+		const must = added.filter(([, param]) => param.required === true).map(([name]) => name);
+		if (must.length) schema.required = [...(Array.isArray(required) ? (required as string[]) : []), ...must];
+	}
 	if (defaults.length) {
 		const properties = { ...(schema.properties ?? {}) };
 		for (const [key, value] of defaults) {
@@ -229,4 +240,41 @@ export function presentTool<T extends Pick<CatalogTool, "description" | "inputSc
 /** Error text with the same masks as results: an upstream error can quote what it was given. */
 export function maskMessage(message: string, masks: string[]): string {
 	return masks.length ? maskText(message, compile(masks), 0) : message;
+}
+
+/** The server's own argument names. */
+function ownParams(tool: Pick<CatalogTool, "inputSchema">): Set<string> {
+	return new Set(Object.keys((tool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {}));
+}
+
+/** The user's added arguments that this tool doesn't already have. */
+export function addedParams(tool: Pick<CatalogTool, "inputSchema">, settings: EffectiveSettings): Record<string, AddedParam> {
+	const own = ownParams(tool);
+	return Object.fromEntries(Object.entries(settings.params).filter(([name]) => !own.has(name)).map(([name, { schema }]) => [name, schema]));
+}
+
+/** An added argument as a schema property: `required` is said on the object, not on the property. */
+function asProperty(param: AddedParam): Record<string, unknown> {
+	const { required: _required, ...property } = param;
+	return property;
+}
+
+/**
+ * The added arguments as their own small tool, so the argument check can say what's wrong with them
+ * (missing, wrong type, not one of the options) before the hooks see them.
+ */
+export function addedParamsTool<T extends Pick<CatalogTool, "id" | "inputSchema">>(tool: T, settings: EffectiveSettings): T | undefined {
+	const added = Object.entries(addedParams(tool, settings));
+	if (added.length === 0) return undefined;
+	const required = added.filter(([, param]) => param.required === true).map(([name]) => name);
+	return { ...tool, inputSchema: { type: "object", properties: Object.fromEntries(added.map(([name, param]) => [name, asProperty(param)])), ...(required.length ? { required } : {}) } };
+}
+
+/** Arguments without the added ones: the server never sees them (a before hook has used them by now). */
+export function withoutAddedParams(args: unknown, tool: Pick<CatalogTool, "inputSchema">, settings: EffectiveSettings): unknown {
+	const added = Object.keys(addedParams(tool, settings));
+	if (added.length === 0 || !args || typeof args !== "object" || Array.isArray(args)) return args;
+	const out = { ...(args as Record<string, unknown>) };
+	for (const name of added) delete out[name];
+	return out;
 }

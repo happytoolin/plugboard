@@ -133,6 +133,18 @@ plug set linear__save_issue before @hooks/linear.js
 gets `result` and `args` and returns a new result. They run inside scripts too, rules and masks still
 apply after them, and an agent changing a hook always asks you first.
 
+**New arguments** (`params`) add arguments the server doesn't have. Agents see them on the tool; a
+before hook turns them into the server's own; Plugboard drops them before the call, so the server
+never sees them. Argument rules and after hooks see them too.
+
+```sh
+plug set datadog__search_logs params '{"hours": {"type": "integer", "description": "How many hours back", "required": true}}'
+plug set datadog__search_logs before 'args.from = new Date(Date.now() - args.hours * 3600000).toISOString(); return args'
+```
+
+They're checked as given (required, type, `enum`), and the server's own argument of the same name
+wins. An agent adding or changing one asks you first; removing one doesn't.
+
 ## Toolkits, prompts, and event commands
 
 - **Toolkits** group tools across servers: `plug toolkit set oncall "datadog__*" vercel__get_runtime_logs`.
@@ -279,7 +291,9 @@ you approve them. Plugboard itself runs no AI.
 
 Approved notes appear next to the tool in search and describe, and after its error when a call
 fails. Recipes are found by search and run with `call` or `recipes.<name>(args)` in a script; every
-call inside one follows your policies and approvals. A view trims direct calls only; scripts still
+call inside one follows your policies and approvals. An agent changes a recipe by proposing it again
+under the same name (approving the new version replaces the old one), and proposes removing one
+with `remove: true`; `plug improve show` says which it is. A view trims direct calls only; scripts still
 get everything.
 
 Plugboard also keeps agents out of trouble on its own:

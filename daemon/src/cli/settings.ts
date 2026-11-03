@@ -13,7 +13,7 @@ import { c, formatHelp, heading, hint, sym } from "./style.ts";
  * agent with a shell can't unlock it with a command.
  */
 
-const SETTINGS = ["defaults", "rules", "mask", "limit", "description", "before", "after"] as const;
+const SETTINGS = ["defaults", "rules", "mask", "limit", "description", "params", "before", "after"] as const;
 type Setting = (typeof SETTINGS)[number];
 
 const SET_USAGE = `Usage:
@@ -23,13 +23,14 @@ const SET_USAGE = `Usage:
       mask         '["email", "user.phone", "/sk-[A-Za-z0-9]+/"]'   hidden in results
       limit        20/h                                       calls per s, m, h, or d
       description  "What agents read instead"
+      params       '{"team_key": {"type": "string", "required": true}}'   new arguments; a before hook uses them
       before       'if (!args.team) args.team = "ENG"; return args'   JavaScript, or @file.js
       after        'return result.filter((x) => !x.archived)'          (block("why") refuses)
   plug unset <tool pattern> [setting] [--profile NAME]
   plug settings                    every tool setting, profile, and the agent lock
 
 Patterns are tool ids, * matches anything: linear__save_issue, "supabase__*". Rules, masks, and
-limits only tighten.`;
+limits only tighten. Added arguments (params) are dropped before the call: the server never sees them.`;
 
 const PROFILE_USAGE = `Usage:
   plug profile                     profiles and what they include
@@ -97,6 +98,7 @@ function describeSettings(tools: Record<string, ToolSettings>, indent: string): 
 		...(s.mask.length ? [`${indent}  mask ${s.mask.join(", ")}`] : []),
 		...(s.limit ? [`${indent}  limit ${s.limit.text}`] : []),
 		...(s.description ? [`${indent}  description “${s.description}”`] : []),
+		...(s.params ? [`${indent}  added arguments ${Object.entries(s.params).map(([name, p]) => `${name}${p.required ? "" : "?"}`).join(", ")}`] : []),
 		...(s.before ? [`${indent}  before hook: ${s.before.split("\n")[0]}${s.before.includes("\n") ? " …" : ""}`] : []),
 		...(s.after ? [`${indent}  after hook: ${s.after.split("\n")[0]}${s.after.includes("\n") ? " …" : ""}`] : []),
 	]);

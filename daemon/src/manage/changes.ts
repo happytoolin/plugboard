@@ -54,6 +54,11 @@ export function looserToolSettings(current: ToolSettings | undefined, change: Re
 		out.push(`changes what agents read about it to “${short(change.description)}”`);
 	}
 	if ("description" in change && change.description === null && current?.description) out.push(`removes the user's description (“${short(current.description)}”), so agents read the server's own again`);
+	// New arguments change what agents send and read; dropping them only takes something away.
+	if ("params" in change && change.params && typeof change.params === "object") {
+		const changed = Object.entries(change.params as Record<string, unknown>).filter(([name, schema]) => canonical(schema) !== canonical(current?.params?.[name]));
+		if (changed.length) out.push(`adds or changes arguments agents see on it: ${changed.map(([name, schema]) => `${name} ${short(schema, 100)}`).join("; ")}`);
+	}
 	// Regular expressions run on every call; new ones from agents are the user's call.
 	const regexes = (value: unknown) => JSON.stringify(value ?? null).match(/"matches":"(?:[^"\\]|\\.)*"/g) ?? [];
 	if ("rules" in change && Array.isArray(change.rules)) {
@@ -81,6 +86,7 @@ function asChange(next: ToolSettings | undefined): Record<string, unknown> {
 		mask: next?.mask ?? null,
 		limit: next?.limit?.text ?? null,
 		description: next?.description ?? null,
+		params: next?.params ?? null,
 		before: next?.before ?? null,
 		after: next?.after ?? null,
 	};
