@@ -791,3 +791,48 @@ describe("per-request elicitation (Plugboard fork)", () => {
 		await client.close();
 	});
 });
+
+describe("a connection reset under a request (Plugboard fork)", () => {
+	/** A modern HTTP server that drops the connection the first time it sees each listed method. */
+	async function flakyServer(dropOnce: string[]) {
+		const dropped = new Set<string>();
+		const seen: string[] = [];
+		const origin = await listen(async (request, response) => {
+			const message = JSON.parse(await readBody(request)) as JsonRpcRequest;
+			seen.push(message.method);
+			if (dropOnce.includes(message.method) && !dropped.has(message.method)) {
+				dropped.add(message.method);
+				request.socket.destroy();
+				return;
+			}
+			const results: Record<string, unknown> = {
+				"server/discover": DISCOVER,
+				"tools/list": { resultType: "complete", tools: [{ name: "write", inputSchema: { type: "object" } }, { name: "read", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }] },
+				"tools/call": { resultType: "complete", content: [{ type: "text", text: "ok" }] },
+			};
+			response.setHeader("content-type", "application/json");
+			response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: results[message.method] ?? {} }));
+		});
+		return { origin, seen };
+	}
+
+	it("retries a request that is safe to repeat", async () => {
+		const { origin, seen } = await flakyServer(["tools/list"]);
+		const client = new McpClient({ name: "t", version: "1", negotiation: "auto" });
+		await client.connect(new StreamableHttpTransport({ url: `${origin}/mcp` }));
+		expect((await client.listTools()).map((tool) => tool.name)).toEqual(["write", "read"]);
+		expect(seen.filter((method) => method === "tools/list")).toHaveLength(2);
+		await client.close();
+	});
+
+	it("never repeats a call that may have changed something, but does a read-only one", async () => {
+		const { origin, seen } = await flakyServer(["tools/call"]);
+		const client = new McpClient({ name: "t", version: "1", negotiation: "auto" });
+		await client.connect(new StreamableHttpTransport({ url: `${origin}/mcp` }));
+		await client.listTools();
+		await expect(client.callTool("write", {})).rejects.toThrow();
+		expect(seen.filter((method) => method === "tools/call")).toHaveLength(1);
+		expect((await client.callTool("read", {})).content).toEqual([{ type: "text", text: "ok" }]);
+		await client.close();
+	});
+});

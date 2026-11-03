@@ -216,6 +216,11 @@ export class UpstreamConnection {
 				...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
 				...(handler ? { onElicitation: handler } : {}),
 				onTask,
+				// Asking for progress lets a slow server keep the call alive: each report restarts the timeout.
+				onProgress: (progress) => {
+					this.touch();
+					span?.addEvent("progress", { progress: progress.progress, ...(progress.total !== undefined ? { total: progress.total } : {}), ...(progress.message ? { message: progress.message.slice(0, 200) } : {}) });
+				},
 				meta: injectContext(),
 			});
 		} finally {

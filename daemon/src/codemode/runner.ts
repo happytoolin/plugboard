@@ -24,6 +24,7 @@ import {
 } from "../trace/semconv.ts";
 import { emitEvent, inSpan, payloadMode } from "../trace/telemetry.ts";
 import { type Elicitor, UpstreamUnavailableError } from "../upstream/connection.ts";
+import { McpTimeoutError } from "@plugboard/mcp";
 import { isCodeModeTool, viaCall } from "../upstream/hub.ts";
 import type { UpstreamPool } from "../upstream/pool.ts";
 import { describeForAgents, type ServerStatus, serverStatuses, unavailableTag } from "../upstream/status.ts";
@@ -565,7 +566,16 @@ export class CodeRunner {
 		try {
 			const target = tool.via ? viaCall(tool.via, (args ?? {}) as Record<string, unknown>) : { name: tool.name, args: (args ?? {}) as Record<string, unknown> };
 			const elicit = elicitFor?.(tool);
-			result = await connection.callTool(target.name, target.args, { ...(signal ? { signal } : {}), ...(elicit ? { elicit } : {}) });
+			const timeoutMs = this.deps.config().codemode.callTimeoutMs;
+			try {
+				result = await connection.callTool(target.name, target.args, { timeoutMs, ...(signal ? { signal } : {}), ...(elicit ? { elicit } : {}) });
+			} catch (error) {
+				// Said for the agent: what happened, that the call may have run anyway, and what to try.
+				if (error instanceof McpTimeoutError) {
+					throw new Error(`${tool.id} took longer than ${seconds(timeoutMs)}, so Plugboard stopped waiting. The server may still have done it. Ask for less (a narrower query or time range), or the user can raise codemode.callTimeoutMs.`);
+				}
+				throw error;
+			}
 		} catch (error) {
 			// A server that is down or signed out is not this call's fault: the pool's own backoff covers it.
 			if (!signal?.aborted && !(error instanceof UpstreamUnavailableError)) this.repeats.failed(tool.id, args ?? {}, error instanceof Error ? error.message : String(error));
@@ -1168,4 +1178,10 @@ function summarizeCalls(calls: CallRecord[]): string {
 /** At most `max` characters, keeping line breaks. */
 function cut(text: string, max: number): string {
 	return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** "2 minutes", "45 seconds". */
+function seconds(ms: number): string {
+	const s = Math.round(ms / 1000);
+	return s >= 60 && s % 60 === 0 ? `${s / 60} minute${s === 60 ? "" : "s"}` : `${s} seconds`;
 }

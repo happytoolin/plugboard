@@ -9,6 +9,7 @@
 // - slow: in the modern era, runs as a task when the request declares the Tasks extension (two polls
 //   of "working", then the result); otherwise answers at once.
 // - resources (notes://a, notes://b) and a prompt (greet).
+// - hang: never answers. tick: answers after 2.5 s, reporting progress every 400 ms when asked to.
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
@@ -35,6 +36,8 @@ if (extras) {
 		{ name: "grow", description: "Add a tool and announce the change.", inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } },
 		{ name: "confirm", description: "Ask the user to confirm a payment.", inputSchema: { type: "object" } },
 		{ name: "slow", description: "A long job (a task when the client takes tasks).", inputSchema: { type: "object" } },
+		{ name: "hang", description: "Never answers.", inputSchema: { type: "object" } },
+		{ name: "tick", description: "Answers after 2.5 s, with progress on the way.", inputSchema: { type: "object" } },
 	);
 }
 const capabilities = extras ? { tools: { listChanged: true }, resources: {}, prompts: {}, ...(era === "modern" ? { extensions: { [TASKS]: {} } } : {}) } : { tools: {} };
@@ -111,6 +114,19 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
 		} else {
 			text("slow: done at once");
 		}
+	} else if (method === "tools/call" && params.name === "hang") {
+		// No answer, ever.
+	} else if (method === "tools/call" && params.name === "tick") {
+		const token = params._meta?.progressToken;
+		let n = 0;
+		const timer = setInterval(() => {
+			n++;
+			if (token !== undefined) send({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: token, progress: n, total: 6 } });
+			if (n === 6) {
+				clearInterval(timer);
+				text("tick: done");
+			}
+		}, 420);
 	} else if (method === "tasks/get" && tasks.has(params.taskId)) {
 		const left = tasks.get(params.taskId);
 		if (left > 0) {

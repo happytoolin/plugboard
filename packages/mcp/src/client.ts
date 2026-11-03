@@ -287,6 +287,21 @@ function validateCallToolResult(value: unknown): CallToolResult {
 	return (value.content === undefined ? { ...value, content: [] } : value) as unknown as CallToolResult;
 }
 
+/**
+ * A connection the server (or something between) closed under the request: a reused keep-alive
+ * connection that had gone stale, typically. Bun says "socket connection was closed unexpectedly";
+ * Node's fetch says "fetch failed" with ECONNRESET or UND_ERR_SOCKET as the cause.
+ */
+export function isConnectionReset(error: unknown): boolean {
+	for (let e: unknown = error, depth = 0; e && depth < 4; e = (e as { cause?: unknown }).cause, depth++) {
+		const code = (e as { code?: unknown }).code;
+		if (code === "ECONNRESET" || code === "EPIPE" || code === "UND_ERR_SOCKET" || code === "ConnectionClosed") return true;
+		const message = e instanceof Error ? e.message : "";
+		if (/socket connection was closed unexpectedly|other side closed|socket hang up|ECONNRESET/i.test(message)) return true;
+	}
+	return false;
+}
+
 function waitMs(ms: number, signal: AbortSignal | undefined): Promise<void> {
 	return new Promise((resolve, reject) => {
 		if (signal?.aborted) return reject(new McpAbortError());
@@ -905,7 +920,8 @@ export class McpClient {
 
 	/**
 	 * In the modern era a broken response stream loses the request, and the spec says to re-issue it with
-	 * a new id. That is done once, for requests that are safe to repeat. A `tools/call` is repeated only
+	 * a new id; over HTTP in either era, so is a request whose connection was reset under it. Either is
+	 * done once, for requests that are safe to repeat. A `tools/call` is repeated only
 	 * when the tool is annotated read-only or idempotent; otherwise the error reaches the caller, because
 	 * the call may already have had side effects.
 	 */
@@ -920,7 +936,10 @@ export class McpClient {
 			return await this.requestOnce(method, params, options, allowConnecting, internal);
 		} catch (error) {
 			const broken = error instanceof McpError && isObject(error.data) && error.data.streamBroken === true;
-			if (!broken || this.eraValue !== "modern" || !this.safeToRepeat(method, params)) throw error;
+			// HTTP: a pooled connection the server had already closed fails at once. Plugboard fork.
+			const reset = this.transport?.kind === "http" && !internal.probe && isConnectionReset(error);
+			if (!(broken && this.eraValue === "modern") && !reset) throw error;
+			if (!this.safeToRepeat(method, params) || options.signal?.aborted) throw error;
 			return this.requestOnce(method, params, options, allowConnecting, internal);
 		}
 	}

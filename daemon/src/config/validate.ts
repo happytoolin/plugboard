@@ -224,6 +224,7 @@ export function validateConfig(raw: unknown): ValidationResult {
 			policy: { default: (defaultLevel === "auto" || LEVELS.includes(String(defaultLevel)) ? defaultLevel : "auto") as PlugConfig["policy"]["default"], rules },
 			codemode: {
 				timeoutMs: positiveInt(codemode.timeoutMs, DEFAULTS.codemode.timeoutMs, "codemode.timeoutMs", errors),
+				callTimeoutMs: positiveInt(codemode.callTimeoutMs, DEFAULTS.codemode.callTimeoutMs, "codemode.callTimeoutMs", errors),
 				maxCalls: positiveInt(codemode.maxCalls, DEFAULTS.codemode.maxCalls, "codemode.maxCalls", errors),
 				maxOutputTokens: positiveInt(codemode.maxOutputTokens, DEFAULTS.codemode.maxOutputTokens, "codemode.maxOutputTokens", errors),
 			},
