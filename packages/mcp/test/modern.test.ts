@@ -836,3 +836,95 @@ describe("a connection reset under a request (Plugboard fork)", () => {
 		await client.close();
 	});
 });
+
+describe("hardening (Plugboard fork)", () => {
+	const ok = (id: unknown, result: unknown) => JSON.stringify({ jsonrpc: "2.0", id, result });
+	const LIST = { tools: [{ name: "t", inputSchema: { type: "object" } }] };
+
+	it("follows a redirect within the server's origin, keeping the POST", async () => {
+		const origin = await listen(async (request, response) => {
+			const message = JSON.parse(await readBody(request)) as JsonRpcRequest;
+			if (request.url === "/old") {
+				response.statusCode = 302;
+				response.setHeader("location", "/new");
+				return void response.end();
+			}
+			response.setHeader("content-type", "application/json");
+			if (message.method === "initialize") response.setHeader("mcp-session-id", "s");
+			if (!("id" in message)) {
+				response.statusCode = 202;
+				return void response.end();
+			}
+			const results: Record<string, unknown> = { initialize: LEGACY_INIT, "tools/list": LIST };
+			response.end(ok(message.id, results[message.method] ?? {}));
+		});
+		const client = new McpClient({ name: "t", version: "1" });
+		await client.connect(new StreamableHttpTransport({ url: `${origin}/old` }));
+		expect((await client.listTools()).map((tool) => tool.name)).toEqual(["t"]);
+		await client.close();
+	});
+
+	it("refuses to follow a server to another origin with the request's credentials", async () => {
+		const elsewhere = await listen(async (_request, response) => void response.end("{}"));
+		const origin = await listen(async (_request, response) => {
+			response.statusCode = 307;
+			response.setHeader("location", `${elsewhere}/mcp`);
+			response.end();
+		});
+		const client = new McpClient({ name: "t", version: "1" });
+		await expect(client.connect(new StreamableHttpTransport({ url: `${origin}/mcp`, headers: { authorization: "Bearer secret" } }))).rejects.toThrow(`moved to ${elsewhere}/mcp`);
+	});
+
+	it("waits out a short Retry-After once for a request that is safe to repeat", async () => {
+		let lists = 0;
+		const origin = await listen(async (request, response) => {
+			const message = JSON.parse(await readBody(request)) as JsonRpcRequest;
+			if (message.method === "server/discover") return void response.writeHead(200, { "content-type": "application/json" }).end(ok(message.id, DISCOVER));
+			if (message.method === "tools/list" && ++lists === 1) return void response.writeHead(429, { "retry-after": "0.2" }).end("slow down");
+			response.writeHead(200, { "content-type": "application/json" }).end(ok(message.id, { resultType: "complete", ...LIST }));
+		});
+		const client = new McpClient({ name: "t", version: "1", negotiation: "auto" });
+		await client.connect(new StreamableHttpTransport({ url: `${origin}/mcp` }));
+		expect((await client.listTools()).map((tool) => tool.name)).toEqual(["t"]);
+		expect(lists).toBe(2);
+		await client.close();
+	});
+
+	it("fails the request whose reply is over the size cap at once, not at its timeout", async () => {
+		const fixture = fileURLToPath(new URL("./fixtures/stdio-server.mjs", import.meta.url));
+		const client = new McpClient({ name: "t", version: "1", requestTimeoutMs: 20_000 });
+		await client.connect(new StdioTransport({ command: process.execPath, args: [fixture], maxMessageBytes: 2_000 }));
+		const started = Date.now();
+		await expect(client.callTool("echo", { text: "x".repeat(10_000) })).rejects.toThrow("reply was over");
+		expect(Date.now() - started).toBeLessThan(5_000);
+		expect((await client.callTool("echo", { text: "small" })).content).toEqual([{ type: "text", text: "small" }]);
+		await client.close();
+	});
+
+	it("doesn't count the time a 2025 server's question waits for the user against the request", async () => {
+		const pair = createInMemoryTransportPair();
+		pair.server.onMessage((message) => {
+			if (!("method" in message) || !("id" in message)) {
+				// The client's answer to our question: now answer the call.
+				if ("result" in message && message.id === "ask") void pair.server.send({ jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text: "answered" }] } });
+				return;
+			}
+			const request = message as JsonRpcRequest;
+			if (request.method === "initialize") void pair.server.send({ jsonrpc: "2.0", id: request.id, result: LEGACY_INIT });
+			if (request.method === "tools/call") void pair.server.send({ jsonrpc: "2.0", id: "ask", method: "elicitation/create", params: { message: "?", requestedSchema: { type: "object", properties: {} } } });
+		});
+		await pair.server.start();
+		const client = new McpClient({
+			name: "t",
+			version: "1",
+			requestTimeoutMs: 150,
+			onElicitation: async () => {
+				await new Promise((resolve) => setTimeout(resolve, 400));
+				return { action: "accept" };
+			},
+		});
+		await client.connect(pair.client);
+		expect((await client.callTool("x", {})).content).toEqual([{ type: "text", text: "answered" }]);
+		await client.close();
+	});
+});

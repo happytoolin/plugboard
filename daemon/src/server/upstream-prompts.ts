@@ -69,7 +69,11 @@ export class UpstreamPrompts {
 			if (entry && Date.now() - entry.fetchedAt > FRESH_MS) void this.refresh(server);
 		}
 		if (unseen.length) await Promise.race([Promise.all(unseen.map((server) => this.refresh(server))), Bun.sleep(FIRST_WAIT_MS)]);
-		return servers.flatMap((server) => (this.entries.get(server)?.prompts ?? []).map((prompt) => ({ name: `${server}__${prompt.name}`, server, prompt })));
+		// A server listing one name twice: the first one counts (agents can't tell two apart).
+		return servers.flatMap((server) => {
+			const seen = new Set<string>();
+			return (this.entries.get(server)?.prompts ?? []).filter((prompt) => !seen.has(prompt.name) && Boolean(seen.add(prompt.name))).map((prompt) => ({ name: `${server}__${prompt.name}`, server, prompt }));
+		});
 	}
 
 	/** Fetch one upstream prompt by its Plugboard name; undefined when there is no such prompt here. */

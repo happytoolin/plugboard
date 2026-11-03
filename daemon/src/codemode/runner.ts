@@ -411,6 +411,12 @@ export class CodeRunner {
 	 * shape wrong: show the shapes of the results it got.
 	 */
 	private shapeHint(message: string, calls: CallRecord[]): string | undefined {
+		// The script's return value (or text()) could not become JSON: say what to return instead.
+		if (/circular reference|cyclic object|BigInt are forbidden|serialize a BigInt/i.test(message)) {
+			return /BigInt/i.test(message)
+				? "Hint: the value you returned (or printed) holds a BigInt, which JSON can't hold. Convert it first, e.g. String(n) or Number(n)."
+				: "Hint: the value you returned (or printed) refers to itself, which JSON can't hold. Return plain data: pick the fields you need.";
+		}
 		if (!/cannot read propert|undefined is not|null is not|not a function|not iterable|is not an object/i.test(message)) return undefined;
 		const lines = [...new Set(calls.filter((call) => call.ok).map((call) => call.id))]
 			.slice(0, 4)

@@ -117,3 +117,4 @@ export type {
 	McpTransportMessageListener,
 	McpTransportSendOptions,
 } from "./transports/transport.ts";
+export { McpMessageTooLargeError } from "./transports/transport.ts";

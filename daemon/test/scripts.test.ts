@@ -90,6 +90,14 @@ describe("scripts that read like an SDK", () => {
 		expect(checkArgs(tool, {})).not.toContain('missing "schemas"');
 	});
 
+	it("says why a circular or BigInt return value can't come back", async () => {
+		const { runner } = setup({});
+		const circular = await runner.execute("const a = {}; a.self = a; return a;", { client: "agent" });
+		expect(circular.text).toContain("refers to itself, which JSON can't hold");
+		const big = await runner.execute("return 10n;", { client: "agent" });
+		expect(big.text).toContain("holds a BigInt");
+	});
+
 	it("names the tool in its errors", async () => {
 		const { runner } = setup({ t: { tools: [{ name: "boom", inputSchema: { type: "object" } }], handlers: { boom: () => ({ content: [{ type: "text", text: "Rate limited" }], isError: true }) } } });
 		const outcome = await runner.execute("try { await tools.t.boom({}) } catch (e) { return e.message }", { client: "agent" });

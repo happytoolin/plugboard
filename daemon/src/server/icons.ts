@@ -164,10 +164,20 @@ async function fetchLimited(src: string, want: string): Promise<{ data: Uint8Arr
 	}
 	if (url.protocol !== "https:" || isPrivateHost(url.hostname)) return undefined;
 	try {
-		const response = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { "user-agent": "Plugboard (icon fetch)", accept: want === "text/html" ? "text/html" : "image/*" } });
-		// A redirect must stay on https and off this machine and its network.
-		const final = new URL(response.url || url.href);
-		if (!response.ok || final.protocol !== "https:" || isPrivateHost(final.hostname)) return undefined;
+		const signal = AbortSignal.timeout(TIMEOUT_MS);
+		const headers = { "user-agent": "Plugboard (icon fetch)", accept: want === "text/html" ? "text/html" : "image/*" };
+		// Redirects one hop at a time: each must stay on https and off this machine and its network
+		// before it is requested, not only after.
+		let response = await fetch(url, { signal, headers, redirect: "manual" });
+		let final = url;
+		for (let hop = 0; response.status >= 300 && response.status < 400 && response.headers.get("location"); hop++) {
+			await response.body?.cancel().catch(() => {});
+			const next = new URL(response.headers.get("location") as string, final);
+			if (hop >= MAX_REDIRECTS || next.protocol !== "https:" || isPrivateHost(next.hostname)) return undefined;
+			final = next;
+			response = await fetch(final, { signal, headers, redirect: "manual" });
+		}
+		if (!response.ok) return undefined;
 		const type = (response.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
 		const looksLikeIco = want === "image/" && final.pathname.endsWith(".ico") && (type === "" || type.includes("icon") || type === "application/octet-stream");
 		if (!type.startsWith(want) && !looksLikeIco) return undefined;
@@ -179,6 +189,9 @@ async function fetchLimited(src: string, want: string): Promise<{ data: Uint8Arr
 		return undefined;
 	}
 }
+
+/** Redirects an icon fetch follows. */
+const MAX_REDIRECTS = 4;
 
 /** Loopback, link-local, and private-network hosts by their literal name: never fetched. */
 function isPrivateHost(host: string): boolean {

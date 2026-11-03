@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import process from "node:process";
 import crossSpawn from "cross-spawn";
 import { type JsonRpcMessage, McpConnectionClosedError, parseJsonRpcMessage } from "../protocol/jsonrpc.ts";
-import { DEFAULT_MAX_MESSAGE_BYTES, type McpTransport, TransportEvents } from "./transport.ts";
+import { DEFAULT_MAX_MESSAGE_BYTES, idHint, McpMessageTooLargeError, type McpTransport, TransportEvents } from "./transport.ts";
 
 const DEFAULT_MAX_STDERR_BYTES = 64 * 1024;
 const DEFAULT_CLOSE_TIMEOUT_MS = 2_000;
@@ -71,6 +71,10 @@ export class StdioTransport extends TransportEvents implements McpTransport {
 	readonly options: Readonly<StdioTransportOptions>;
 	private child: ChildProcess | undefined;
 	private stdoutBuffer = Buffer.alloc(0);
+	/** Inside a line over the size cap: dropping it as it arrives. */
+	private skipping = false;
+	private exitValue: { code: number | null; signal: string | null } | undefined;
+	private skipTail: Buffer = Buffer.alloc(0);
 	private stderrBuffer = Buffer.alloc(0);
 	private started = false;
 	private closed = false;
@@ -82,6 +86,11 @@ export class StdioTransport extends TransportEvents implements McpTransport {
 
 	get pid(): number | undefined {
 		return this.child?.pid;
+	}
+
+	/** How the server process ended, once it has: its exit code or the signal. Plugboard fork. */
+	get exit(): { code: number | null; signal: string | null } | undefined {
+		return this.exitValue;
 	}
 
 	get stderr(): string {
@@ -115,7 +124,8 @@ export class StdioTransport extends TransportEvents implements McpTransport {
 		});
 		child.stderr?.on("data", (chunk: Buffer | string) => this.handleStderr(chunk));
 		child.stderr?.on("error", (error) => this.emitError(error));
-		child.on("close", () => {
+		child.on("close", (code: number | null, signal: string | null) => {
+			this.exitValue = { code, signal };
 			this.child = undefined;
 			if (this.stdoutBuffer.toString("utf8").trim()) {
 				this.emitError(new Error("MCP stdio server closed with an incomplete JSON-RPC message"));
@@ -186,15 +196,27 @@ export class StdioTransport extends TransportEvents implements McpTransport {
 			const newline = this.stdoutBuffer.indexOf(0x0a);
 			if (newline < 0) {
 				if (this.stdoutBuffer.length > maxMessageBytes) {
+					// The rest of this line is dropped as it comes (`skipping`), and its request fails now.
+					if (!this.skipping) this.emitError(new McpMessageTooLargeError(maxMessageBytes, idHint(this.stdoutBuffer.subarray(0, 512), Buffer.alloc(0))));
+					this.skipping = true;
+					this.skipTail = this.stdoutBuffer.subarray(-512);
 					this.stdoutBuffer = Buffer.alloc(0);
-					this.emitError(new Error(`MCP stdio message exceeds ${maxMessageBytes} bytes`));
 				}
 				return;
 			}
 			const line = this.stdoutBuffer.subarray(0, newline);
 			this.stdoutBuffer = this.stdoutBuffer.subarray(newline + 1);
+			if (this.skipping) {
+				// The end of an oversized line: told about already, unless only its end named the request.
+				this.skipping = false;
+				const tail = Buffer.concat([this.skipTail, line.subarray(-512)]);
+				this.skipTail = Buffer.alloc(0);
+				const id = idHint(Buffer.alloc(0), tail);
+				if (id !== undefined) this.emitError(new McpMessageTooLargeError(maxMessageBytes, id));
+				continue;
+			}
 			if (line.length > maxMessageBytes) {
-				this.emitError(new Error(`MCP stdio message exceeds ${maxMessageBytes} bytes`));
+				this.emitError(new McpMessageTooLargeError(maxMessageBytes, idHint(line.subarray(0, 512), line.subarray(-512))));
 				continue;
 			}
 			const text = line.toString("utf8").replace(/\r$/, "");

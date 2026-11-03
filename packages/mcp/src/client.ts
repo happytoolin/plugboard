@@ -58,7 +58,8 @@ import {
 	type Tool,
 	type ToolAnnotations,
 } from "./protocol/types.ts";
-import type { McpTransport } from "./transports/transport.ts";
+import { McpMessageTooLargeError, type McpTransport } from "./transports/transport.ts";
+import { McpHttpError } from "./transports/streamable-http.ts";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 // Generous: a stdio server started through `npx` may still be downloading. A silent legacy server costs
@@ -79,6 +80,12 @@ const REPEATABLE_METHODS: ReadonlySet<string> = new Set([
 	"completion/complete",
 	"tasks/get",
 ]);
+
+/** The longest `Retry-After` waited out before trying a request again; longer ones go to the caller. */
+const MAX_RETRY_AFTER_MS = 10_000;
+
+/** Server requests answered by a person, who takes as long as they take. */
+const USER_PACED_METHODS: ReadonlySet<string> = new Set(["elicitation/create", "sampling/createMessage"]);
 
 /** Cache entries each change notification invalidates. */
 const INVALIDATES: Record<string, readonly string[]> = {
@@ -359,6 +366,8 @@ export class McpClient {
 	private errorListeners = new Set<ErrorListener>();
 	private closeListeners = new Set<CloseListener>();
 	private disposers: (() => void)[] = [];
+	/** Questions for the user open now (2025-era server requests): request timeouts wait for them. */
+	private paused = 0;
 
 	constructor(options: McpClientOptions) {
 		this.options = Object.freeze({ ...options });
@@ -483,7 +492,15 @@ export class McpClient {
 		this.disposers = [
 			transport.onMessage((message) => this.handleMessage(message)),
 			// Transport errors are reported only. Pending requests fail when the transport closes.
-			transport.onError((error) => this.emitError(error)),
+			transport.onError((error) => {
+				// A reply too large to read: fail the request it answers (or the only one waiting) now.
+				if (error instanceof McpMessageTooLargeError) {
+					const waiting = [...this.pending.keys()].filter((id) => !this.pending.get(id)?.probe);
+					const id = error.id !== undefined && this.pending.has(error.id) ? error.id : waiting.length === 1 ? waiting[0] : undefined;
+					if (id !== undefined) this.cancelPending(id, error, true, "reply too large");
+				}
+				this.emitError(error);
+			}),
 			transport.onClose(() => this.handleTransportClose()),
 		];
 
@@ -959,8 +976,12 @@ export class McpClient {
 			const broken = error instanceof McpError && isObject(error.data) && error.data.streamBroken === true;
 			// HTTP: a pooled connection the server had already closed fails at once. Plugboard fork.
 			const reset = this.transport?.kind === "http" && !internal.probe && isConnectionReset(error);
-			if (!(broken && this.eraValue === "modern") && !reset) throw error;
+			// Too many requests, with a short wait asked for: wait it out once.
+			const wait = error instanceof McpHttpError && (error.status === 429 || error.status === 503) ? error.retryAfterMs : undefined;
+			const busy = wait !== undefined && wait <= MAX_RETRY_AFTER_MS && !internal.probe;
+			if (!(broken && this.eraValue === "modern") && !reset && !busy) throw error;
 			if (!this.safeToRepeat(method, params) || options.signal?.aborted) throw error;
+			if (busy) await waitMs(wait, options.signal);
 			return this.requestOnce(method, params, options, allowConnecting, internal);
 		}
 	}
@@ -1095,6 +1116,9 @@ export class McpClient {
 		}
 		const controller = new AbortController();
 		this.incoming.set(message.id, controller);
+		// A question for the user (2025 era): the requests waiting on it don't count time meanwhile.
+		const asksUser = USER_PACED_METHODS.has(message.method);
+		if (asksUser) this.pauseTimeouts();
 		try {
 			const result = await handler(message.params, { signal: controller.signal });
 			await transport.send({ jsonrpc: "2.0", id: message.id, result: result ?? {} });
@@ -1108,7 +1132,24 @@ export class McpClient {
 				.catch((sendError) => this.emitError(sendError));
 		} finally {
 			this.incoming.delete(message.id);
+			if (asksUser) this.resumeTimeouts();
 		}
+	}
+
+	/** Stop the request timers while the user is being asked something; nested asks count. */
+	private pauseTimeouts(): void {
+		this.paused++;
+		for (const entry of this.pending.values()) {
+			if (entry.timer) clearTimeout(entry.timer);
+			entry.timer = undefined;
+		}
+	}
+
+	/** Start the timers again, each from the beginning, once no question is open. */
+	private resumeTimeouts(): void {
+		this.paused = Math.max(0, this.paused - 1);
+		if (this.paused > 0) return;
+		for (const [id, entry] of this.pending) this.armTimeout(id, entry);
 	}
 
 	private handleNotification(method: string, params: unknown): void {
@@ -1152,6 +1193,8 @@ export class McpClient {
 
 	private armTimeout(id: JsonRpcId, entry: PendingRequest): void {
 		if (entry.timer) clearTimeout(entry.timer);
+		entry.timer = undefined;
+		if (this.paused > 0 && !entry.probe) return;
 		if (!Number.isFinite(entry.timeoutMs) || entry.timeoutMs <= 0) return;
 		entry.timer = setTimeout(() => {
 			if (entry.probe) this.abandonedProbes.add(id);

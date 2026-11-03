@@ -138,6 +138,8 @@ export interface StreamableHttpTransportOptions {
 export class McpHttpError extends Error {
 	readonly status: number;
 	readonly body: string;
+	/** From a 429's or 503's `Retry-After`: how long the server asked to wait. Plugboard fork. */
+	retryAfterMs?: number;
 
 	constructor(status: number, message: string, body = "") {
 		super(message);
@@ -146,6 +148,18 @@ export class McpHttpError extends Error {
 		this.body = body;
 	}
 }
+
+/** `Retry-After` as milliseconds: seconds, or an HTTP date. */
+export function retryAfterMs(header: string | null, now = Date.now()): number | undefined {
+	if (!header) return undefined;
+	const seconds = Number(header.trim());
+	if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
+	const at = Date.parse(header);
+	return Number.isNaN(at) ? undefined : Math.max(0, at - now);
+}
+
+/** Redirects followed for one request: past this, the server is going in circles. */
+const MAX_REDIRECTS = 5;
 
 export class McpAuthRequiredError extends McpHttpError {
 	readonly wwwAuthenticate: string | null;
@@ -358,18 +372,35 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		for (let attempt = 0; ; attempt++) {
 			const { headers, token } = await this.headers(init.headers);
 			if (signal?.aborted) throw new McpAbortError();
-			const response = await this.fetch(this.url, {
-				method,
-				headers,
-				body: init.body,
-				signal: fetchSignal,
-			});
+			const response = await this.fetchFollowing(method, headers, init.body, fetchSignal);
 			if (attempt > 0 || !onUnauthorized || !needsAuthorization(response)) return response;
 			try {
 				await onUnauthorized({ response, serverUrl: this.url, fetch: this.fetch, token });
 			} finally {
 				await discard(response);
 			}
+		}
+	}
+
+	/**
+	 * Fetch, following redirects by hand. Fetch turns a POST redirected with 301, 302, or 303 into a
+	 * GET, which no MCP endpoint answers; a server that moved within its own origin gets the same POST
+	 * again. A redirect to another origin is refused: the request carries the user's credentials, and
+	 * the user should point Plugboard at the new address themselves. Plugboard fork.
+	 */
+	private async fetchFollowing(method: "GET" | "POST", headers: Headers, body: string | undefined, signal: AbortSignal): Promise<Response> {
+		let url = new URL(this.url);
+		for (let hop = 0; ; hop++) {
+			const response = await this.fetch(url, { method, headers, body, signal, redirect: "manual" });
+			const location = response.status >= 300 && response.status < 400 ? response.headers.get("location") : null;
+			if (!location) return response;
+			await discard(response);
+			const next = new URL(location, url);
+			if (next.origin !== url.origin) {
+				throw new McpHttpError(response.status, `MCP server moved to ${next.origin}${next.pathname} (HTTP ${response.status}). Plugboard doesn't follow a server to another site with your credentials: change the server's URL to the new address.`);
+			}
+			if (hop + 1 >= MAX_REDIRECTS) throw new McpHttpError(response.status, `MCP server redirected more than ${MAX_REDIRECTS} times`);
+			url = next;
 		}
 	}
 
@@ -421,7 +452,10 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		const body = (await readUpTo(response, MAX_ERROR_BODY_BYTES).catch(() => ({ text: "" }))).text;
 		if (response.status === 401) throw new McpAuthRequiredError(response, body);
 		if (response.status === 404 && this.sessionIdValue) throw new McpSessionExpiredError(body);
-		throw new McpHttpError(response.status, describeHttpFailure(response.status, body), body);
+		const error = new McpHttpError(response.status, describeHttpFailure(response.status, body), body);
+		const wait = retryAfterMs(response.headers.get("retry-after"));
+		if (wait !== undefined) error.retryAfterMs = wait;
+		throw error;
 	}
 
 	private async consumeSse(

@@ -74,3 +74,30 @@ export abstract class TransportEvents {
 		for (const listener of this.closeListeners) listener();
 	}
 }
+
+/**
+ * A message over the size cap, dropped unread. `id` is the request it seems to answer (read from its
+ * start or end), so that request can fail at once instead of waiting for its timeout. Plugboard fork.
+ */
+export class McpMessageTooLargeError extends Error {
+	constructor(
+		readonly maxBytes: number,
+		readonly id: string | number | undefined,
+	) {
+		super(`The server's reply was over ${Math.round(maxBytes / (1024 * 1024))} MB, more than Plugboard reads (MCP stdio message exceeds ${maxBytes} bytes)`);
+		this.name = "McpMessageTooLargeError";
+	}
+}
+
+/** The JSON-RPC id near the start or end of a message too large to parse. */
+export function idHint(start: Buffer, end: Buffer): string | number | undefined {
+	for (const part of [start, end]) {
+		const match = /"id"\s*:\s*("(?:[^"\\]|\\.){0,200}"|-?\d{1,20})/.exec(part.toString("utf8"));
+		if (!match?.[1]) continue;
+		try {
+			const id = JSON.parse(match[1]) as unknown;
+			if (typeof id === "string" || typeof id === "number") return id;
+		} catch {}
+	}
+	return undefined;
+}

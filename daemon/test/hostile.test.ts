@@ -85,8 +85,9 @@ beforeAll(async () => {
 		http: { url: `${http.url}/mcp` },
 		down: { url: `${http.url}/always500` },
 		loopy: hostile("legacy", "cursor_loop"),
+		dies: hostile("legacy", "die_on_start"),
 	};
-	await Bun.write(process.env.PLUG_CONFIG, JSON.stringify({ port, servers, approvals: { timeoutMs: 30_000 }, codemode: { callTimeoutMs: 5_000 } }));
+	await Bun.write(process.env.PLUG_CONFIG, JSON.stringify({ port, servers, approvals: { timeoutMs: 30_000 }, codemode: { callTimeoutMs: 5_000, callMaxMs: 8_000 } }));
 	const { startDaemon } = await import("../src/server/daemon.ts");
 	const running = await startDaemon({ configPath: process.env.PLUG_CONFIG });
 	base = `http://127.0.0.1:${running.port}`;
@@ -119,6 +120,26 @@ describe("tool lists", () => {
 		expect(described).toContain("more characters)");
 		const found = text(await client.callTool("search", { query: "huge description" }));
 		expect(found.length).toBeLessThan(20_000);
+		await client.close();
+	});
+});
+
+describe("servers that die and prompts that repeat", () => {
+	it("says a local server exited while starting, without its stderr", async () => {
+		const client = await agent();
+		const listed = await until(async () => {
+			const servers = text(await client.callTool("search", { query: "" }));
+			return /dies: UNAVAILABLE, the server exited with code 3 while starting/.test(servers) ? servers : undefined;
+		});
+		expect(listed).not.toContain("sk-live-DIE-SECRET");
+		await client.close();
+	});
+
+	it("offers a prompt name once, though the server lists it twice", async () => {
+		const client = await agent();
+		const { prompts } = await client.request<{ prompts: { name: string }[] }>("prompts/list", {});
+		const names = prompts.map((prompt) => prompt.name);
+		expect(names.length).toBe(new Set(names).size);
 		await client.close();
 	});
 });
@@ -196,19 +217,37 @@ describe("questions with broken schemas", () => {
 	}
 });
 
+describe("questions by the dozen", () => {
+	it("puts at most three of one call's questions in front of the user at once", async () => {
+		let seen = 0;
+		const client = await agent({
+			onElicitation: async () => {
+				seen++;
+				await Bun.sleep(300);
+				return { action: "accept", content: { ok: true } };
+			},
+		});
+		const result = await client.callTool("call", { tool: "hl__elicit_loop", args: {} });
+		expect(text(result)).toContain("loop answered");
+		expect(seen).toBeLessThanOrEqual(3);
+		await client.close();
+	}, 20_000);
+});
+
 describe("questions that outlive their call", () => {
 	it("takes a 2025 server's question back from the app once its call gives up", async () => {
+		// The request timer waits while the user is asked; the call's hard limit (callMaxMs) still ends it.
 		const questions = async () => (await api<{ questions: { server: string; message: string }[] }>("/api/approvals")).questions;
 		const client = await agent();
 		const pending = client.callTool("call", { tool: "hl__elicit_password", args: {} });
 		await until(async () => ((await questions()).some((q) => q.message === "Your bank password?") ? true : undefined));
 		const result = await pending;
 		expect(result.isError).toBe(true);
-		expect(text(result)).toContain("hl__elicit_password took longer than 5 seconds");
+		expect(text(result)).toContain("hl__elicit_password was still running after 8 seconds");
 		// Before: the question stayed in the app until approvals.timeoutMs, for a call no one waited on.
 		await until(async () => ((await questions()).length === 0 ? true : undefined), 2_000);
 		await client.close();
-	}, 15_000);
+	}, 20_000);
 });
 
 describe("HTTP servers", () => {

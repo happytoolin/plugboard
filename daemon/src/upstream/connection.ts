@@ -112,6 +112,10 @@ function describe(error: unknown): string {
 	return text.length > MAX_MESSAGE ? `${text.slice(0, MAX_MESSAGE - 1)}…` : text;
 }
 
+/** Questions one call may have open at once, and ask in all; past these the server hears "cancel". */
+const MAX_OPEN_QUESTIONS = 3;
+const MAX_QUESTIONS_PER_CALL = 10;
+
 /** Longest error text from a server that reaches agents (and logs); the rest is cut. */
 export const MAX_UPSTREAM_ERROR_CHARS = 4_000;
 /** Deepest result nesting accepted: JSON.stringify (logs, traces, shaping) overflows the stack and stalls the daemon on deeper ones. */
@@ -261,7 +265,24 @@ export class UpstreamConnection {
 		const elicit = options.elicit;
 		// A question lives no longer than its call: once the call fails or times out, the user is not left answering it.
 		const callOver = new AbortController();
-		const handler: ElicitationHandler | undefined = elicit ? (request, context) => elicit(request, AbortSignal.any([context.signal, callOver.signal])) : undefined;
+		// A few questions per call reach the user; a server asking dozens gets "cancel" for the rest.
+		let open = 0;
+		let asked = 0;
+		const handler: ElicitationHandler | undefined = elicit
+			? async (request, context) => {
+					if (open >= MAX_OPEN_QUESTIONS || asked >= MAX_QUESTIONS_PER_CALL) {
+						emitEvent("plugboard.upstream.question_refused", { [PB.server]: this.name, open, asked }, "warn");
+						return { action: "cancel" };
+					}
+					open++;
+					asked++;
+					try {
+						return await elicit(request, AbortSignal.any([context.signal, callOver.signal]));
+					} finally {
+						open--;
+					}
+				}
+			: undefined;
 		if (handler) this.elicitors.add(handler);
 		let lastStatus: string | undefined;
 		const onTask = (task: Task) => {
@@ -440,6 +461,9 @@ export class UpstreamConnection {
 			} else {
 				const stderr = this.stderr.trim().split("\n").slice(-3).join(" | ");
 				// The reply's body (and stderr) only in `detail`, which the user sees and agents don't.
+				// A local server that quit while starting: say so, not just that the connection closed.
+				const exit = this.transport instanceof StdioTransport ? this.transport.exit : undefined;
+				if (exit) error = new Error(`the server exited${exit.signal ? ` (killed by ${exit.signal})` : exit.code !== null ? ` with code ${exit.code}` : ""} while starting. Its output is in the server's details, for the user.`);
 				const body = error instanceof McpHttpError && error.name !== "McpAuthRequiredError" && error.body ? `reply: ${error.body.trim().slice(0, 300)}` : undefined;
 				const detail = [body, stderr ? `stderr: ${stderr.slice(0, 300)}` : undefined].filter(Boolean).join(" · ");
 				this.setHealth({ state: "error", message: describe(withoutBody(this.name, error)), ...(detail ? { detail } : {}) });
