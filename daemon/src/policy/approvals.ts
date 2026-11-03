@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { ElicitRequestParams, ElicitResult } from "@plugboard/mcp";
 import type { CatalogTool } from "../catalog/types.ts";
 import type { ApprovalOutcome, Approver, Decision } from "./policy.ts";
 
@@ -31,8 +32,42 @@ export interface PendingApproval {
 	destructive: boolean;
 	/** False for Plugboard's own changes (adding a server, loosening a setting): those never get "always allow". */
 	permanent: boolean;
+	/** The agent whose own window was asked too (MCP elicitation); the first answer anywhere counts. */
+	askedIn?: string;
 	createdAt: number;
 	expiresAt: number;
+}
+
+/**
+ * A question an upstream server asked the user mid-call (MCP elicitation): fields to fill in (form), or
+ * a page to visit (url), such as a sign-in or a payment. It goes to the user, never to the model.
+ */
+export interface PendingQuestion {
+	id: string;
+	server: string;
+	/** The agent whose call led to it, when known. */
+	client?: string;
+	/** The tool being called, when known. */
+	toolId?: string;
+	mode: "form" | "url";
+	/** The server's words. */
+	message: string;
+	/** Form mode: a flat JSON Schema object of the fields (strings, numbers, booleans, enums). */
+	schema?: Record<string, unknown>;
+	/** URL mode: the page, and its host shown on its own so a lookalike link is easy to spot. */
+	url?: string;
+	host?: string;
+	askedIn?: string;
+	createdAt: number;
+	expiresAt: number;
+}
+
+/** Where a question came from, for the prompt. */
+export interface QuestionContext {
+	server: string;
+	client?: string;
+	toolId?: string;
+	askedIn?: string;
 }
 
 export interface BrokerOptions {
@@ -41,6 +76,8 @@ export interface BrokerOptions {
 	allowAlways: (toolId: string) => Promise<void>;
 	/** A new approval. `watched` says whether the app is listening; if not, it can be opened. */
 	onRequest?: (approval: PendingApproval, watched: boolean) => void;
+	/** A new question from an upstream server. */
+	onQuestion?: (question: PendingQuestion, watched: boolean) => void;
 }
 
 const MAX_ARGS = 6_000;
@@ -51,8 +88,17 @@ interface Entry {
 	settle: (outcome: ApprovalOutcome) => void;
 }
 
+interface QuestionEntry {
+	question: PendingQuestion;
+	settle: (result: ElicitResult) => void;
+}
+
+/** What an approval or a question is told once it is waiting: its id, for a second channel to answer. */
+export type OnPending<T> = (pending: T) => void;
+
 export class ApprovalBroker {
 	private entries = new Map<string, Entry>();
+	private questions = new Map<string, QuestionEntry>();
 	/** Changes with every new or settled approval. Starts at the clock, so a restarted daemon never repeats a version. */
 	private version = Date.now();
 	private waiters = new Set<() => void>();
@@ -62,11 +108,11 @@ export class ApprovalBroker {
 	constructor(private readonly options: BrokerOptions) {}
 
 	/** An approver for one agent request: its name and script go into the prompt. */
-	approver(context: { client: string; script?: string }): Approver {
-		return (tool, args, decision, signal) => this.request(tool, args, decision, context, signal);
+	approver(context: { client: string; script?: string; askedIn?: string }, onPending?: OnPending<PendingApproval>): Approver {
+		return (tool, args, decision, signal) => this.request(tool, args, decision, context, signal, onPending);
 	}
 
-	request(tool: CatalogTool, args: unknown, decision: Decision, context: { client: string; script?: string }, signal?: AbortSignal): Promise<ApprovalOutcome> {
+	request(tool: CatalogTool, args: unknown, decision: Decision, context: { client: string; script?: string; askedIn?: string }, signal?: AbortSignal, onPending?: OnPending<PendingApproval>): Promise<ApprovalOutcome> {
 		if (signal?.aborted) return Promise.resolve({ approved: false, detail: "the call was cancelled before anyone answered", channel: "cancelled" });
 		const timeoutMs = this.options.timeoutMs();
 		const now = Date.now();
@@ -83,6 +129,7 @@ export class ApprovalBroker {
 			...(context.script ? { script: cut(context.script, MAX_SCRIPT) } : {}),
 			destructive: tool.annotations?.destructiveHint === true,
 			permanent: decision.kind !== "manage",
+			...(context.askedIn ? { askedIn: context.askedIn } : {}),
 			createdAt: now,
 			expiresAt: now + timeoutMs,
 		};
@@ -101,14 +148,97 @@ export class ApprovalBroker {
 			this.entries.set(approval.id, { approval, settle });
 			this.changed();
 			this.options.onRequest?.(approval, this.watched());
+			onPending?.(approval);
 		});
+	}
+
+	/**
+	 * Ask the user an upstream server's question. Resolves with the answer: accept (with the form's
+	 * values), decline, or cancel. No answer in time, or the call going away, is a cancel.
+	 */
+	ask(request: ElicitRequestParams, context: QuestionContext, signal?: AbortSignal, onPending?: OnPending<PendingQuestion>): Promise<ElicitResult> {
+		if (signal?.aborted) return Promise.resolve({ action: "cancel" });
+		const timeoutMs = this.options.timeoutMs();
+		const now = Date.now();
+		const url = request.mode === "url" ? request.url : undefined;
+		const question: PendingQuestion = {
+			id: randomBytes(4).toString("hex"),
+			server: context.server,
+			...(context.client ? { client: context.client } : {}),
+			...(context.toolId ? { toolId: context.toolId } : {}),
+			mode: request.mode === "url" ? "url" : "form",
+			message: cut(request.message, MAX_ARGS),
+			...(request.mode === "url" ? {} : { schema: request.requestedSchema }),
+			...(url ? { url, host: hostOf(url) } : {}),
+			...(context.askedIn ? { askedIn: context.askedIn } : {}),
+			createdAt: now,
+			expiresAt: now + timeoutMs,
+		};
+		return new Promise((resolve) => {
+			const settle = (result: ElicitResult) => {
+				if (!this.questions.delete(question.id)) return;
+				clearTimeout(timer);
+				signal?.removeEventListener("abort", onAbort);
+				this.changed();
+				resolve(result);
+			};
+			const timer = setTimeout(() => settle({ action: "cancel" }), timeoutMs);
+			const onAbort = () => settle({ action: "cancel" });
+			signal?.addEventListener("abort", onAbort, { once: true });
+			this.questions.set(question.id, { question, settle });
+			this.changed();
+			this.options.onQuestion?.(question, this.watched());
+			onPending?.(question);
+		});
+	}
+
+	/**
+	 * Answer a waiting question. Form values are checked against its fields: only the fields it asked
+	 * for, each a string, number, boolean, or list of strings. False when it is no longer waiting.
+	 */
+	answerQuestion(id: string, result: ElicitResult): boolean {
+		const entry = this.questions.get(id);
+		if (!entry) return false;
+		if (result.action !== "accept") {
+			entry.settle({ action: result.action === "decline" ? "decline" : "cancel" });
+			return true;
+		}
+		const content = entry.question.mode === "form" ? formContent(entry.question.schema, result.content) : undefined;
+		entry.settle({ action: "accept", ...(content ? { content } : {}) });
+		return true;
+	}
+
+	/**
+	 * The agent's window was dismissed without an answer (a client that can't really show questions
+	 * may cancel at once): the request keeps waiting, now for the app and the CLI, as if never asked
+	 * there. Tells `onRequest` / `onQuestion` again so the app can be brought up.
+	 */
+	unanswered(id: string): void {
+		const entry = this.entries.get(id);
+		if (entry?.approval.askedIn) {
+			delete entry.approval.askedIn;
+			this.changed();
+			this.options.onRequest?.(entry.approval, this.watched());
+			return;
+		}
+		const question = this.questions.get(id);
+		if (question?.question.askedIn) {
+			delete question.question.askedIn;
+			this.changed();
+			this.options.onQuestion?.(question.question, this.watched());
+		}
+	}
+
+	/** Whether this approval or question is still waiting. */
+	waiting(id: string): boolean {
+		return this.entries.has(id) || this.questions.has(id);
 	}
 
 	/** Answer a waiting call. False when it is gone: answered elsewhere, timed out, or cancelled. */
 	async answer(id: string, answer: Answer, channel: string): Promise<boolean> {
 		const entry = this.entries.get(id);
 		if (!entry) return false;
-		const where = channel === "app" ? "in the Plugboard app" : channel === "cli" ? "with plug approve" : `(${channel})`;
+		const where = channel === "app" ? "in the Plugboard app" : channel === "cli" ? "with plug approve" : channel === "agent" ? "in the agent's window" : `(${channel})`;
 		entry.settle({ approved: answer !== "deny", detail: answer === "deny" ? `declined ${where}` : `approved ${where}`, channel });
 		if (answer === "always" && entry.approval.permanent) {
 			try {
@@ -124,15 +254,19 @@ export class ApprovalBroker {
 		return [...this.entries.values()].map((entry) => entry.approval).sort((a, b) => a.createdAt - b.createdAt);
 	}
 
-	snapshot(): { version: number; pending: PendingApproval[] } {
-		return { version: this.version, pending: this.list() };
+	listQuestions(): PendingQuestion[] {
+		return [...this.questions.values()].map((entry) => entry.question).sort((a, b) => a.createdAt - b.createdAt);
+	}
+
+	snapshot(): { version: number; pending: PendingApproval[]; questions: PendingQuestion[] } {
+		return { version: this.version, pending: this.list(), questions: this.listQuestions() };
 	}
 
 	/**
 	 * Long poll for the app: answers at once when `after` is not the current version, else when
 	 * something changes or `timeoutMs` passes.
 	 */
-	async wait(after: number | undefined, timeoutMs: number, signal?: AbortSignal): Promise<{ version: number; pending: PendingApproval[] }> {
+	async wait(after: number | undefined, timeoutMs: number, signal?: AbortSignal): Promise<{ version: number; pending: PendingApproval[]; questions: PendingQuestion[] }> {
 		this.watchers++;
 		try {
 			if (after !== this.version) return this.snapshot();
@@ -162,6 +296,7 @@ export class ApprovalBroker {
 	/** Deny everything still waiting, for shutdown. */
 	cancelAll(detail: string): void {
 		for (const entry of [...this.entries.values()]) entry.settle({ approved: false, detail, channel: "cancelled" });
+		for (const entry of [...this.questions.values()]) entry.settle({ action: "cancel" });
 	}
 
 	private changed(): void {
@@ -186,6 +321,30 @@ function why(tool: CatalogTool, decision: Decision): string {
 		default:
 			return decision.reason;
 	}
+}
+
+/** The host of a URL, for showing next to it; the whole URL when it doesn't parse. */
+function hostOf(url: string): string {
+	try {
+		return new URL(url).host || url;
+	} catch {
+		return url;
+	}
+}
+
+type FormValue = string | number | boolean | string[];
+
+/** Only the fields a form asked for, each of a primitive type (MCP elicitation forms are flat). */
+export function formContent(schema: Record<string, unknown> | undefined, content: unknown): Record<string, FormValue> | undefined {
+	if (!content || typeof content !== "object" || Array.isArray(content)) return undefined;
+	const properties = (schema?.properties ?? {}) as Record<string, unknown>;
+	const out: Record<string, FormValue> = {};
+	for (const [key, value] of Object.entries(content as Record<string, unknown>)) {
+		if (!(key in properties)) continue;
+		if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") out[key] = value;
+		else if (Array.isArray(value) && value.every((item) => typeof item === "string")) out[key] = value as string[];
+	}
+	return Object.keys(out).length ? out : undefined;
 }
 
 function pretty(value: unknown): string {

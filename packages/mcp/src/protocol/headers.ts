@@ -11,11 +11,14 @@ const SENTINEL = /^=\?base64\?.*\?=$/s;
 const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
 
-/** Methods whose `Mcp-Name` header mirrors `params.name` or `params.uri`. */
-const NAME_SOURCE: Record<string, "name" | "uri"> = {
+/** Methods whose `Mcp-Name` header mirrors `params.name`, `params.uri`, or (Tasks extension) `params.taskId`. */
+const NAME_SOURCE: Record<string, "name" | "uri" | "taskId"> = {
 	"tools/call": "name",
 	"prompts/get": "name",
 	"resources/read": "uri",
+	"tasks/get": "taskId",
+	"tasks/update": "taskId",
+	"tasks/cancel": "taskId",
 };
 
 /**
@@ -28,7 +31,7 @@ export function encodeHeaderValue(value: string | number | boolean): string {
 	return `=?base64?${Buffer.from(text, "utf8").toString("base64")}?=`;
 }
 
-/** `MCP-Protocol-Version`, `Mcp-Method`, and (for tools/call, prompts/get, resources/read) `Mcp-Name`. */
+/** `MCP-Protocol-Version`, `Mcp-Method`, and (for tools/call, prompts/get, resources/read, tasks/*) `Mcp-Name`. */
 export function standardHeaders(protocolVersion: string, method: string, params: unknown): Record<string, string> {
 	const headers: Record<string, string> = { "mcp-protocol-version": protocolVersion, "mcp-method": method };
 	const source = NAME_SOURCE[method];

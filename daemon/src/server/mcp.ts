@@ -1,4 +1,5 @@
-import { Server, type ServerContext } from "@modelcontextprotocol/server";
+import { inputRequired, Server, type ServerContext } from "@modelcontextprotocol/server";
+import type { ElicitRequestParams } from "@plugboard/mcp";
 import { context, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import pkg from "../../package.json" with { type: "json" };
 import {
@@ -16,12 +17,15 @@ import {
 } from "../trace/semconv.ts";
 import { extractContext, inSpan } from "../trace/telemetry.ts";
 import type { Catalog } from "../catalog/catalog.ts";
-import type { CodeRunner, Scope } from "../codemode/runner.ts";
+import type { CodeRunner, ElicitorFor, Scope } from "../codemode/runner.ts";
 import { renderPrompt } from "./events.ts";
 import { profileHides } from "../policy/policy.ts";
 import type { ExecutionLog } from "../codemode/log.ts";
 import type { PlugConfig } from "../config/types.ts";
 import type { Approver } from "../policy/policy.ts";
+import type { ApprovalBroker, PendingApproval } from "../policy/approvals.ts";
+import { type AgentRun, type AgentRuns, requestFingerprint } from "./agent-runs.ts";
+import type { UpstreamPrompts } from "./upstream-prompts.ts";
 
 /**
  * The downstream MCP server agents connect to: four tools with fixed descriptions, in a fixed
@@ -37,6 +41,7 @@ The input is raw JavaScript, run as the body of an async function in a QuickJS s
 - Output with \`text(value)\` or \`console.log(...)\`, or \`return\` a value.
 - \`store(key, value)\` and \`load(key)\` keep JSON values between scripts. This is shared scratch space, not private storage: never put secrets in it.
 - \`recipes.<name>(args)\` runs a recipe: a saved script the user approved (search finds them).
+- \`await listResources(server?)\` lists the servers' resources (documents, files, schemas) and URI templates; \`await readResource(server, uri)\` reads one.
 - Optional first line: \`// @options: {"timeout_ms": 60000, "max_output_tokens": 10000}\`. The timeout counts run time only; time waiting on tools is not counted.
 - Output too large for your context comes back as an overview (shape, list sizes, a sample), with the full value kept for 30 minutes under a result_ref. Pass it as input_ref to a new script, which reads it as \`input\`, or call \`await loadRef(ref)\` in any script, and return only the fields you need.
 
@@ -106,8 +111,15 @@ export interface ServerDeps {
 	catalog: Catalog;
 	log: ExecutionLog;
 	config: () => PlugConfig;
-	/** An approver for one request (the daemon's broker), told which agent asks and from which script. */
-	approvals?: (context: { client: string; script?: string }) => Approver;
+	/**
+	 * The daemon's approvals broker: it asks the user in the app and the CLI, and (with `runs`) in the
+	 * agent's own window when the client can show questions.
+	 */
+	broker?: ApprovalBroker;
+	/** Requests paused for an answer in the agent's window (the daemon only). */
+	runs?: AgentRuns;
+	/** The upstream servers' prompts, offered as `<server>__<prompt>` (the daemon only). */
+	upstreamPrompts?: UpstreamPrompts;
 	/** The profile this connection asked for (PLAN.md §15a); none means everything. */
 	profile?: string;
 }
@@ -226,7 +238,7 @@ function clientName(server: Server, ctx: ServerContext): string {
 
 export function createPlugboardServer(deps: ServerDeps): Server {
 	const userPrompts = () => deps.config().prompts;
-	const hasPrompts = Boolean(deps.approvals) || Object.keys(userPrompts()).length > 0;
+	const hasPrompts = Boolean(deps.broker) || Boolean(deps.upstreamPrompts) || Object.keys(userPrompts()).length > 0;
 	const server = new Server(
 		{ name: "plugboard", title: "Plugboard", version: pkg.version },
 		{ capabilities: { tools: {}, ...(hasPrompts ? { prompts: {} } : {}) }, instructions: serverInstructions(deps.config(), deps.catalog, deps.profile) },
@@ -241,13 +253,31 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 				...(prompt.description ? { description: prompt.description } : {}),
 				arguments: prompt.arguments.map((arg) => ({ name: arg.name, ...(arg.description ? { description: arg.description } : {}), required: arg.required })),
 			}));
-			return { prompts: [...(deps.approvals ? [REVIEW_PROMPT, IMPROVE_PROMPT] : []), ...own] } as never;
+			// The servers' own prompts after Plugboard's and the user's: those names win a clash.
+			const taken = new Set([...own.map((p) => p.name), REVIEW_PROMPT.name, IMPROVE_PROMPT.name]);
+			const scope = resolveProfile(deps.config(), deps.profile).scope;
+			const upstream = deps.upstreamPrompts
+				? (await deps.upstreamPrompts.list(scope?.profile))
+						.filter((offered) => !taken.has(offered.name))
+						.map(({ name, server: from, prompt }) => ({
+							name,
+							...(prompt.title ? { title: `${prompt.title} (${from})` } : {}),
+							description: `${prompt.description ?? prompt.name} (from ${from})`,
+							...(prompt.arguments ? { arguments: prompt.arguments.map((arg) => ({ name: arg.name, ...(arg.description ? { description: arg.description } : {}), ...(arg.required ? { required: true } : {}) })) } : {}),
+						}))
+				: [];
+			return { prompts: [...(deps.broker ? [REVIEW_PROMPT, IMPROVE_PROMPT] : []), ...own, ...upstream] } as never;
 		});
 		server.setRequestHandler("prompts/get", async (request) => {
 			const params = request.params as { name: string; arguments?: Record<string, string> };
 			const mine = userPrompts()[params.name];
 			if (mine) return { ...(mine.description ? { description: mine.description } : {}), messages: [{ role: "user", content: { type: "text", text: renderPrompt(mine.text, mine.arguments, params.arguments) } }] } as never;
-			if (!deps.approvals) throw new Error(`Unknown prompt ${params.name}`);
+			if (params.name !== IMPROVE_PROMPT.name && params.name !== REVIEW_PROMPT.name && deps.upstreamPrompts) {
+				const scope = resolveProfile(deps.config(), deps.profile).scope;
+				const upstream = await deps.upstreamPrompts.get(params.name, params.arguments, scope?.profile);
+				if (upstream) return upstream as never;
+			}
+			if (!deps.broker) throw new Error(`Unknown prompt ${params.name}`);
 			if (params.name === IMPROVE_PROMPT.name) {
 				return { description: IMPROVE_PROMPT.description, messages: [{ role: "user", content: { type: "text", text: improvePromptText(params.arguments?.since?.trim(), params.arguments?.tool?.trim()) } }] } as never;
 			}
@@ -283,19 +313,19 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 		inSpan("tools/list", spanFor(ctx, "tools/list"), async () => ({ tools: TOOL_DEFINITIONS.map((tool) => ({ ...tool })) as never })),
 	);
 
-	const handleToolCall = async (request: { params: { name: string; arguments?: Record<string, unknown> } }, ctx: ServerContext) => {
+	const handleToolCall = async (request: { params: { name: string; arguments?: Record<string, unknown> } }, ctx: ServerContext): Promise<ToolResult | ReturnType<typeof inputRequired>> => {
 		const { name } = request.params;
 		const args = (request.params.arguments ?? {}) as Record<string, unknown>;
-		const signal = ctx.mcpReq.signal;
 		// Read again on every call: the config can change while a connection stays open.
 		const { scope, missing } = resolveProfile(deps.config(), deps.profile);
 		if (missing) return textResult(`This connection uses the Plugboard profile "${missing}", which doesn't exist. Ask the user to add it under "profiles" in Plugboard's config, or to connect without a profile.`, true);
+		const client = clientName(server, ctx);
 		try {
 			switch (name) {
 				case "search":
 					return textResult(
 						await deps.runner.search(typeof args.query === "string" ? args.query : "", {
-							client: clientName(server, ctx),
+							client,
 							...(scope ? { scope } : {}),
 							...(typeof args.server === "string" ? { server: args.server } : {}),
 							...(typeof args.limit === "number" ? { limit: Math.min(Math.max(1, Math.floor(args.limit)), 25) } : {}),
@@ -306,21 +336,16 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 					if (ids.length === 0) return textResult("Pass tool ids from search, e.g. describe({ tools: [\"linear__list_issues\"] }).", true);
 					return textResult(deps.runner.describe(ids, scope));
 				}
-				case "execute": {
-					if (typeof args.code !== "string" || !args.code.trim()) return textResult("Pass the script as code.", true);
-					const client = clientName(server, ctx);
-					const outcome = await deps.runner.execute(args.code, {
-						client,
-						signal,
-						...(scope ? { scope } : {}),
-						...(typeof args.input_ref === "string" ? { inputRef: args.input_ref } : {}),
-						...(deps.approvals ? { approver: deps.approvals({ client, script: args.code }) } : {}),
-					});
-					const content: Content[] = [{ type: "text", text: outcome.text }, ...outcome.images.map((image) => ({ type: "image" as const, ...image }))];
-					return { content, ...(outcome.ok ? {} : { isError: true }) };
+				case "execute":
+				case "call": {
+					const { broker, runs } = deps;
+					const script = name === "execute" && typeof args.code === "string" ? args.code : undefined;
+					const window = broker && runs ? agentWindow(ctx, deps.config()) : undefined;
+					if (broker && runs && window) return await inAgentWindow({ deps, broker, runs, window, ctx, name, args, client, ...(script ? { script } : {}), ...(scope ? { scope } : {}) });
+					const asked = broker ? askers(broker, client, script) : undefined;
+					const progress = progressSender(ctx);
+					return await runTool(deps, name, args, { client, signal: ctx.mcpReq.signal, ...asked, ...(progress ? { onProgress: progress } : {}), ...(scope ? { scope } : {}) });
 				}
-				case "call":
-					return await callOne(deps, clientName(server, ctx), args, signal, scope);
 				default:
 					return textResult(`Unknown tool ${name}. Plugboard has: search, describe, execute, call.`, true);
 			}
@@ -333,7 +358,7 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 		inSpan(`tools/call ${request.params.name}`, spanFor(ctx, "tools/call", request.params.name), async (span) => {
 			const result = await handleToolCall(request as never, ctx);
 			// MCP conventions: an isError result is a failed call with error.type "tool_error".
-			if (result.isError) {
+			if ("isError" in result && result.isError) {
 				span.setStatus({ code: SpanStatusCode.ERROR, message: "tool returned isError" });
 				span.setAttribute(ATTR_ERROR_TYPE, "tool_error");
 			}
@@ -344,7 +369,40 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 	return server;
 }
 
-async function callOne(deps: ServerDeps, client: string, args: Record<string, unknown>, signal: AbortSignal, scope?: Scope) {
+type ToolResult = { content: Content[]; structuredContent?: unknown; isError?: boolean };
+
+interface RunToolOptions {
+	client: string;
+	signal: AbortSignal;
+	scope?: Scope;
+	approver?: Approver;
+	elicit?: ElicitorFor;
+	onProgress?: (done: number, message: string) => void;
+}
+
+/** The work of execute or call, whoever asks the user along the way. */
+async function runTool(deps: ServerDeps, name: string, args: Record<string, unknown>, options: RunToolOptions): Promise<ToolResult> {
+	try {
+		if (name === "call") return await callOne(deps, args, options);
+		if (typeof args.code !== "string" || !args.code.trim()) return textResult("Pass the script as code.", true);
+		const outcome = await deps.runner.execute(args.code, {
+			client: options.client,
+			signal: options.signal,
+			...(options.scope ? { scope: options.scope } : {}),
+			...(typeof args.input_ref === "string" ? { inputRef: args.input_ref } : {}),
+			...(options.approver ? { approver: options.approver } : {}),
+			...(options.elicit ? { elicit: options.elicit } : {}),
+			...(options.onProgress ? { onProgress: options.onProgress } : {}),
+		});
+		const content: Content[] = [{ type: "text", text: outcome.text }, ...outcome.images.map((image) => ({ type: "image" as const, ...image }))];
+		return { content, ...(outcome.ok ? {} : { isError: true }) };
+	} catch (error) {
+		return textResult(error instanceof Error ? error.message : String(error), true);
+	}
+}
+
+async function callOne(deps: ServerDeps, args: Record<string, unknown>, options: RunToolOptions): Promise<ToolResult> {
+	const { client, signal, scope } = options;
 	const id = typeof args.tool === "string" ? args.tool : "";
 	const tool = deps.runner.visibleTool(id, scope);
 	if (!tool) {
@@ -358,11 +416,181 @@ async function callOne(deps: ServerDeps, client: string, args: Record<string, un
 	}
 	const toolArgs = typeof args.args === "object" && args.args !== null && !Array.isArray(args.args) ? (args.args as Record<string, unknown>) : {};
 	// Shaped for the model's context (views, overviews of large results) and logged by the runner.
-	const approver = deps.approvals?.({ client });
-	const result = await deps.runner.callForAgent(tool, toolArgs, { client, signal, ...(approver ? { approver } : {}), ...(scope ? { scope } : {}) });
+	const result = await deps.runner.callForAgent(tool, toolArgs, {
+		client,
+		signal,
+		...(options.approver ? { approver: options.approver } : {}),
+		...(options.elicit ? { elicit: options.elicit } : {}),
+		...(scope ? { scope } : {}),
+	});
 	return {
 		content: result.content as never,
 		...(result.structuredContent !== undefined ? { structuredContent: result.structuredContent as never } : {}),
 		...(result.isError ? { isError: true } : {}),
 	};
+}
+
+/** What the agent's client can show the user (MCP elicitation), on a 2026-07-28 request. */
+interface AgentWindow {
+	form: boolean;
+	url: boolean;
+}
+
+/**
+ * Whether this request can ask the user in the agent's own window. Only 2026-07-28 requests: their
+ * client answers `input_required` and retries. A 2025 request over HTTP can't be asked mid-call here
+ * (the daemon serves those statelessly); `plug mcp` upgrades its 2025 clients' calls to 2026 for this.
+ */
+function agentWindow(ctx: ServerContext, config: PlugConfig): AgentWindow | undefined {
+	if (config.approvals.channel !== "auto" && config.approvals.channel !== "client") return undefined;
+	const envelope = ctx.mcpReq.envelope as Record<string, unknown> | undefined;
+	const capabilities = envelope?.["io.modelcontextprotocol/clientCapabilities"] as { elicitation?: unknown } | undefined;
+	const elicitation = capabilities?.elicitation;
+	if (!elicitation || typeof elicitation !== "object") return undefined;
+	const modes = Object.keys(elicitation);
+	// An empty object is form support (the 2025-06-18 shape).
+	const form = modes.length === 0 || modes.includes("form");
+	const url = modes.includes("url");
+	return form || url ? { form, url } : undefined;
+}
+
+/** Sends `notifications/progress` for this request, when the client asked for progress. */
+function progressSender(ctx: ServerContext): ((done: number, message: string) => void) | undefined {
+	const token = (ctx.mcpReq._meta as { progressToken?: unknown } | undefined)?.progressToken;
+	if (typeof token !== "string" && typeof token !== "number") return undefined;
+	return (progress, message) => {
+		void ctx.mcpReq.notify({ method: "notifications/progress", params: { progressToken: token, progress, message } }).catch(() => undefined);
+	};
+}
+
+/**
+ * Who answers for one agent request: the broker (the app and the CLI), and, given a paused run, the
+ * agent's own window as well. The first answer anywhere counts; the others are dropped.
+ */
+function askers(broker: ApprovalBroker, client: string, script: string | undefined, run?: AgentRun<ToolResult>, window?: AgentWindow): { approver: Approver; elicit: ElicitorFor } {
+	const approver: Approver = async (tool, args, decision, signal) => {
+		const inWindow = run && window?.form;
+		let key: string | undefined;
+		const outcome = await broker.request(
+			tool,
+			args,
+			decision,
+			{ client, ...(script ? { script } : {}), ...(inWindow ? { askedIn: client } : {}) },
+			signal,
+			inWindow
+				? (approval) => {
+						key = `approve-${approval.id}`;
+						run.ask({
+							key,
+							request: approvalForm(approval),
+							// Accept runs it once and Decline blocks it; dismissing leaves it to the app and the CLI.
+							answer: (result) => (result.action === "cancel" ? broker.unanswered(approval.id) : void broker.answer(approval.id, result.action === "accept" ? "once" : "deny", "agent")),
+						});
+					}
+				: undefined,
+		);
+		if (key) run?.drop(key);
+		return outcome;
+	};
+	const elicit: ElicitorFor = (tool) => async (request, signal) => {
+		const relay = run && (request.mode === "url" ? window?.url : window?.form);
+		let key: string | undefined;
+		const result = await broker.ask(
+			request,
+			{ server: tool.server, client, toolId: tool.id, ...(relay ? { askedIn: client } : {}) },
+			signal,
+			relay
+				? (question) => {
+						key = `ask-${question.id}`;
+						run.ask({
+							key,
+							request: relabel(request, tool.server),
+							answer: (answer) => (answer.action === "cancel" ? broker.unanswered(question.id) : void broker.answerQuestion(question.id, answer)),
+						});
+					}
+				: undefined,
+		);
+		if (key) run?.drop(key);
+		return result;
+	};
+	return { approver, elicit };
+}
+
+const MAX_FORM_ARGS = 1_500;
+
+/** The approval as a confirmation in the agent's window: Accept runs the call once, Decline blocks it. */
+function approvalForm(approval: PendingApproval): ElicitRequestParams {
+	const args = approval.args.length > MAX_FORM_ARGS ? `${approval.args.slice(0, MAX_FORM_ARGS)}\n…` : approval.args;
+	return {
+		message: [
+			`Plugboard: allow ${approval.client} to run ${approval.toolId}${approval.title ? ` (${approval.title})` : ""}?`,
+			approval.why,
+			"",
+			`Arguments:\n${args}`,
+			"",
+			"Accept runs it once. Decline blocks it.",
+		].join("\n"),
+		requestedSchema: { type: "object", properties: {} },
+	};
+}
+
+/** An upstream server's question, passed on with the server named. 2026 URL questions carry no id. */
+function relabel(request: ElicitRequestParams, server: string): ElicitRequestParams {
+	const message = `${server} asks: ${request.message}`;
+	if (request.mode === "url") return { mode: "url", message, url: request.url };
+	return { ...(request.mode ? { mode: request.mode } : {}), message, requestedSchema: request.requestedSchema };
+}
+
+/**
+ * execute or call for a client that can ask the user itself (MRTR, PLAN.md §9). The work starts in a
+ * paused run; when it needs an answer, the client gets `input_required` with the questions and the
+ * run's token as `requestState`, and its retry brings the answers. The same work goes on throughout:
+ * a script never runs twice.
+ */
+async function inAgentWindow(input: {
+	deps: ServerDeps;
+	broker: ApprovalBroker;
+	runs: AgentRuns;
+	window: AgentWindow;
+	ctx: ServerContext;
+	name: string;
+	args: Record<string, unknown>;
+	client: string;
+	script?: string;
+	scope?: Scope;
+}): Promise<ToolResult | ReturnType<typeof inputRequired>> {
+	const { deps, broker, runs, window, ctx, name, args, client, script, scope } = input;
+	const fingerprint = requestFingerprint(client, name, args);
+	const state = ctx.mcpReq.requestState<unknown>();
+	let run: AgentRun<ToolResult>;
+	if (state !== undefined) {
+		const found = typeof state === "string" ? runs.resume<ToolResult>(state, fingerprint) : undefined;
+		if (!found) {
+			return textResult("This request was paused for an answer that Plugboard no longer has (it expired, or Plugboard restarted). Nothing ran again. Run it again if it is still needed.", true);
+		}
+		run = found;
+		run.answer(ctx.mcpReq.inputResponses);
+	} else {
+		run = runs.start<ToolResult>(fingerprint, (self) =>
+			runTool(deps, name, args, { client, signal: self.controller.signal, ...askers(broker, client, script, self, window), onProgress: (done, message) => self.progress?.(done, message), ...(scope ? { scope } : {}) }),
+		);
+	}
+	run.progress = progressSender(ctx);
+	const cancel = () => run.controller.abort(new Error("cancelled by the agent"));
+	ctx.mcpReq.signal.addEventListener("abort", cancel, { once: true });
+	try {
+		const step = await run.next(ctx.mcpReq.signal);
+		trace.getActiveSpan()?.setAttributes({ [PB.inputRound]: run.rounds, [PB.inputAsked]: "asks" in step ? step.asks.length : 0 });
+		if ("done" in step) {
+			runs.delivered(run as AgentRun<unknown>);
+			return step.done;
+		}
+		return inputRequired({
+			inputRequests: Object.fromEntries(step.asks.map((ask) => [ask.key, { method: "elicitation/create", params: ask.request }])) as never,
+			requestState: run.token,
+		});
+	} finally {
+		ctx.mcpReq.signal.removeEventListener("abort", cancel);
+		run.progress = undefined;
+	}
 }

@@ -89,3 +89,50 @@ describe("approvals broker", () => {
 		await call;
 	});
 });
+
+describe("questions from upstream servers", () => {
+	const form = { message: "Pay $5?", requestedSchema: { type: "object", properties: { ok: { type: "boolean" }, note: { type: "string" } } } };
+
+	it("holds a question until the user answers, keeping only the fields it asked for", async () => {
+		const { b } = broker();
+		let pendingId = "";
+		const answer = b.ask(form, { server: "shop", client: "claude-code", toolId: "shop__buy" }, undefined, (question) => (pendingId = question.id));
+		const [question] = b.snapshot().questions;
+		expect(question).toMatchObject({ id: pendingId, server: "shop", client: "claude-code", toolId: "shop__buy", mode: "form", message: "Pay $5?" });
+		expect(b.answerQuestion(pendingId, { action: "accept", content: { ok: true, sneaky: "x", note: ["a"] } })).toBe(true);
+		expect(await answer).toEqual({ action: "accept", content: { ok: true, note: ["a"] } });
+		expect(b.snapshot().questions).toEqual([]);
+		expect(b.answerQuestion(pendingId, { action: "decline" })).toBe(false);
+	});
+
+	it("shows a link's host on its own, and cancels on timeout or when the call goes away", async () => {
+		const { b } = broker(30);
+		const timedOut = b.ask({ mode: "url", message: "Sign in", url: "https://login.example.com/path?x=1" }, { server: "crm" });
+		expect(b.snapshot().questions[0]).toMatchObject({ mode: "url", host: "login.example.com", url: "https://login.example.com/path?x=1" });
+		expect(await timedOut).toEqual({ action: "cancel" });
+		const controller = new AbortController();
+		const gone = broker().b.ask(form, { server: "shop" }, controller.signal);
+		controller.abort();
+		expect(await gone).toEqual({ action: "cancel" });
+	});
+
+	it("records the agent window it was also asked in", async () => {
+		const { b } = broker();
+		void b.ask(form, { server: "shop", askedIn: "codex" });
+		expect(b.snapshot().questions[0]?.askedIn).toBe("codex");
+		b.cancelAll("stopping");
+		expect(b.snapshot().questions).toEqual([]);
+	});
+});
+
+describe("plug answer's form values", () => {
+	it("types values by the form's fields and asks for required ones", async () => {
+		const { formValues } = await import("../src/cli/approvals.ts");
+		const schema = { type: "object", properties: { ok: { type: "boolean" }, count: { type: "integer" }, tags: { type: "array" }, note: { type: "string" } }, required: ["ok"] };
+		expect(formValues(schema, ["ok=yes", "count=3", "tags=a, b", "note=x=y"])).toEqual({ ok: true, count: 3, tags: ["a", "b"], note: "x=y" });
+		expect(() => formValues(schema, ["count=3"])).toThrow("Fill in ok");
+		expect(() => formValues(schema, ["ok=maybe"])).toThrow("true or false");
+		expect(() => formValues(schema, ["ok=true", "count=1.5"])).toThrow("whole number");
+		expect(() => formValues(schema, ["ok=true", "nope=1"])).toThrow('no field "nope"');
+	});
+});

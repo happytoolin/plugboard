@@ -351,7 +351,7 @@ describe("approvals", () => {
 	it("lists waiting calls in the CLI, and only approves from a terminal", async () => {
 		const listed = await plug("approvals", "--json");
 		expect(listed.err).toBe("");
-		expect(JSON.parse(listed.out)).toEqual({ pending: [] });
+		expect(JSON.parse(listed.out)).toEqual({ pending: [], questions: [] });
 		const approve = await plug("approve", "deadbeef");
 		expect(approve.code).not.toBe(0);
 		expect(approve.err).toContain("terminal");

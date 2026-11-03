@@ -129,6 +129,35 @@ export interface ResourceTemplate {
 	_meta?: Record<string, unknown>;
 }
 
+/** A prompt template a server offers in `prompts/list`. */
+export interface Prompt {
+	name: string;
+	title?: string;
+	description?: string;
+	arguments?: PromptArgument[];
+	icons?: Icon[];
+	_meta?: Record<string, unknown>;
+}
+
+export interface PromptArgument {
+	name: string;
+	title?: string;
+	description?: string;
+	required?: boolean;
+}
+
+export interface PromptMessage {
+	role: "user" | "assistant";
+	/** A content block: text, image, audio, resource link, or embedded resource. */
+	content: Record<string, unknown> & { type: string };
+}
+
+export interface GetPromptResult {
+	description?: string;
+	messages: PromptMessage[];
+	_meta?: Record<string, unknown>;
+}
+
 export interface ListResourcesResult {
 	resources: Resource[];
 	nextCursor?: string;

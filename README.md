@@ -38,10 +38,12 @@ app/build.sh --install   # builds, signs ad hoc, installs ~/Applications/Plugboa
 
 The icon (`app/AppIcon.icon`) opens in Icon Composer. Building it needs Xcode's `actool`.
 
+- **Overview:** the first page. What needs you (requests waiting, servers that need a sign-in or a
+  secret), then the last 24 hours in four cards: runs, failed calls, the slowest tool, and agents.
+  A card opens Activity showing what it counts.
 - **Servers:** each with its own icon, status, and a Sign In or Set Secret button; add a server
   by URL, command, or pasted JSON; import the ones your agents already use.
-- **Activity:** the last 24 hours in four cards (runs, failed calls, the slowest tool, agents),
-  filters by agent, server, or failures, and a timeline grouped by day and agent session, with
+- **Activity:** filters by agent, server, or failures, and a timeline grouped by day and agent session, with
   runs that repeat the same calls folded together. A run opens beside the list with its trace, after
   Datadog's and Jaeger's trace views:
   - three views: a waterfall (spans as a tree with bars on one time axis, the critical path drawn
@@ -294,6 +296,10 @@ When a call needs your answer (a tool that changes data, a tool on a server you 
 that isn't labeled read-only, or a rule set to `ask`), the agent's call waits and Plugboard asks
 you:
 
+- **The agent's own window**, when its client can show questions (MCP elicitation): a 2026-07-28
+  client gets the question and sends the call again with your answer, while the script waits in the
+  daemon; `plug mcp` does the same for 2025 clients. **Accept** runs the call once; **Decline**
+  blocks it. Set `approvals.channel` to `"app"` or `"cli"` to keep questions out of agents' windows.
 - **The Mac app** shows a panel with the agent, the tool, why it asks, the arguments, and the
   script that made the call: **Allow Once**, **Always Allow** (saves a rule for that tool), or
   **Deny**. A notification appears too, and the menu bar icon becomes a raised hand.
@@ -305,7 +311,23 @@ and the agent is told so. Agents never get a way to approve: they only hear whet
 ahead. An agent that can run any shell command as you can also edit Plugboard's config, so keep
 your agent's own permission prompts on for shell commands.
 
-- **Shortcuts:** ⌘1–⌘4 for Servers, Activity, Agents, and Discover; ⌘N adds a server, ⇧⌘I
+**Questions from servers.** A server can ask you something during a call: a short form (confirm a
+payment, pick a project) or a link to visit (a sign-in). It goes to the agent's window when its
+client can show it, and to the app's panel and `plug approvals` either way; `plug answer <id>
+[field=value…]` fills in a form, opens a link, or says no with `--decline`. Questions go to you,
+never to the model, and links are shown with their host so a lookalike stands out.
+
+**Long calls, live tool lists, resources, and prompts.**
+- A long `execute` tells the agent how far it got (MCP progress: "3 calls done; last: …").
+- A server that runs a slow call as a task (the 2026-07-28 Tasks extension) is followed until the
+  result is ready; cancelling the call cancels the task.
+- A server that says its tools changed is reloaded at once, not at the next check.
+- Scripts read servers' resources with `await listResources(server?)` and
+  `await readResource(server, uri)`.
+- Servers' own prompts appear as Plugboard's, named `<server>__<prompt>` (in Claude Code:
+  `/mcp__plugboard__linear__triage`).
+
+- **Shortcuts:** ⌘1–⌘5 for Overview, Servers, Activity, Agents, and Discover; ⌘N adds a server, ⇧⌘I
   imports, ⌘R refreshes. The window reopens on the page you left it on. Back and Forward (⌘[ and ⌘]) retrace the pages and server pages you visited, as in System Settings.
 - **Links:** `plugboard://servers/<name>`, `plugboard://activity/<run id>`, `plugboard://agents`,
   `plugboard://discover?q=<search>`, `plugboard://approvals`, `plugboard://settings`. A run's

@@ -121,7 +121,7 @@ export async function callCommand(ctx: Context, argv: string[]): Promise<number>
 		return outcome.ok ? 0 : 1;
 	}
 	try {
-		const result = await runner.invoke(tool, toolArgs, timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined);
+		const result = await runner.invoke(tool, toolArgs, timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {});
 		emit(ctx, () => renderResult(result), result);
 		return result.isError ? 1 : 0;
 	} catch (error) {

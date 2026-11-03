@@ -83,4 +83,10 @@ export const PB = {
 	toolsChanged: "plugboard.catalog.changed",
 	toolCount: "plugboard.catalog.tools",
 	command: "plugboard.cli.command",
+	/** A call the upstream server ran as a task (Tasks extension): its id, and each status it reported. */
+	taskId: "plugboard.task.id",
+	taskStatus: "plugboard.task.status",
+	/** An agent request paused for the user's answer in the agent's own window (MRTR rounds). */
+	inputRound: "plugboard.input.round",
+	inputAsked: "plugboard.input.asked",
 } as const;

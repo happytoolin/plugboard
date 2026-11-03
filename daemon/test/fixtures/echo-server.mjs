@@ -1,12 +1,22 @@
 // stdio MCP fixture for daemon tests. argv[2]: "legacy" (initialize) or "modern" (server/discover).
 // Tools: echo_echo (text; its name repeats the server name on purpose), add (structured result), fail (isError).
 // ECHO_META_LOG=path: append each tools/call _meta as a JSON line (trace propagation tests).
+// argv[3] "extras" adds, for the live tests:
+// - grow: adds a tool named by its "name" argument and announces it (tools/list_changed: pushed in the
+//   legacy era, on the open subscriptions/listen stream in the modern era).
+// - confirm: asks the user "Pay $5?" (elicitation: a server request in the legacy era, input_required in
+//   the modern era) and says what came back.
+// - slow: in the modern era, runs as a task when the request declares the Tasks extension (two polls
+//   of "working", then the result); otherwise answers at once.
+// - resources (notes://a, notes://b) and a prompt (greet).
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const era = process.argv[2] ?? "legacy";
+const extras = process.argv[3] === "extras";
 // A 1×1 PNG: the server's icon, as MCP 2025-11-25 servers send in serverInfo.
 const ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const TASKS = "io.modelcontextprotocol/tasks";
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const complete = (result) => (era === "modern" ? { resultType: "complete", ...result } : result);
 const tools = [
@@ -20,26 +30,108 @@ const tools = [
 	},
 	{ name: "fail", description: "Always fails.", inputSchema: { type: "object" } },
 ];
+if (extras) {
+	tools.push(
+		{ name: "grow", description: "Add a tool and announce the change.", inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } },
+		{ name: "confirm", description: "Ask the user to confirm a payment.", inputSchema: { type: "object" } },
+		{ name: "slow", description: "A long job (a task when the client takes tasks).", inputSchema: { type: "object" } },
+	);
+}
+const capabilities = extras ? { tools: { listChanged: true }, resources: {}, prompts: {}, ...(era === "modern" ? { extensions: { [TASKS]: {} } } : {}) } : { tools: {} };
+const QUESTION = { message: "Pay $5?", requestedSchema: { type: "object", properties: { ok: { type: "boolean", title: "Pay" } }, required: ["ok"] } };
+const said = (answer) => `answer: ${answer?.action ?? "none"}${answer?.content ? ` ${JSON.stringify(answer.content)}` : ""}`;
+
+// Open subscriptions/listen requests (modern): their ids, for the change notices.
+const listeners = new Set();
+const announce = () => {
+	if (era === "legacy") return send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+	for (const id of listeners) send({ jsonrpc: "2.0", method: "notifications/tools/list_changed", params: { _meta: { "io.modelcontextprotocol/subscriptionId": id } } });
+};
+// Requests this server sent the client (legacy elicitation), waiting for the reply.
+const waiting = new Map();
+let nextId = 1;
+const ask = (params) =>
+	new Promise((resolve) => {
+		const id = `srv-${nextId++}`;
+		waiting.set(id, resolve);
+		send({ jsonrpc: "2.0", id, method: "elicitation/create", params });
+	});
+// Tasks (modern): id → polls left before it completes.
+const tasks = new Map();
+const task = (taskId, status, extra = {}) => ({ taskId, status, createdAt: new Date(0).toISOString(), lastUpdatedAt: new Date().toISOString(), ttlMs: 60_000, pollIntervalMs: 50, ...extra });
 
 for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
 	const message = JSON.parse(line);
 	if (!("id" in message)) continue;
+	if (!("method" in message)) {
+		waiting.get(message.id)?.(message.result);
+		waiting.delete(message.id);
+		continue;
+	}
 	const { id, method, params } = message;
 	if (method === "tools/call" && process.env.ECHO_META_LOG) appendFileSync(process.env.ECHO_META_LOG, `${JSON.stringify(params._meta ?? {})}\n`);
 	const reply = (result) => send({ jsonrpc: "2.0", id, result: complete(result) });
+	const text = (value) => reply({ content: [{ type: "text", text: value }] });
 	if (method === "server/discover" && era === "modern") {
-		reply({ supportedVersions: ["2026-07-28"], capabilities: { tools: {} }, _meta: { "io.modelcontextprotocol/serverInfo": { name: "echo", version: "1", icons: [{ src: ICON, mimeType: "image/png", sizes: ["1x1"] }] } } });
+		reply({ supportedVersions: ["2026-07-28"], capabilities, _meta: { "io.modelcontextprotocol/serverInfo": { name: "echo", version: "1", icons: [{ src: ICON, mimeType: "image/png", sizes: ["1x1"] }] } } });
 	} else if (method === "initialize" && era === "legacy") {
-		reply({ protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "echo", version: "1", icons: [{ src: ICON, mimeType: "image/png", sizes: ["1x1"] }] } });
+		reply({ protocolVersion: "2025-11-25", capabilities, serverInfo: { name: "echo", version: "1", icons: [{ src: ICON, mimeType: "image/png", sizes: ["1x1"] }] } });
+	} else if (method === "subscriptions/listen" && era === "modern") {
+		// Stays open: no response until the client goes away.
+		listeners.add(id);
+		send({ jsonrpc: "2.0", method: "notifications/subscriptions/acknowledged", params: { notifications: params.notifications, _meta: { "io.modelcontextprotocol/subscriptionId": id } } });
 	} else if (method === "tools/list") {
 		reply({ tools, ...(era === "modern" ? { ttlMs: 60000, cacheScope: "public" } : {}) });
 	} else if (method === "tools/call" && params.name === "echo_echo") {
-		reply({ content: [{ type: "text", text: `echo: ${params.arguments.text}` }] });
+		text(`echo: ${params.arguments.text}`);
 	} else if (method === "tools/call" && params.name === "add") {
 		const sum = params.arguments.a + params.arguments.b;
 		reply({ content: [{ type: "text", text: String(sum) }], structuredContent: { sum } });
 	} else if (method === "tools/call" && params.name === "fail") {
 		reply({ content: [{ type: "text", text: "it failed" }], isError: true });
+	} else if (method === "tools/call" && params.name === "grow") {
+		tools.push({ name: params.arguments.name, description: "A tool added at run time.", inputSchema: { type: "object" } });
+		text(`added ${params.arguments.name}`);
+		announce();
+	} else if (method === "tools/call" && params.name === "confirm") {
+		if (era === "legacy") {
+			// Answered later, when the client replies; other messages keep flowing meanwhile.
+			void ask(QUESTION).then((answer) => text(said(answer)));
+		} else if (params.inputResponses?.pay) {
+			text(said(params.inputResponses.pay));
+		} else {
+			send({ jsonrpc: "2.0", id, result: { resultType: "input_required", inputRequests: { pay: { method: "elicitation/create", params: QUESTION } }, requestState: "confirm-1" } });
+		}
+	} else if (method === "tools/call" && params.name === "slow") {
+		const declared = params._meta?.["io.modelcontextprotocol/clientCapabilities"]?.extensions?.[TASKS];
+		if (era === "modern" && declared) {
+			const taskId = `t${nextId++}`;
+			tasks.set(taskId, 2);
+			send({ jsonrpc: "2.0", id, result: { resultType: "task", ...task(taskId, "working", { statusMessage: "started" }) } });
+		} else {
+			text("slow: done at once");
+		}
+	} else if (method === "tasks/get" && tasks.has(params.taskId)) {
+		const left = tasks.get(params.taskId);
+		if (left > 0) {
+			tasks.set(params.taskId, left - 1);
+			reply(task(params.taskId, "working", { statusMessage: `${left} to go` }));
+		} else {
+			reply(task(params.taskId, "completed", { result: { content: [{ type: "text", text: "slow: done as a task" }] } }));
+		}
+	} else if (method === "tasks/cancel" && tasks.has(params.taskId)) {
+		tasks.delete(params.taskId);
+		reply({});
+	} else if (method === "resources/list" && extras) {
+		reply({ resources: [{ uri: "notes://a", name: "a", mimeType: "text/plain" }, { uri: "notes://b", name: "b", description: "The second note" }] });
+	} else if (method === "resources/templates/list" && extras) {
+		reply({ resourceTemplates: [{ uriTemplate: "notes://{name}", name: "note" }] });
+	} else if (method === "resources/read" && extras) {
+		reply({ contents: [{ uri: params.uri, mimeType: "text/plain", text: `contents of ${params.uri}` }] });
+	} else if (method === "prompts/list" && extras) {
+		reply({ prompts: [{ name: "greet", description: "Greet someone.", arguments: [{ name: "who", required: true }] }] });
+	} else if (method === "prompts/get" && extras && params.name === "greet") {
+		reply({ description: "Greet someone.", messages: [{ role: "user", content: { type: "text", text: `Say hello to ${params.arguments?.who ?? "nobody"}.` } }] });
 	} else {
 		send({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });
 	}

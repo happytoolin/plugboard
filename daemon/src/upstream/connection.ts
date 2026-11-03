@@ -1,14 +1,25 @@
 import {
 	type CallToolResult,
+	type ElicitationHandler,
+	JSON_RPC_ERROR_CODES,
+	McpError,
+	type ElicitRequestParams,
+	type ElicitResult,
+	type GetPromptResult,
 	type Implementation,
 	McpAuthRequiredError,
 	McpClient,
 	McpProbeClosedError,
 	type McpTransport,
 	type NegotiationMode,
+	type Prompt,
 	type ProtocolEra,
+	type ReadResourceResult,
+	type Resource,
+	type ResourceTemplate,
 	StdioTransport,
 	StreamableHttpTransport,
+	type Task,
 	type Tool,
 } from "@plugboard/mcp";
 import { adaptOAuthProvider, McpOAuthAuthorizationRequiredError, McpOAuthProvider } from "@plugboard/mcp/oauth";
@@ -43,6 +54,13 @@ export interface ConnectionDeps {
 	/** OAuth redirect URI registered for this daemon: http://127.0.0.1:<port>/oauth/callback. */
 	oauthRedirectUrl: string;
 	onHealth?: (server: string, health: Health) => void;
+	/**
+	 * Who answers a server's question (MCP elicitation) that no agent call can take: the daemon's
+	 * approvals broker. Without it the connection declares no elicitation, and servers don't ask.
+	 */
+	elicit?: (server: string, request: ElicitRequestParams, signal: AbortSignal) => Promise<ElicitResult>;
+	/** The server said a list changed (tools, prompts, or resources), so a cached copy is stale. */
+	onListChanged?: (server: string, list: ListKind) => void;
 	/** How long a failed connect blocks new attempts. Default 60 s. */
 	failureBackoffMs?: number;
 	requestTimeoutMs?: number;
@@ -69,6 +87,20 @@ export class UpstreamUnavailableError extends Error {
 	}
 }
 
+export type ListKind = "tools" | "prompts" | "resources";
+
+/** Answers one server question (MCP elicitation) for the call that caused it. */
+export type Elicitor = (request: ElicitRequestParams, signal: AbortSignal) => Promise<ElicitResult>;
+
+const LIST_NOTIFICATIONS: Record<ListKind, string> = {
+	tools: "notifications/tools/list_changed",
+	prompts: "notifications/prompts/list_changed",
+	resources: "notifications/resources/list_changed",
+};
+
+/** How long to wait before listening again after a subscription stream ends: doubles up to a minute. */
+const LISTEN_RETRY_MS = [1_000, 2_000, 5_000, 15_000, 60_000];
+
 export const CLIENT_INFO = { name: "Plugboard", version: pkg.version };
 const MAX_MESSAGE = 300;
 
@@ -93,6 +125,11 @@ export class UpstreamConnection {
 	private healthValue: Health;
 	/** Changes on every (re)connect, so traces show which connection served a call. */
 	private connectionIdValue: string | undefined;
+	/** The open `subscriptions/listen` stream (modern servers), closed with the connection. */
+	private subscription: { close(): void } | undefined;
+	private listenTimer: ReturnType<typeof setTimeout> | undefined;
+	/** Question handlers of the calls in flight: a 2025 server's `elicitation/create` goes to the only one. */
+	private elicitors = new Set<ElicitationHandler>();
 
 	constructor(
 		readonly name: string,
@@ -151,21 +188,87 @@ export class UpstreamConnection {
 		});
 	}
 
-	/** Never retried: a call that failed midway may already have had side effects. */
-	async callTool(name: string, args: Record<string, unknown>, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<CallToolResult> {
+	/**
+	 * Never retried: a call that failed midway may already have had side effects. `elicit` answers the
+	 * server's questions during this call; a call the server runs as a task is followed to its result.
+	 */
+	async callTool(name: string, args: Record<string, unknown>, options: { signal?: AbortSignal; timeoutMs?: number; elicit?: Elicitor } = {}): Promise<CallToolResult> {
 		const client = await this.client();
 		this.touch();
-		activeSpan()?.setAttributes({ [PB.connectionId]: this.connectionIdValue ?? "", [PB.era]: client.era ?? "", [ATTR_MCP_PROTOCOL_VERSION]: client.protocolVersion ?? "" });
+		const span = activeSpan();
+		span?.setAttributes({ [PB.connectionId]: this.connectionIdValue ?? "", [PB.era]: client.era ?? "", [ATTR_MCP_PROTOCOL_VERSION]: client.protocolVersion ?? "" });
+		const elicit = options.elicit;
+		const handler: ElicitationHandler | undefined = elicit ? (request, context) => elicit(request, context.signal) : undefined;
+		if (handler) this.elicitors.add(handler);
+		let lastStatus: string | undefined;
+		const onTask = (task: Task) => {
+			// A long call (a task): each status change shows on the call's span, and keeps a stdio server awake.
+			this.touch();
+			if (task.status === lastStatus) return;
+			if (lastStatus === undefined) span?.setAttribute(PB.taskId, task.taskId);
+			lastStatus = task.status;
+			span?.addEvent("task", { [PB.taskId]: task.taskId, [PB.taskStatus]: task.status, ...(task.statusMessage ? { message: task.statusMessage.slice(0, 300) } : {}) });
+		};
 		try {
 			// The caller span (the runner's tools/call) continues on the upstream server: _meta.traceparent.
-			return await client.callTool(name, args, { ...options, meta: injectContext() });
+			return await client.callTool(name, args, {
+				...(options.signal ? { signal: options.signal } : {}),
+				...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+				...(handler ? { onElicitation: handler } : {}),
+				onTask,
+				meta: injectContext(),
+			});
 		} finally {
+			if (handler) this.elicitors.delete(handler);
 			this.touch();
 		}
 	}
 
+	/** The server's resources (every page), or none when it offers no resources. */
+	async listResources(): Promise<{ resources: Resource[]; templates: ResourceTemplate[] }> {
+		return this.traced("resources/list", async (client) => {
+			if (!client.serverCapabilities?.resources) return { resources: [], templates: [] };
+			const [resources, templates] = await Promise.all([client.listResources({ meta: injectContext() }), client.listResourceTemplates({ meta: injectContext() }).catch(() => [])]);
+			return { resources, templates };
+		});
+	}
+
+	async readResource(uri: string, options: { signal?: AbortSignal; elicit?: Elicitor } = {}): Promise<ReadResourceResult> {
+		return this.traced("resources/read", (client) => {
+			const elicit = options.elicit;
+			return client.readResource(uri, { ...(options.signal ? { signal: options.signal } : {}), ...(elicit ? { onElicitation: (request, context) => elicit(request, context.signal) } : {}), meta: injectContext() });
+		});
+	}
+
+	/** The server's prompts, or none when it offers no prompts. */
+	async listPrompts(): Promise<Prompt[]> {
+		return this.traced("prompts/list", (client) => (client.serverCapabilities?.prompts ? client.listPrompts({ meta: injectContext() }) : Promise.resolve([])));
+	}
+
+	async getPrompt(name: string, args: Record<string, string> | undefined, options: { signal?: AbortSignal; elicit?: Elicitor } = {}): Promise<GetPromptResult> {
+		return this.traced("prompts/get", (client) => {
+			const elicit = options.elicit;
+			return client.getPrompt(name, args, { ...(options.signal ? { signal: options.signal } : {}), ...(elicit ? { onElicitation: (request, context) => elicit(request, context.signal) } : {}), meta: injectContext() });
+		});
+	}
+
+	/** One request to the server as a client span, connecting first if needed. */
+	private traced<T>(method: string, run: (client: McpClient) => Promise<T>): Promise<T> {
+		return inSpan(method, { kind: SpanKind.CLIENT, attributes: { [ATTR_MCP_METHOD_NAME]: method, [PB.server]: this.name } }, async (span) => {
+			const client = await this.client();
+			span.setAttribute(PB.connectionId, this.connectionIdValue ?? "");
+			this.touch();
+			try {
+				return await run(client);
+			} finally {
+				this.touch();
+			}
+		});
+	}
+
 	async close(reason = "closed"): Promise<void> {
 		clearTimeout(this.idleTimer);
+		this.stopListening();
 		const client = this.clientValue;
 		if (client) emitEvent("plugboard.upstream.closed", { [PB.server]: this.name, [PB.connectionId]: this.connectionIdValue ?? "", reason });
 		this.clientValue = undefined;
@@ -243,8 +346,10 @@ export class UpstreamConnection {
 				// Not closed by us: the server process exited or the connection dropped.
 				emitEvent("plugboard.upstream.dropped", { [PB.server]: this.name, [PB.connectionId]: connectionId, ...(stdio ? { [PB.stdioPid]: stdio.pid ?? 0, detail: stdio.stderr.trim().split("\n").slice(-5).join(" | ").slice(0, 1000) } : {}) }, "warn");
 				this.clientValue = undefined;
+				this.stopListening();
 				if (this.healthValue.state === "ok") this.setHealth({ state: "sleeping" });
 			});
+			this.watchLists(client);
 			const era = client.era ?? "legacy";
 			this.deps.eraCache.remember(this.name, this.config, era, client.protocolVersion ?? "");
 			this.setHealth({ state: "ok", era, ...(client.protocolVersion ? { protocolVersion: client.protocolVersion } : {}) });
@@ -261,11 +366,80 @@ export class UpstreamConnection {
 		}
 	}
 
+	/**
+	 * Change notifications, so the catalog updates as soon as a server's tools change instead of at the
+	 * next poll. Legacy servers push them on their own; modern ones need a `subscriptions/listen` stream,
+	 * opened again (with a growing pause) whenever it ends while the connection lives.
+	 */
+	private watchLists(client: McpClient): void {
+		const capabilities = client.serverCapabilities ?? {};
+		const kinds = (Object.keys(LIST_NOTIFICATIONS) as ListKind[]).filter((kind) => capabilities[kind]?.listChanged === true);
+		if (kinds.length === 0) return;
+		for (const kind of kinds) {
+			client.onNotification(LIST_NOTIFICATIONS[kind], () => {
+				if (this.clientValue !== client) return;
+				emitEvent("plugboard.upstream.list_changed", { [PB.server]: this.name, list: kind });
+				this.deps.onListChanged?.(this.name, kind);
+			});
+		}
+		if (client.era !== "modern") return;
+		const filters = {
+			...(kinds.includes("tools") ? { toolsListChanged: true } : {}),
+			...(kinds.includes("prompts") ? { promptsListChanged: true } : {}),
+			...(kinds.includes("resources") ? { resourcesListChanged: true } : {}),
+		};
+		const listen = (attempt: number) => {
+			if (this.clientValue !== client || client.connectionState !== "connected") return;
+			const subscription = client.listen(filters);
+			this.subscription = subscription;
+			let acknowledged = false;
+			subscription.acknowledged.then(() => (acknowledged = true), () => undefined);
+			subscription.done
+				.then(
+					() => undefined,
+					(error: unknown) => error,
+				)
+				.then((error) => {
+					if (this.subscription !== subscription) return;
+					this.subscription = undefined;
+					// A server without subscriptions: polling covers it, so stop asking.
+					if (error instanceof McpError && error.code === JSON_RPC_ERROR_CODES.methodNotFound) return;
+					const next = acknowledged ? 0 : attempt + 1;
+					const wait = LISTEN_RETRY_MS[Math.min(next, LISTEN_RETRY_MS.length - 1)] ?? 60_000;
+					this.listenTimer = setTimeout(() => listen(next), wait);
+					this.listenTimer.unref?.();
+				});
+		};
+		listen(0);
+	}
+
+	/**
+	 * A question no call claimed: a 2025 server's `elicitation/create`, which says nothing about the
+	 * call it belongs to. With exactly one call in flight it is that call's; otherwise the broker asks.
+	 */
+	private answerQuestion(request: ElicitRequestParams, signal: AbortSignal): Promise<ElicitResult> {
+		const [only, ...others] = this.elicitors;
+		if (only && others.length === 0) return only(request, { signal, era: "legacy" });
+		if (this.deps.elicit) return this.deps.elicit(this.name, request, signal);
+		return Promise.resolve({ action: "decline" });
+	}
+
+	private stopListening(): void {
+		clearTimeout(this.listenTimer);
+		const subscription = this.subscription;
+		this.subscription = undefined;
+		subscription?.close();
+	}
+
 	private async connectWith(negotiation: NegotiationMode): Promise<McpClient> {
 		const attempt = async (mode: NegotiationMode) => {
 			const client = new McpClient({
 				...CLIENT_INFO,
 				negotiation: mode,
+				// A slow call may come back as a task; callTool follows it to the result.
+				tasks: true,
+				// Servers may ask the user something mid-call: the calling agent's window, else the broker.
+				...(this.deps.elicit ? { onElicitation: (request: ElicitRequestParams, context: { signal: AbortSignal }) => this.answerQuestion(request, context.signal), elicitationModes: ["form", "url"] as const } : {}),
 				...(this.deps.requestTimeoutMs ? { requestTimeoutMs: this.deps.requestTimeoutMs } : {}),
 			});
 			const transport = await this.createTransport();

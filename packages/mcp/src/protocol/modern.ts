@@ -127,3 +127,46 @@ export function unsupportedVersions(error: unknown): string[] | undefined {
 export function pickModernVersion(serverVersions: readonly string[], clientVersions: readonly string[] = MODERN_PROTOCOL_VERSIONS): string | undefined {
 	return clientVersions.find((version) => serverVersions.includes(version));
 }
+
+/**
+ * The Tasks extension (`io.modelcontextprotocol/tasks`, 2026-07-28, SEP-2663). The server alone decides
+ * whether a `tools/call` runs as a task, and only when the client declared the extension on that very
+ * request. The client then polls `tasks/get` (the final result comes inline), answers questions with
+ * `tasks/update`, and stops a task with `tasks/cancel`.
+ */
+export const TASKS_EXTENSION = "io.modelcontextprotocol/tasks";
+
+export type TaskStatus = "working" | "input_required" | "completed" | "failed" | "cancelled";
+
+export interface Task {
+	taskId: string;
+	status: TaskStatus;
+	statusMessage?: string;
+	/** ISO 8601. */
+	createdAt: string;
+	lastUpdatedAt: string;
+	/** From `createdAt`; null means no limit. */
+	ttlMs: number | null;
+	pollIntervalMs?: number;
+}
+
+/** A `tasks/get` result: the task, with what its status needs (`inputRequests`, `result`, or `error`). */
+export interface DetailedTask extends Task {
+	inputRequests?: Record<string, InputRequest>;
+	result?: Record<string, unknown>;
+	error?: { code: number; message: string; data?: unknown };
+}
+
+const TASK_STATUSES: ReadonlySet<string> = new Set(["working", "input_required", "completed", "failed", "cancelled"]);
+
+/** A `tools/call` result that is a task handle (`resultType: "task"`) instead of the tool's result. */
+export function isCreateTaskResult(value: unknown): value is Task & { resultType: "task" } {
+	return isObject(value) && value.resultType === "task";
+}
+
+export function validateTask(value: unknown, method: string): DetailedTask {
+	if (!isObject(value) || typeof value.taskId !== "string" || typeof value.status !== "string" || !TASK_STATUSES.has(value.status)) {
+		throw new McpError(JSON_RPC_ERROR_CODES.invalidRequest, `Invalid MCP ${method} result: not a task`);
+	}
+	return value as unknown as DetailedTask;
+}

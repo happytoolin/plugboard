@@ -9,7 +9,7 @@ import type { Approver } from "../policy/policy.ts";
 import { configPath, type LoadedConfig, requireConfig } from "../config/file.ts";
 import { SecretResolver } from "../secrets/resolve.ts";
 import { openStateDb } from "../state/db.ts";
-import type { Health } from "../upstream/connection.ts";
+import type { Health, ListKind } from "../upstream/connection.ts";
 import { captureLoginEnv, type EnvSnapshot, loadEnvSnapshot, saveEnvSnapshot } from "../upstream/env.ts";
 import { EraCache } from "../upstream/era-cache.ts";
 import { UpstreamPool } from "../upstream/pool.ts";
@@ -35,6 +35,13 @@ export class Context {
 	readonly healthLog: { server: string; health: Health }[] = [];
 	/** Told of every health change (the daemon turns them into server.down and server.up events). */
 	onHealth: ((server: string, health: Health) => void) | undefined;
+	/**
+	 * Who answers a server's question that no agent call claims (the daemon's broker). Set before the
+	 * pool is made; without it, connections don't offer to answer questions at all.
+	 */
+	elicit: import("../upstream/connection.ts").ConnectionDeps["elicit"];
+	/** Told when a server says one of its lists changed (the daemon reloads that server's tools). */
+	onListChanged: ((server: string, list: ListKind) => void) | undefined;
 
 	constructor(
 		readonly json: boolean,
@@ -155,6 +162,8 @@ export class Context {
 				this.onHealth?.(server, health);
 				if (this.healthLog.length > 200) this.healthLog.splice(0, this.healthLog.length - 200);
 			},
+			onListChanged: (server, list) => this.onListChanged?.(server, list),
+			...(this.elicit ? { elicit: this.elicit } : {}),
 			failureBackoffMs: this.failureBackoffMs,
 		})));
 		return this.poolPromise;

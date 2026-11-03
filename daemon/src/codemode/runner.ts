@@ -23,7 +23,7 @@ import {
 	PB,
 } from "../trace/semconv.ts";
 import { emitEvent, inSpan, payloadMode } from "../trace/telemetry.ts";
-import { UpstreamUnavailableError } from "../upstream/connection.ts";
+import { type Elicitor, UpstreamUnavailableError } from "../upstream/connection.ts";
 import { isCodeModeTool, viaCall } from "../upstream/hub.ts";
 import type { UpstreamPool } from "../upstream/pool.ts";
 import { describeForAgents, type ServerStatus, serverStatuses, unavailableTag } from "../upstream/status.ts";
@@ -74,6 +74,20 @@ export interface Scope {
 	profile: Profile;
 }
 
+/** Who answers an upstream server's question during a call to one of its tools. */
+export type ElicitorFor = (tool: CatalogTool) => Elicitor | undefined;
+
+/** How one call is made: whose request it is, and who answers for it. */
+export interface InvokeOptions {
+	signal?: AbortSignal;
+	/** Asks the human about `ask` decisions; the runner's own approver when absent. */
+	approver?: Approver;
+	/** Answers questions the upstream server asks during the call (MCP elicitation). */
+	elicit?: ElicitorFor;
+	client?: string;
+	scope?: Scope;
+}
+
 export interface ExecuteOptions {
 	/** The connection's profile. */
 	scope?: Scope;
@@ -84,6 +98,37 @@ export interface ExecuteOptions {
 	inputRef?: string;
 	/** Asks the human for this script's `ask` calls (the daemon's broker, with the client and script). */
 	approver?: Approver;
+	/** Answers upstream servers' questions during this script's calls. */
+	elicit?: ElicitorFor;
+	/** After each tool call: how many have finished, and a line about the last one. */
+	onProgress?: (done: number, message: string) => void;
+}
+
+/** A resource as scripts see it: which server has it, and how to read it. */
+export interface ResourceEntry {
+	server: string;
+	uri: string;
+	name: string;
+	title?: string;
+	description?: string;
+	mimeType?: string;
+	size?: number;
+}
+
+export interface TemplateEntry {
+	server: string;
+	uriTemplate: string;
+	name: string;
+	title?: string;
+	description?: string;
+	mimeType?: string;
+}
+
+/** The listed keys of an object that are present. */
+function pick<T extends object, K extends keyof T>(value: T, keys: readonly K[]): Partial<Pick<T, K>> {
+	const out: Partial<Pick<T, K>> = {};
+	for (const key of keys) if (value[key] !== undefined) out[key] = value[key];
+	return out;
 }
 
 export interface ExecuteOutcome {
@@ -239,6 +284,60 @@ export class CodeRunner {
 		return this.deps.catalog.tools().filter((tool) => this.visible(config, tool, scope));
 	}
 
+	/**
+	 * Servers whose resources this connection may read: enabled, in its profile, and not hidden by a
+	 * pattern that covers `<server>__resources`. Plugboard's own servers have no resources.
+	 */
+	resourceServers(scope?: Scope): string[] {
+		const config = this.deps.config();
+		return Object.entries(config.servers)
+			.filter(([name, server]) => server.enabled && !profileHides(scope?.profile, { server: name, id: `${name}__resources` }))
+			.map(([name]) => name)
+			.sort();
+	}
+
+	/** Resources and resource templates of one server, or of every server this connection may read. */
+	async listResources(server: string | undefined, scope?: Scope): Promise<{ resources: ResourceEntry[]; templates: TemplateEntry[]; unavailable?: Record<string, string> }> {
+		const allowed = this.resourceServers(scope);
+		if (server !== undefined && !allowed.includes(server)) throw new Error(`No server named ${server} here. Servers: ${allowed.join(", ") || "(none)"}`);
+		const names = server === undefined ? allowed : [server];
+		const unavailable: Record<string, string> = {};
+		const listed = await Promise.all(
+			names.map(async (name) => {
+				try {
+					const connection = this.deps.pool.get(name);
+					if (!connection) throw new Error(`Server ${name} is not configured`);
+					return { name, ...(await connection.listResources()) };
+				} catch (error) {
+					if (server !== undefined) throw error;
+					unavailable[name] = error instanceof Error ? error.message : String(error);
+					return { name, resources: [], templates: [] };
+				}
+			}),
+		);
+		return {
+			resources: listed.flatMap(({ name, resources }) => resources.map((resource) => ({ server: name, uri: resource.uri, name: resource.name, ...pick(resource, ["title", "description", "mimeType", "size"]) }))),
+			templates: listed.flatMap(({ name, templates }) => templates.map((template) => ({ server: name, uriTemplate: template.uriTemplate, name: template.name, ...pick(template, ["title", "description", "mimeType"]) }))),
+			...(Object.keys(unavailable).length ? { unavailable } : {}),
+		};
+	}
+
+	/**
+	 * One resource's contents: the text when it is a single text block, else the list of contents
+	 * (each with `text`, or `blob` as base64).
+	 */
+	async readResource(server: string, uri: string, options: InvokeOptions = {}): Promise<unknown> {
+		if (!this.resourceServers(options.scope).includes(server)) throw new Error(`No server named ${server} here. Servers: ${this.resourceServers(options.scope).join(", ") || "(none)"}`);
+		const connection = this.deps.pool.get(server);
+		if (!connection) throw new Error(`Server ${server} is not configured`);
+		// A question the server asks while reading goes where a tool call's would.
+		const elicit = options.elicit?.({ id: `${server}__resources`, server, name: "resources/read" } as CatalogTool);
+		const result = await connection.readResource(uri, { ...(options.signal ? { signal: options.signal } : {}), ...(elicit ? { elicit } : {}) });
+		const [only, ...more] = result.contents;
+		if (only && more.length === 0 && "text" in only && typeof only.text === "string") return only.text;
+		return result.contents;
+	}
+
 	/** One tool by id, if agents can see it. */
 	visibleTool(id: string, scope?: Scope): CatalogTool | undefined {
 		this.syncRecipes();
@@ -350,7 +449,8 @@ export class CodeRunner {
 	 * Call one upstream tool, after the policy check. Records the result's shape for tools without an
 	 * output schema. Every path that reaches an upstream tool goes through here.
 	 */
-	async invoke(tool: CatalogTool, args: unknown, signal?: AbortSignal, approver?: Approver, client?: string, scope?: Scope): Promise<CallToolResult> {
+	async invoke(tool: CatalogTool, args: unknown, options: InvokeOptions = {}): Promise<CallToolResult> {
+		const { signal, client, scope } = options;
 		const serverInflight = (this.inflight.get(tool.server) ?? 0) + 1;
 		this.inflight.set(tool.server, serverInflight);
 		this.inflightTotal++;
@@ -372,7 +472,7 @@ export class CodeRunner {
 						...(argsPreview ? { [ATTR_GEN_AI_TOOL_CALL_ARGUMENTS]: argsPreview } : {}),
 					},
 				},
-				(span) => this.invokeNow(tool, args, signal, span, approver ?? this.deps.approver, client, scope),
+				(span) => this.invokeNow(tool, args, signal, span, options.approver ?? this.deps.approver, client, scope, options.elicit),
 			);
 		} finally {
 			this.inflight.set(tool.server, (this.inflight.get(tool.server) ?? 1) - 1);
@@ -380,7 +480,7 @@ export class CodeRunner {
 		}
 	}
 
-	private async invokeNow(tool: CatalogTool, args: unknown, signal: AbortSignal | undefined, span: Span, approver: Approver | undefined, client: string | undefined, scope: Scope | undefined): Promise<CallToolResult> {
+	private async invokeNow(tool: CatalogTool, args: unknown, signal: AbortSignal | undefined, span: Span, approver: Approver | undefined, client: string | undefined, scope: Scope | undefined, elicitFor?: ElicitorFor): Promise<CallToolResult> {
 		if (scope) span.setAttribute(PB.profile, scope.name);
 		// The profile's backstop: a tool it hides is not there for this connection.
 		if (profileHides(scope?.profile, tool)) {
@@ -464,7 +564,8 @@ export class CodeRunner {
 		let result: CallToolResult;
 		try {
 			const target = tool.via ? viaCall(tool.via, (args ?? {}) as Record<string, unknown>) : { name: tool.name, args: (args ?? {}) as Record<string, unknown> };
-			result = await connection.callTool(target.name, target.args, signal ? { signal } : {});
+			const elicit = elicitFor?.(tool);
+			result = await connection.callTool(target.name, target.args, { ...(signal ? { signal } : {}), ...(elicit ? { elicit } : {}) });
 		} catch (error) {
 			// A server that is down or signed out is not this call's fault: the pool's own backoff covers it.
 			if (!signal?.aborted && !(error instanceof UpstreamUnavailableError)) this.repeats.failed(tool.id, args ?? {}, error instanceof Error ? error.message : String(error));
@@ -782,7 +883,9 @@ export class CodeRunner {
 					const started = performance.now();
 					const record: CallRecord = { id: tool.id, ok: false, ms: 0, args: argsHash(args ?? {}) };
 					try {
-						const result = await context.with(scriptContext, () => this.invoke(tool, args, signal, options.approver, options.client, options.scope));
+						const result = await context.with(scriptContext, () =>
+							this.invoke(tool, args, { signal, client: options.client, ...(options.approver ? { approver: options.approver } : {}), ...(options.elicit ? { elicit: options.elicit } : {}), ...(options.scope ? { scope: options.scope } : {}) }),
+						);
 						record.bytes = jsonBytes(result);
 						const value = unwrapResult(result, tool.id);
 						record.ok = true;
@@ -794,6 +897,9 @@ export class CodeRunner {
 						record.ms = Math.round(performance.now() - started);
 						calls.push(record);
 						deadline.callEnded();
+						try {
+							options.onProgress?.(calls.length, `${calls.length} call${calls.length === 1 ? "" : "s"} done; last: ${tool.id}${record.ok ? "" : " (failed)"}`);
+						} catch {}
 					}
 				},
 			}));
@@ -818,6 +924,41 @@ export class CodeRunner {
 				description: "TypeScript declaration of one tool, with its observed result shape.",
 				signature: "(id: string): Promise<string>",
 				execute: async (id) => this.describe([String(id)], options.scope),
+			},
+			{
+				name: "listResources",
+				description: "Resources (documents, files, schemas) the servers offer, and URI templates for more. Pass a server name for one server.",
+				signature: "(server?: string): Promise<{ resources: { server: string; uri: string; name: string; title?: string; description?: string; mimeType?: string }[]; templates: { server: string; uriTemplate: string; name: string; description?: string }[]; unavailable?: Record<string, string> }>",
+				execute: async (server) => this.listResources(typeof server === "string" && server ? server : undefined, options.scope),
+			},
+			{
+				name: "readResource",
+				description: "One resource's contents: its text, or a list of contents (text, or blob as base64).",
+				spread: true,
+				signature: "(server: string, uri: string): Promise<string | { uri: string; mimeType?: string; text?: string; blob?: string }[]>",
+				execute: async (args, { signal }) => {
+					const [server, uri] = args as [unknown, unknown];
+					if (typeof server !== "string" || typeof uri !== "string") throw new Error("readResource(server, uri): both are strings, e.g. readResource(\"notes\", \"notes://today\")");
+					if (++callCount > limits.maxCalls) throw new Error(`Call limit reached (${limits.maxCalls} per script)`);
+					deadline.callStarted();
+					const started = performance.now();
+					const record: CallRecord = { id: `${server}__resources`, ok: false, ms: 0, args: argsHash({ uri }) };
+					try {
+						const value = await context.with(scriptContext, () =>
+							this.readResource(server, uri, { signal, client: options.client, ...(options.elicit ? { elicit: options.elicit } : {}), ...(options.scope ? { scope: options.scope } : {}) }),
+						);
+						record.ok = true;
+						record.bytes = jsonBytes(value);
+						return value;
+					} catch (error) {
+						record.error = clip(error instanceof Error ? error.message : String(error), 300);
+						throw error;
+					} finally {
+						record.ms = Math.round(performance.now() - started);
+						calls.push(record);
+						deadline.callEnded();
+					}
+				},
 			},
 			{
 				name: "loadRef",
@@ -918,7 +1059,7 @@ export class CodeRunner {
 	 * its context: an approved view trims the result to the fields agents need, and a result over the
 	 * token budget becomes an overview. Either way the full result is kept under a result_ref.
 	 */
-	async callForAgent(tool: CatalogTool, args: Record<string, unknown>, options: { client: string; signal?: AbortSignal; approver?: Approver; scope?: Scope }): Promise<CallToolResult> {
+	async callForAgent(tool: CatalogTool, args: Record<string, unknown>, options: { client: string; signal?: AbortSignal; approver?: Approver; elicit?: ElicitorFor; scope?: Scope }): Promise<CallToolResult> {
 		if (tool.server === RECIPES_SERVER) {
 			// A recipe is a script: run it as one, so its calls are checked and logged like any script's.
 			const outcome = await this.execute(`return await recipes.${tool.name}(${JSON.stringify(args)});`, options);
@@ -929,7 +1070,7 @@ export class CodeRunner {
 		let output = "";
 		let cut = false;
 		try {
-			const result = await this.invoke(tool, args, options.signal, options.approver, options.client, options.scope);
+			const result = await this.invoke(tool, args, options);
 			record.bytes = jsonBytes(result);
 			record.ok = !result.isError;
 			if (result.isError) record.error = clip(resultText(result), 300);

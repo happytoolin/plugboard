@@ -25,6 +25,7 @@ export {
 export { encodeHeaderValue, headerParams, paramHeaders, standardHeaders } from "./protocol/headers.ts";
 export {
 	type CacheHints,
+	type DetailedTask,
 	type DiscoverResult,
 	type InputRequest,
 	type InputRequiredResult,
@@ -34,6 +35,9 @@ export {
 	MODERN_PROTOCOL_VERSIONS,
 	type ProtocolEra,
 	type SubscriptionFilters,
+	TASKS_EXTENSION,
+	type Task,
+	type TaskStatus,
 } from "./protocol/modern.ts";
 export {
 	type AudioContent,
@@ -71,6 +75,7 @@ export {
 export {
 	type CancelledNotification,
 	type ClientCapabilities,
+	type GetPromptResult,
 	type Icon,
 	type Implementation,
 	type InitializeParams,
@@ -80,6 +85,9 @@ export {
 	type ListResourceTemplatesResult,
 	type ListToolsResult,
 	type ProgressNotification,
+	type Prompt,
+	type PromptArgument,
+	type PromptMessage,
 	type ReadResourceResult,
 	type Resource,
 	type ResourceTemplate,

@@ -24,6 +24,8 @@ import { computeInsights, effectOf, windowMs } from "../improve/insights.ts";
 import { ImprovementError } from "../improve/store.ts";
 import { cachedIconDataUri, serverIcon, siteIcon } from "./icons.ts";
 import { createPlugboardServer, profileFromRequest } from "./mcp.ts";
+import { AgentRuns } from "./agent-runs.ts";
+import { UpstreamPrompts } from "./upstream-prompts.ts";
 import { type EventData, fireEvent, HealthEvents } from "./events.ts";
 import type { EventName } from "../config/types.ts";
 import { cancelledPage, failurePage, finishingPage, startPage, successPage } from "./pages.ts";
@@ -44,6 +46,7 @@ import { ApiError, errorResponse, jsonBody, query, Router } from "./router.ts";
  *   /api/icons/       a server's icon (for the app)                 bearer token
  *   /api/traces/      one trace's spans and events (for the app)    bearer token
  *   /api/approvals    calls waiting for the user (long poll), and answers  bearer token
+ *   /api/questions/   answers to upstream servers' questions (MCP elicitation)  bearer token
  *   /api/review       a safety review of one server's tools             bearer token
  *   /api/insights     what keeps failing, repeating, or returning too much  bearer token
  *   /api/lock         whether agents may change settings (only the app sets it)  bearer token
@@ -64,6 +67,8 @@ const REFRESH_EVERY_MS = 2 * 60_000;
 const RETRY_ERROR_MS = 5 * 60_000;
 const DEFAULT_TTL_MS = 24 * 60 * 60_000;
 const FLOW_TTL_MS = 10 * 60_000;
+/** A burst of change notices from one server becomes one reload. */
+const LIST_CHANGED_DEBOUNCE_MS = 500;
 
 interface Flow {
 	id: string;
@@ -101,9 +106,18 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			console.error(`[approvals] ${approval.client} wants ${approval.toolId}; waiting for the user (plug approvals)`);
 			fire("approval.waiting", { tool: approval.toolId, server: approval.server, client: approval.client, message: `${approval.client} wants to call ${approval.toolId}`, watched });
 			// Nobody is watching: bring up the Mac app, in the background, so the user sees the request.
-			if (!watched) openApp();
+			// Not when the agent's own window asks: the user is looking there.
+			if (!watched && !approval.askedIn) openApp();
+		},
+		onQuestion: (question, watched) => {
+			emitEvent("plugboard.question.asked", { [PB.server]: question.server, mode: question.mode, ...(question.client ? { [PB.client]: question.client } : {}), watched });
+			console.error(`[approvals] ${question.server} asks the user something (${question.mode}); waiting (plug approvals)`);
+			fire("approval.waiting", { server: question.server, ...(question.client ? { client: question.client } : {}), message: `${question.server} asks: ${question.message.slice(0, 200)}`, watched });
+			if (!watched && !question.askedIn) openApp();
 		},
 	});
+	// A server's question that no agent call claims (a 2025 server asking while several calls run).
+	ctx.elicit = (server, request, signal) => approvals.ask(request, { server }, signal);
 	// Plugboard's own tools for agents, in the catalog as server "plugboard" so search finds them.
 	ctx.catalog.replaceServerTools(BUILTIN_SERVER, BUILTIN_TOOLS, { fetchedAt: Date.now() });
 	const pool = await ctx.pool();
@@ -127,15 +141,36 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 		onProposal: (summary, client) => fire("proposal.new", { client, message: summary }),
 	});
 	const runner = await ctx.runner(false, approvals.approver({ client: "plugboard" }), builtin);
+	// Agent requests waiting for an answer in the agent's own window, between rounds.
+	const runs = new AgentRuns();
+	const upstreamPrompts = new UpstreamPrompts(() => pool, () => ctx.currentConfig());
 	const flows = new Map<string, Flow>();
 
 	const mcp = createMcpHandler((request) => {
 		// Each request says which profile it uses (a header from plug mcp --profile, or ?profile=).
 		const profile = profileFromRequest(request.requestInfo);
-		return createPlugboardServer({ runner, catalog: ctx.catalog, log: ctx.log, config: () => ctx.currentConfig(), approvals: (context) => approvals.approver(context), ...(profile ? { profile } : {}) });
+		return createPlugboardServer({ runner, catalog: ctx.catalog, log: ctx.log, config: () => ctx.currentConfig(), broker: approvals, runs, upstreamPrompts, ...(profile ? { profile } : {}) });
 	});
 
 	let stopped = false;
+	// A server said its tools changed: reload that server now instead of waiting for the next poll.
+	const listReloads = new Map<string, ReturnType<typeof setTimeout>>();
+	ctx.onListChanged = (name, list) => {
+		if (stopped) return;
+		if (list === "prompts") return void upstreamPrompts.refresh(name);
+		if (list !== "tools") return;
+		clearTimeout(listReloads.get(name));
+		listReloads.set(
+			name,
+			setTimeout(() => {
+				listReloads.delete(name);
+				if (stopped) return;
+				void refreshServer(ctx, name).then((outcome) => {
+					if (!outcome.ok) emitEvent("plugboard.catalog.refresh_failed", { [PB.server]: name, message: outcome.error ?? "" }, "warn");
+				});
+			}, LIST_CHANGED_DEBOUNCE_MS),
+		);
+	};
 	const refreshStale = async () => {
 		if (stopped) return;
 		const config = ctx.currentConfig();
@@ -159,6 +194,8 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			due.map(async (name) => {
 				if (stopped) return;
 				const outcome = await refreshServer(ctx, name);
+				// The connection is open now: its prompts come along cheaply.
+				if (outcome.ok) void upstreamPrompts.refresh(name);
 				if (!outcome.ok) {
 					console.error(`[refresh] ${name}: ${outcome.error}`);
 					emitEvent("plugboard.catalog.refresh_failed", { [PB.server]: name, message: outcome.error ?? "" }, "warn");
@@ -263,6 +300,15 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			const answered = await approvals.answer(id, body.answer as Answer, body.channel === "cli" ? "cli" : "app");
 			if (!answered) throw ApiError.notFound("That request is no longer waiting: it was answered, timed out, or cancelled.");
 			return { ok: true, savedRule };
+		})
+		.post("/api/questions/:id", async ({ request, params }) => {
+			// The user's answer to an upstream server's question: accept (with the form's values), decline, or cancel.
+			const body = await jsonBody<{ action: unknown; content: unknown }>(request);
+			if (body.action !== "accept" && body.action !== "decline" && body.action !== "cancel") throw ApiError.badRequest('"action" must be "accept", "decline", or "cancel".');
+			if (body.content !== undefined && (typeof body.content !== "object" || body.content === null || Array.isArray(body.content))) throw ApiError.badRequest('"content" must be an object of the form\'s fields.');
+			const answered = approvals.answerQuestion(params.id as string, { action: body.action, ...(body.content ? { content: body.content as Record<string, string> } : {}) });
+			if (!answered) throw ApiError.notFound("That question is no longer waiting: it was answered, timed out, or cancelled.");
+			return { ok: true };
 		})
 		.get("/api/review", ({ url }) => {
 			const name = query(url, "server", "<name>");
@@ -542,6 +588,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			emitEvent("plugboard.daemon.stopping", {});
 			clearInterval(timer);
 			clearTimeout(firstRefresh);
+			for (const timer of listReloads.values()) clearTimeout(timer);
 			stopWatching();
 			approvals.cancelAll("Plugboard stopped before anyone answered");
 			server.stop(true);

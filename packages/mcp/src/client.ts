@@ -21,8 +21,10 @@ import {
 } from "./protocol/jsonrpc.ts";
 import {
 	type CacheHints,
+	type DetailedTask,
 	type DiscoverResult,
 	type InputRequest,
+	isCreateTaskResult,
 	isInputRequired,
 	META_KEYS,
 	MODERN_ERROR_CODES,
@@ -31,16 +33,21 @@ import {
 	requestEnvelope,
 	type SubscriptionFilters,
 	serverInfoFromMeta,
+	TASKS_EXTENSION,
+	type Task,
+	validateTask,
 	withEnvelope,
 } from "./protocol/modern.ts";
 import {
 	type ClientCapabilities,
+	type GetPromptResult,
 	type Implementation,
 	type InitializeResult,
 	LATEST_PROTOCOL_VERSION,
 	type ListResourcesResult,
 	type ListResourceTemplatesResult,
 	type ProgressNotification,
+	type Prompt,
 	type ReadResourceResult,
 	type Resource,
 	type ResourceTemplate,
@@ -70,6 +77,7 @@ const REPEATABLE_METHODS: ReadonlySet<string> = new Set([
 	"resources/templates/list",
 	"resources/read",
 	"completion/complete",
+	"tasks/get",
 ]);
 
 /** Cache entries each change notification invalidates. */
@@ -109,6 +117,11 @@ export interface McpClientOptions extends Implementation {
 	maxInputRounds?: number;
 	/** Non-fatal problems, such as tools left out of `tools/list` for invalid `x-mcp-header` annotations. */
 	onWarning?: (message: string) => void;
+	/**
+	 * Declare the Tasks extension (`io.modelcontextprotocol/tasks`) on modern requests, so a server may
+	 * answer a slow `tools/call` with a task. `callTool` follows the task to its result either way.
+	 */
+	tasks?: boolean;
 }
 
 export interface McpRequestOptions {
@@ -120,7 +133,19 @@ export interface McpRequestOptions {
 	 * `baggage` (reserved unprefixed by 2026-07-28). Plugboard fork addition.
 	 */
 	meta?: Record<string, unknown>;
+	/**
+	 * Answers elicitation for this request only (2026 `input_required` rounds and task questions),
+	 * instead of the client's `onElicitation`. Plugboard fork addition.
+	 */
+	onElicitation?: ElicitationHandler;
+	/** Each state of a task that `callTool` follows (Tasks extension): created, then each poll. */
+	onTask?: (task: Task) => void;
 }
+
+/** Bounds on a task's `pollIntervalMs`: a server asking for less is polled less often, and never slower than this. */
+const MIN_POLL_MS = 250;
+const MAX_POLL_MS = 30_000;
+const DEFAULT_POLL_MS = 1_000;
 
 /**
  * What `connect()` learned about the server. Legacy: the full `initialize` result, as upstream returns
@@ -207,6 +232,8 @@ function validateListPage(
 }
 
 const isTool = (tool: Record<string, unknown>) => typeof tool.name === "string" && isObject(tool.inputSchema);
+const isPrompt = (prompt: Record<string, unknown>) =>
+	typeof prompt.name === "string" && (prompt.arguments === undefined || Array.isArray(prompt.arguments));
 // `name` is required by the spec, but some servers omit it; the URI stands in.
 const isResource = (resource: Record<string, unknown>) =>
 	typeof resource.uri === "string" && (resource.name === undefined || typeof resource.name === "string");
@@ -243,6 +270,16 @@ function validateReadResourceResult(value: unknown): ReadResourceResult {
  * `content` is required by the spec, but servers that only return `structuredContent` omit it (the SDK defaults it too).
  * `structuredContent` may be any JSON value, as MCP 2026-07-28 allows.
  */
+function validateGetPromptResult(value: unknown): GetPromptResult {
+	if (!isObject(value) || !Array.isArray(value.messages)) throw invalid("Invalid MCP prompts/get result");
+	for (const message of value.messages) {
+		if (!isObject(message) || (message.role !== "user" && message.role !== "assistant") || !isObject(message.content)) {
+			throw invalid("Invalid message in MCP prompts/get result");
+		}
+	}
+	return value as unknown as GetPromptResult;
+}
+
 function validateCallToolResult(value: unknown): CallToolResult {
 	if (!isObject(value) || (value.content !== undefined && !Array.isArray(value.content))) {
 		throw new McpError(JSON_RPC_ERROR_CODES.invalidRequest, "Invalid MCP tools/call result");
@@ -637,6 +674,16 @@ export class McpClient {
 		return validateReadResourceResult(await this.requestWithInput("resources/read", { uri }, options));
 	}
 
+	/** Every prompt, following `nextCursor` through all pages. */
+	async listPrompts(options: McpRequestOptions = {}): Promise<Prompt[]> {
+		return (await this.listAll("prompts/list", "prompts", isPrompt, options)) as unknown as Prompt[];
+	}
+
+	async getPrompt(name: string, args?: Record<string, string>, options: McpRequestOptions = {}): Promise<GetPromptResult> {
+		const params = { name, ...(args === undefined ? {} : { arguments: args }) };
+		return validateGetPromptResult(await this.requestWithInput("prompts/get", params, options));
+	}
+
 	private async listPage(
 		method: string,
 		key: string,
@@ -689,14 +736,79 @@ export class McpClient {
 		options: McpRequestOptions = {},
 	): Promise<CallToolResult> {
 		const params = { name, ...(args === undefined ? {} : { arguments: args }) };
+		let result: unknown;
 		try {
-			return validateCallToolResult(await this.requestWithInput("tools/call", params, options));
+			result = await this.requestWithInput("tools/call", params, options);
 		} catch (error) {
 			// Modern HTTP: missing or stale `Mcp-Param-*` headers. Re-read the tool's schema and retry once.
 			if (!(error instanceof McpError) || error.code !== MODERN_ERROR_CODES.headerMismatch) throw error;
 			if (this.eraValue !== "modern" || this.transport?.kind !== "http") throw error;
 			await this.listTools(options);
-			return validateCallToolResult(await this.requestWithInput("tools/call", params, options));
+			result = await this.requestWithInput("tools/call", params, options);
+		}
+		if (isCreateTaskResult(result)) return this.followTask(validateTask(result, "tools/call"), options);
+		return validateCallToolResult(result);
+	}
+
+	/**
+	 * A tool call the server runs as a task: poll `tasks/get` at the server's pace until it finishes,
+	 * answering its questions with `tasks/update` (each once: keys stay unique for the task's life).
+	 * Aborting the call cancels the task.
+	 */
+	private async followTask(created: DetailedTask, options: McpRequestOptions): Promise<CallToolResult> {
+		const { taskId } = created;
+		const answered = new Set<string>();
+		const pace = (task: Task, current: number) =>
+			typeof task.pollIntervalMs === "number" && task.pollIntervalMs > 0 ? Math.min(Math.max(task.pollIntervalMs, MIN_POLL_MS), MAX_POLL_MS) : current;
+		let interval = pace(created, DEFAULT_POLL_MS);
+		const requestOptions = { ...(options.signal ? { signal: options.signal } : {}), ...(options.meta ? { meta: options.meta } : {}) };
+		options.onTask?.(created);
+		try {
+			let task: DetailedTask = created;
+			for (;;) {
+				if (task.status !== "input_required") await waitMs(interval, options.signal);
+				task = validateTask(await this.request("tasks/get", { taskId }, requestOptions), "tasks/get");
+				interval = pace(task, interval);
+				options.onTask?.(task);
+				switch (task.status) {
+					case "completed":
+						return validateCallToolResult(task.result ?? {});
+					case "failed": {
+						const error = isObject(task.error) ? task.error : undefined;
+						throw new McpError(
+							typeof error?.code === "number" ? error.code : JSON_RPC_ERROR_CODES.internalError,
+							typeof error?.message === "string" ? error.message : `MCP task ${taskId} failed`,
+							error?.data,
+						);
+					}
+					case "cancelled":
+						throw new McpError(JSON_RPC_ERROR_CODES.internalError, `MCP task ${taskId} was cancelled${task.statusMessage ? `: ${task.statusMessage}` : ""}`);
+					case "input_required": {
+						const inputResponses: Record<string, unknown> = {};
+						for (const [key, request] of Object.entries(task.inputRequests ?? {})) {
+							if (answered.has(key)) continue;
+							answered.add(key);
+							inputResponses[key] = await this.answerInput(request, options.signal, options.onElicitation);
+						}
+						if (Object.keys(inputResponses).length > 0) {
+							await this.request("tasks/update", { taskId, inputResponses }, requestOptions);
+						} else {
+							// Everything asked was answered; the server has not caught up yet.
+							await waitMs(interval, options.signal);
+						}
+						// The next poll comes right away for an answered round; `task` stays input_required until then.
+						break;
+					}
+					default:
+						break;
+				}
+			}
+		} catch (error) {
+			// Stopped by the caller: tell the server, best effort (it may still finish).
+			if (options.signal?.aborted && this.state === "connected") {
+				void this.request("tasks/cancel", { taskId }).catch(() => undefined);
+			}
+			throw error;
 		}
 	}
 
@@ -730,7 +842,7 @@ export class McpClient {
 			if (requests && Object.keys(requests).length > 0) {
 				// One at a time: each one may put a prompt in front of the user.
 				for (const [key, request] of Object.entries(requests)) {
-					inputResponses[key] = await this.answerInput(request, options.signal);
+					inputResponses[key] = await this.answerInput(request, options.signal, options.onElicitation);
 				}
 			} else {
 				// `requestState` only (for example load shedding): retry, with a growing pause.
@@ -744,9 +856,9 @@ export class McpClient {
 		}
 	}
 
-	private async answerInput(request: InputRequest, signal: AbortSignal | undefined): Promise<unknown> {
+	private async answerInput(request: InputRequest, signal: AbortSignal | undefined, own?: ElicitationHandler): Promise<unknown> {
 		const context = { signal: signal ?? new AbortController().signal };
-		const onElicitation = this.options.onElicitation;
+		const onElicitation = own ?? this.options.onElicitation;
 		if (request.method === "elicitation/create" && onElicitation) {
 			if (!isElicitRequestParams(request.params)) {
 				throw new McpError(JSON_RPC_ERROR_CODES.invalidParams, "Invalid elicitation input request");
@@ -775,6 +887,7 @@ export class McpClient {
 			const modes = this.options.elicitationModes ?? ["form"];
 			capabilities.elicitation = Object.fromEntries(modes.map((mode) => [mode, {}]));
 		}
+		if (this.options.tasks) capabilities.extensions = { ...capabilities.extensions, [TASKS_EXTENSION]: {} };
 		return capabilities;
 	}
 

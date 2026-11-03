@@ -694,3 +694,100 @@ describe("review regressions", () => {
 		await client.close();
 	});
 });
+
+describe("Tasks extension (Plugboard fork)", () => {
+	const TASK = { createdAt: "2026-11-03T10:00:00Z", lastUpdatedAt: "2026-11-03T10:00:00Z", ttlMs: 60_000, pollIntervalMs: 1 };
+	const discover = { ...DISCOVER, capabilities: { tools: {}, extensions: { "io.modelcontextprotocol/tasks": {} } } };
+	const connect = async (handlers: Record<string, Handler>, options: Partial<ConstructorParameters<typeof McpClient>[0]> = {}) => {
+		const { client: transport, seen } = await memoryServer({ "server/discover": () => discover, ...handlers });
+		const client = new McpClient({ name: "t", version: "1", negotiation: "auto", tasks: true, ...options });
+		await client.connect(transport);
+		return { client, seen };
+	};
+
+	it("declares the extension on every request when asked to", async () => {
+		const { client, seen } = await connect({ "tools/call": () => ({ resultType: "complete", content: [] }) });
+		await client.callTool("x", {});
+		const call = seen.find((m) => "method" in m && m.method === "tools/call") as JsonRpcMessage;
+		expect((meta(call)?.[META_KEYS.clientCapabilities] as { extensions?: unknown }).extensions).toEqual({ "io.modelcontextprotocol/tasks": {} });
+		await client.close();
+	});
+
+	it("follows a task through a question to its result, answering each question once", async () => {
+		let polls = 0;
+		const updates: unknown[] = [];
+		const states: string[] = [];
+		const { client } = await connect(
+			{
+				"tools/call": () => ({ resultType: "task", taskId: "t1", status: "working", ...TASK }),
+				"tasks/get": () => {
+					polls++;
+					if (polls === 1) return { resultType: "complete", taskId: "t1", status: "input_required", ...TASK, inputRequests: { ok: { method: "elicitation/create", params: { message: "Go?", requestedSchema: { type: "object", properties: {} } } } } };
+					// Still asking (the update is eventually consistent): the same key is not asked again.
+					if (polls === 2) return { resultType: "complete", taskId: "t1", status: "input_required", ...TASK, inputRequests: { ok: { method: "elicitation/create", params: { message: "Go?", requestedSchema: { type: "object", properties: {} } } } } };
+					return { resultType: "complete", taskId: "t1", status: "completed", ...TASK, result: { content: [{ type: "text", text: "done" }], isError: false } };
+				},
+				"tasks/update": (request) => {
+					updates.push(request.params?.inputResponses);
+					return { resultType: "complete" };
+				},
+			},
+			{ onElicitation: async () => ({ action: "accept" }) },
+		);
+		const result = await client.callTool("x", {}, { onTask: (task) => states.push(task.status) });
+		expect(result.content).toEqual([{ type: "text", text: "done" }]);
+		expect(updates).toEqual([{ ok: { action: "accept" } }]);
+		expect(states).toEqual(["working", "input_required", "input_required", "completed"]);
+		await client.close();
+	});
+
+	it("turns a failed task into its JSON-RPC error", async () => {
+		const { client } = await connect({
+			"tools/call": () => ({ resultType: "task", taskId: "t2", status: "working", ...TASK }),
+			"tasks/get": () => ({ resultType: "complete", taskId: "t2", status: "failed", ...TASK, error: { code: -32603, message: "disk full" } }),
+		});
+		await expect(client.callTool("x", {})).rejects.toMatchObject({ code: -32603, message: "disk full" });
+		await client.close();
+	});
+
+	it("cancels the task when the call is aborted", async () => {
+		const controller = new AbortController();
+		const { client, seen } = await connect({
+			"tools/call": () => ({ resultType: "task", taskId: "t3", status: "working", ...TASK, pollIntervalMs: 50 }),
+			"tasks/get": () => {
+				controller.abort();
+				return { resultType: "complete", taskId: "t3", status: "working", ...TASK, pollIntervalMs: 50 };
+			},
+			"tasks/cancel": () => ({ resultType: "complete" }),
+		});
+		await expect(client.callTool("x", {}, { signal: controller.signal })).rejects.toThrow();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const cancel = seen.find((m) => "method" in m && m.method === "tasks/cancel") as JsonRpcRequest | undefined;
+		expect(cancel?.params).toMatchObject({ taskId: "t3" });
+		await client.close();
+	});
+
+	it("sends task ids as Mcp-Name", () => {
+		expect(standardHeaders(MODERN_PROTOCOL_VERSION, "tasks/get", { taskId: "t 1" })["mcp-name"]).toBe(encodeHeaderValue("t 1"));
+	});
+});
+
+describe("per-request elicitation (Plugboard fork)", () => {
+	it("answers a request's input_required with that request's own handler", async () => {
+		const { client: transport } = await memoryServer({
+			"server/discover": () => DISCOVER,
+			"tools/call": (request) => {
+				const answers = (request.params as { inputResponses?: Record<string, { action: string }> }).inputResponses;
+				if (answers) return { resultType: "complete", content: [{ type: "text", text: answers.q?.action ?? "none" }] };
+				return { resultType: "input_required", inputRequests: { q: { method: "elicitation/create", params: { message: "?", requestedSchema: { type: "object", properties: {} } } } }, requestState: "s" };
+			},
+		});
+		const client = new McpClient({ name: "t", version: "1", negotiation: "auto", onElicitation: async () => ({ action: "decline" }) });
+		await client.connect(transport);
+		const own = await client.callTool("x", {}, { onElicitation: async () => ({ action: "accept" }) });
+		expect(own.content).toEqual([{ type: "text", text: "accept" }]);
+		const shared = await client.callTool("x", {});
+		expect(shared.content).toEqual([{ type: "text", text: "decline" }]);
+		await client.close();
+	});
+});
