@@ -83,6 +83,8 @@ beforeAll(async () => {
 		badschema: hostile("legacy", "bad_schema"),
 		weird: hostile("legacy", "weird_schema"),
 		http: { url: `${http.url}/mcp` },
+		down: { url: `${http.url}/always500` },
+		loopy: hostile("legacy", "cursor_loop"),
 	};
 	await Bun.write(process.env.PLUG_CONFIG, JSON.stringify({ port, servers, approvals: { timeoutMs: 30_000 }, codemode: { callTimeoutMs: 5_000 } }));
 	const { startDaemon } = await import("../src/server/daemon.ts");
@@ -117,6 +119,18 @@ describe("tool lists", () => {
 		expect(described).toContain("more characters)");
 		const found = text(await client.callTool("search", { query: "huge description" }));
 		expect(found.length).toBeLessThan(20_000);
+		await client.close();
+	});
+});
+
+describe("tool lists that fail", () => {
+	it("tells agents why a server that connects has no tools, instead of 'search again shortly'", async () => {
+		const client = await agent();
+		const listed = await until(async () => {
+			const servers = text(await client.callTool("search", { query: "" }));
+			return /loopy: UNAVAILABLE, its tool list failed: .*duplicate cursor/.test(servers) ? servers : undefined;
+		});
+		expect(listed).not.toContain("loopy: tool list not loaded yet");
 		await client.close();
 	});
 });
@@ -207,6 +221,23 @@ describe("HTTP servers", () => {
 		// Before: the 64 MB body was read and parsed whole (rss grew by about 390 MB).
 		expect(process.memoryUsage().rss - before).toBeLessThan(150 * 1024 * 1024);
 		expect(text(await client.callTool("call", { tool: "http__ok", args: {} }))).toBe("http ok");
+		await client.close();
+	});
+
+	it("tells the agent an HTTP error's status, and keeps its body (which may hold secrets) for the user", async () => {
+		const client = await agent();
+		const failed = await client.callTool("call", { tool: "http__status500", args: {} });
+		expect(failed.isError).toBe(true);
+		expect(text(failed)).toContain("http answered HTTP 500 (a server error)");
+		expect(text(failed)).not.toContain("AKIA-HTTP-SECRET");
+		// A server that fails to connect: its status in search's server list, without the reply.
+		const listed = await until(async () => {
+			const servers = text(await client.callTool("search", { query: "" }));
+			return servers.includes("down") && servers.includes("HTTP 500") ? servers : undefined;
+		});
+		expect(listed).not.toContain("hunter2");
+		const status = await api<{ servers: { name: string; health?: { detail?: string } }[] }>("/api/status");
+		expect(status.servers.find((server) => server.name === "down")?.health?.detail).toContain("hunter2");
 		await client.close();
 	});
 

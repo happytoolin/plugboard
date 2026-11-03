@@ -92,6 +92,8 @@ export async function serverStatus(name: string, server: ServerConfig, catalog: 
 		return { ...withAuth, status: "auth-expired", usable: false, message, fix: `plug auth ${name}` };
 	}
 	if (health?.state === "error") return { ...withAuth, status: "error", usable: false, message: health.message ?? "the last connection failed" };
+	// It connects, but its tool list fails (a cursor that loops, a crash, a timeout): nothing to call.
+	if (health?.listError && base.tools === 0) return { ...withAuth, status: "error", usable: false, message: `its tool list failed: ${health.listError}` };
 	if (health?.state === "ok") return { ...withAuth, status: "connected", usable: true };
 	if (base.tools > 0) return { ...withAuth, status: "ready", usable: true };
 	return { ...withAuth, status: "not-loaded", usable: true, message: health?.state === "connecting" ? "connecting" : "tool list not loaded yet" };

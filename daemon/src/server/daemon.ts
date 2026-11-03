@@ -165,6 +165,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			setTimeout(() => {
 				listReloads.delete(name);
 				if (stopped) return;
+				emitEvent("plugboard.upstream.list_changed", { [PB.server]: name, list });
 				void refreshServer(ctx, name).then((outcome) => {
 					if (!outcome.ok) emitEvent("plugboard.catalog.refresh_failed", { [PB.server]: name, message: outcome.error ?? "" }, "warn");
 				});

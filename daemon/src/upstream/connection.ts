@@ -3,6 +3,7 @@ import {
 	type ElicitationHandler,
 	JSON_RPC_ERROR_CODES,
 	McpError,
+	McpHttpError,
 	type ElicitRequestParams,
 	type ElicitResult,
 	type GetPromptResult,
@@ -44,6 +45,8 @@ export interface Health {
 	since: number;
 	era?: ProtocolEra;
 	protocolVersion?: string;
+	/** Why the last tool list failed, though the server connected (cleared when one works). Agents see it. */
+	listError?: string;
 }
 
 export interface ConnectionDeps {
@@ -122,6 +125,28 @@ function clipError(error: unknown): unknown {
 	return error;
 }
 
+/** What an HTTP status means, for the agent: enough to decide whether to try again. */
+function httpMeaning(status: number): string {
+	if (status === 429) return " (too many requests: wait before trying again)";
+	if (status >= 500) return " (a server error)";
+	if (status === 404) return " (not found)";
+	if (status === 403) return " (forbidden)";
+	if (status === 413) return " (the request was too large)";
+	return "";
+}
+
+/**
+ * An HTTP failure as agents may read it: the status, never the reply's body. Error pages can hold
+ * secrets (stack traces, connection strings), so like stderr the body goes to the user's log only.
+ */
+function withoutBody(server: string, error: unknown): unknown {
+	// Only a reply's body can leak: errors without one (a reply too large, say) keep their message.
+	if (!(error instanceof McpHttpError) || error.name === "McpAuthRequiredError" || !error.body.trim()) return error;
+	emitEvent("plugboard.upstream.http_error", { [PB.server]: server, status: error.status, body: error.body.slice(0, 2_000) }, "warn");
+	const safe = new Error(`${server} answered HTTP ${error.status}${httpMeaning(error.status)}. Its reply is in Plugboard's log, for the user.`);
+	return Object.assign(safe, { status: error.status });
+}
+
 /** Whether a parsed JSON value nests deeper than `max` arrays and objects. Iterative, and stops early. */
 export function nestsDeeperThan(value: unknown, max: number): boolean {
 	const stack: [unknown, number][] = [[value, 0]];
@@ -153,6 +178,8 @@ export class UpstreamConnection {
 	/** The open `subscriptions/listen` stream (modern servers), closed with the connection. */
 	private subscription: { close(): void } | undefined;
 	private listenTimer: ReturnType<typeof setTimeout> | undefined;
+	/** Why the last tools/list failed; it outlives reconnects until a list works. */
+	private listErrorValue: string | undefined;
 	/** Question handlers of the calls in flight: a 2025 server's `elicitation/create` goes to the only one. */
 	private elicitors = new Set<ElicitationHandler>();
 
@@ -165,7 +192,7 @@ export class UpstreamConnection {
 	}
 
 	get health(): Health {
-		return this.healthValue;
+		return this.listErrorValue && this.healthValue.state !== "needs-auth" ? { ...this.healthValue, listError: this.listErrorValue } : this.healthValue;
 	}
 
 	/** Recent stderr of a stdio server, for diagnosing startup failures. */
@@ -205,7 +232,16 @@ export class UpstreamConnection {
 		return inSpan("tools/list", { kind: SpanKind.CLIENT, attributes: { [ATTR_MCP_METHOD_NAME]: "tools/list", [PB.server]: this.name } }, async (span) => {
 			const client = await this.client(options);
 			span.setAttribute(PB.connectionId, this.connectionIdValue ?? "");
-			const tools = await client.listTools({ meta: injectContext() });
+			let tools: Tool[];
+			try {
+				tools = await client.listTools({ meta: injectContext() });
+			} catch (error) {
+				// Connected, but no tool list: say why, or agents would wait for a list that never comes.
+				this.listErrorValue = describe(withoutBody(this.name, error));
+				this.deps.onHealth?.(this.name, this.health);
+				throw clipError(withoutBody(this.name, error));
+			}
+			this.listErrorValue = undefined;
 			this.touch();
 			const ttlMs = client.cacheHints("tools/list")?.ttlMs;
 			span.setAttribute(PB.toolCount, tools.length);
@@ -252,7 +288,7 @@ export class UpstreamConnection {
 				meta: injectContext(),
 			});
 		} catch (error) {
-			throw clipError(error);
+			throw clipError(withoutBody(this.name, error));
 		} finally {
 			if (handler) this.elicitors.delete(handler);
 			callOver.abort();
@@ -302,7 +338,7 @@ export class UpstreamConnection {
 			try {
 				return await run(client);
 			} catch (error) {
-				throw clipError(error);
+				throw clipError(withoutBody(this.name, error));
 			} finally {
 				this.touch();
 			}
@@ -403,7 +439,10 @@ export class UpstreamConnection {
 				this.setHealth({ state: "needs-auth", message: `the user can run: plug auth ${this.name}` });
 			} else {
 				const stderr = this.stderr.trim().split("\n").slice(-3).join(" | ");
-				this.setHealth({ state: "error", message: describe(error), ...(stderr ? { detail: `stderr: ${stderr.slice(0, 300)}` } : {}) });
+				// The reply's body (and stderr) only in `detail`, which the user sees and agents don't.
+				const body = error instanceof McpHttpError && error.name !== "McpAuthRequiredError" && error.body ? `reply: ${error.body.trim().slice(0, 300)}` : undefined;
+				const detail = [body, stderr ? `stderr: ${stderr.slice(0, 300)}` : undefined].filter(Boolean).join(" · ");
+				this.setHealth({ state: "error", message: describe(withoutBody(this.name, error)), ...(detail ? { detail } : {}) });
 			}
 			throw new UpstreamUnavailableError(this.name, this.healthValue);
 		}
@@ -421,7 +460,7 @@ export class UpstreamConnection {
 		for (const kind of kinds) {
 			client.onNotification(LIST_NOTIFICATIONS[kind], () => {
 				if (this.clientValue !== client) return;
-				emitEvent("plugboard.upstream.list_changed", { [PB.server]: this.name, list: kind });
+				// Traced where the reload happens (once per burst), not here: a server can send thousands.
 				this.deps.onListChanged?.(this.name, kind);
 			});
 		}

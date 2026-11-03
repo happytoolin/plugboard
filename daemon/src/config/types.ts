@@ -127,9 +127,10 @@ export interface PlugConfig {
 	policy: { default: "auto" | PolicyLevel; rules: Record<string, PolicyLevel> };
 	/**
 	 * timeoutMs: a script's run time (time waiting on tools not counted). callTimeoutMs: how long one
-	 * upstream tool call may take; a server reporting progress keeps it going.
+	 * upstream tool call may wait for an answer; a server reporting progress keeps it going, up to
+	 * callMaxMs in all (a task counts too).
 	 */
-	codemode: { timeoutMs: number; callTimeoutMs: number; maxCalls: number; maxOutputTokens: number };
+	codemode: { timeoutMs: number; callTimeoutMs: number; callMaxMs: number; maxCalls: number; maxOutputTokens: number };
 	approvals: { channel: "auto" | "client" | "app" | "cli"; timeoutMs: number };
 	/** Picked at random from a high range the first time, then kept (see ensurePort in file.ts). */
 	port: number;
@@ -141,7 +142,7 @@ export const DEFAULTS = {
 	/** Only for a config read without ensurePort; every config is given a port of its own. */
 	port: 4777,
 	idleTimeoutMs: 10 * 60_000,
-	codemode: { timeoutMs: 60_000, callTimeoutMs: 120_000, maxCalls: 100, maxOutputTokens: 10_000 },
+	codemode: { timeoutMs: 60_000, callTimeoutMs: 120_000, callMaxMs: 600_000, maxCalls: 100, maxOutputTokens: 10_000 },
 	approvals: { channel: "auto", timeoutMs: 120_000 },
 	policy: { default: "auto" },
 	trace: { enabled: true, payloads: "preview", retentionDays: 7 },

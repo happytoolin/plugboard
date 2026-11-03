@@ -571,10 +571,17 @@ export class CodeRunner {
 			const target = tool.via ? viaCall(tool.via, (args ?? {}) as Record<string, unknown>) : { name: tool.name, args: (args ?? {}) as Record<string, unknown> };
 			const elicit = elicitFor?.(tool);
 			const timeoutMs = this.deps.config().codemode.callTimeoutMs;
+			// Progress reports restart the timeout and a task can stay "working" forever: this ends any call.
+			const maxMs = this.deps.config().codemode.callMaxMs;
+			const cap = AbortSignal.timeout(maxMs);
+			const callSignal = signal ? AbortSignal.any([signal, cap]) : cap;
 			try {
-				result = await connection.callTool(target.name, target.args, { timeoutMs, ...(signal ? { signal } : {}), ...(elicit ? { elicit } : {}) });
+				result = await connection.callTool(target.name, target.args, { timeoutMs, signal: callSignal, ...(elicit ? { elicit } : {}) });
 			} catch (error) {
 				// Said for the agent: what happened, that the call may have run anyway, and what to try.
+				if (cap.aborted && !signal?.aborted) {
+					throw new Error(`${tool.id} was still running after ${seconds(maxMs)}, so Plugboard stopped it (and cancelled its task, if it had one). The server may still finish it. Ask for less, or the user can raise codemode.callMaxMs.`);
+				}
 				if (error instanceof McpTimeoutError) {
 					throw new Error(`${tool.id} took longer than ${seconds(timeoutMs)}, so Plugboard stopped waiting. The server may still have done it. Ask for less (a narrower query or time range), or the user can raise codemode.callTimeoutMs.`);
 				}

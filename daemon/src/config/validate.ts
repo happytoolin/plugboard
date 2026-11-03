@@ -225,6 +225,7 @@ export function validateConfig(raw: unknown): ValidationResult {
 			codemode: {
 				timeoutMs: positiveInt(codemode.timeoutMs, DEFAULTS.codemode.timeoutMs, "codemode.timeoutMs", errors),
 				callTimeoutMs: positiveInt(codemode.callTimeoutMs, DEFAULTS.codemode.callTimeoutMs, "codemode.callTimeoutMs", errors),
+				callMaxMs: positiveInt(codemode.callMaxMs, DEFAULTS.codemode.callMaxMs, "codemode.callMaxMs", errors),
 				maxCalls: positiveInt(codemode.maxCalls, DEFAULTS.codemode.maxCalls, "codemode.maxCalls", errors),
 				maxOutputTokens: positiveInt(codemode.maxOutputTokens, DEFAULTS.codemode.maxOutputTokens, "codemode.maxOutputTokens", errors),
 			},

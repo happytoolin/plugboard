@@ -38,6 +38,7 @@ if (extras) {
 		{ name: "slow", description: "A long job (a task when the client takes tasks).", inputSchema: { type: "object" } },
 		{ name: "hang", description: "Never answers.", inputSchema: { type: "object" } },
 		{ name: "tick", description: "Answers after 2.5 s, with progress on the way.", inputSchema: { type: "object" } },
+		{ name: "forever", description: "Reports progress every 300 ms and never answers.", inputSchema: { type: "object" } },
 	);
 }
 const capabilities = extras ? { tools: { listChanged: true }, resources: {}, prompts: {}, ...(era === "modern" ? { extensions: { [TASKS]: {} } } : {}) } : { tools: {} };
@@ -116,6 +117,10 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
 		}
 	} else if (method === "tools/call" && params.name === "hang") {
 		// No answer, ever.
+	} else if (method === "tools/call" && params.name === "forever") {
+		const token = params._meta?.progressToken;
+		let n = 0;
+		if (token !== undefined) setInterval(() => send({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: token, progress: ++n } }), 300);
 	} else if (method === "tools/call" && params.name === "tick") {
 		const token = params._meta?.progressToken;
 		let n = 0;

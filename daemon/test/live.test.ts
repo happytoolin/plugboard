@@ -62,7 +62,7 @@ beforeAll(async () => {
 	env = { ...(process.env as Record<string, string>), PLUG_HOME: home, PLUG_CONFIG: join(home, "config.jsonc"), HOME: home, PLUG_NO_APP: "1" };
 	await Bun.write(join(home, "env.json"), JSON.stringify({ capturedAt: new Date().toISOString(), shell: "test", env: { PATH: process.env.PATH, HOME: process.env.HOME } }));
 	// Short call timeout: hang gives up fast, and tick (slow, with progress) shows progress keeps a call alive.
-	await Bun.write(env.PLUG_CONFIG as string, JSON.stringify({ port, servers: {}, approvals: { timeoutMs: 15_000 }, codemode: { callTimeoutMs: 1_500 } }));
+	await Bun.write(env.PLUG_CONFIG as string, JSON.stringify({ port, servers: {}, approvals: { timeoutMs: 15_000 }, codemode: { callTimeoutMs: 1_500, callMaxMs: 4_000 } }));
 	await plug("add", "old", "--", process.execPath, fixture, "legacy", "extras");
 	await plug("add", "new", "--", process.execPath, fixture, "modern", "extras");
 	// Calls that ask the user first.
@@ -302,6 +302,16 @@ describe("prompts", () => {
 });
 
 describe("slow tools", () => {
+	it("stops a call that reports progress forever at codemode.callMaxMs", async () => {
+		const client = await agent();
+		const started = Date.now();
+		const result = await client.callTool("call", { tool: "new__forever", args: {} });
+		expect(Date.now() - started).toBeLessThan(8_000);
+		expect(result.isError).toBe(true);
+		expect(text(result)).toContain("new__forever was still running after 4 seconds, so Plugboard stopped it");
+		await client.close();
+	});
+
 	it("stops waiting on a call after codemode.callTimeoutMs, and says why", async () => {
 		const client = await agent();
 		const result = await client.callTool("call", { tool: "old__hang", args: {} });
