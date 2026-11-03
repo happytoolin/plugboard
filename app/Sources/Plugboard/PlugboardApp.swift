@@ -32,8 +32,8 @@ struct PlugboardApp: App {
 		MenuBarExtra(isInserted: $showInMenuBar) {
 			MenuBarMenu().environment(store)
 		} label: {
-			// A raised hand while a call waits for the user's answer; an empty panel while it's down.
-			if !store.approvals.isEmpty {
+			// A raised hand while a call or a question waits for the user's answer; an empty panel while it's down.
+			if store.waitingCount > 0 {
 				Image(systemName: "hand.raised.fill")
 			} else {
 				Image(nsImage: store.daemon == .offline ? Mark.unplugged : Mark.plugged)
@@ -84,6 +84,7 @@ extension Page {
 	/// This page as a place to go.
 	var route: Route {
 		switch self {
+		case .overview: .overview
 		case .servers: .servers(nil)
 		case .activity: .activity(nil)
 		case .agents: .agents
@@ -112,8 +113,8 @@ struct MenuBarMenu: View {
 	@Environment(\.openSettings) private var openSettings
 
 	var body: some View {
-		if !store.approvals.isEmpty {
-			Button("Review \(plural(store.approvals.count, "Request"))…") {
+		if store.waitingCount > 0 {
+			Button("Review \(plural(store.waitingCount, "Request"))…") {
 				ApprovalPanel.shared.show()
 				NSApp.activate()
 			}

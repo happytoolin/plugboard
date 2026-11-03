@@ -19,7 +19,8 @@ struct MainWindow: View {
 				case .offline:
 					DaemonOffline()
 				case .online:
-					switch store.section ?? .servers {
+					switch store.section ?? .overview {
+					case .overview: OverviewView()
 					case .servers: ServersView()
 					case .activity: ActivityView()
 					case .agents: AgentsView()
@@ -54,12 +55,12 @@ struct MainWindow: View {
 				}
 				.controlGroupStyle(.navigation)
 			}
-			if !store.approvals.isEmpty {
+			if store.waitingCount > 0 {
 				ToolbarItem(placement: .primaryAction) {
 					Button { ApprovalPanel.shared.show() } label: {
-						Label("\(plural(store.approvals.count, "request")) waiting", systemImage: "hand.raised.fill")
+						Label("\(plural(store.waitingCount, "request")) waiting", systemImage: "hand.raised.fill")
 					}
-					.help("Calls waiting for your answer")
+					.help("Calls and questions waiting for your answer")
 				}
 			}
 			ToolbarItem(placement: .primaryAction) {
@@ -137,7 +138,7 @@ struct Sidebar: View {
 		switch section {
 		case .servers: store.needsUser.count
 		case .activity: store.activity.prefix(10).filter { !$0.ok || $0.failedCalls > 0 }.count
-		case .agents, .discover, .general, .approvals, .access: 0
+		case .overview, .agents, .discover, .general, .approvals, .access: 0
 		}
 	}
 

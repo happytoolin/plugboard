@@ -3,6 +3,7 @@ import Foundation
 /// Every place in the app as one value. Links (`plugboard://…`), the menu bar, menu commands, and
 /// the restored window all go through it, so each place has exactly one address.
 ///
+///     plugboard://overview                the Overview page
 ///     plugboard://servers                 the Servers page
 ///     plugboard://servers/linear          one server's page
 ///     plugboard://activity/x_1a2b3c       Activity, with that run open
@@ -12,6 +13,7 @@ import Foundation
 ///     plugboard://settings                General settings, in the main window
 ///     plugboard://settings/agent-access   one settings page (approvals, agent-access)
 enum Route: Hashable, Sendable {
+	case overview
 	case servers(String?)
 	case activity(String?)
 	case agents
@@ -26,6 +28,7 @@ enum Route: Hashable, Sendable {
 		// pathComponents are already percent-decoded; the first one is "/".
 		let item = url.pathComponents.dropFirst().first.flatMap { $0.isEmpty ? nil : $0 }
 		switch host {
+		case "overview": self = .overview
 		case "servers": self = .servers(item)
 		case "activity": self = .activity(item)
 		case "agents": self = .agents
@@ -44,6 +47,8 @@ enum Route: Hashable, Sendable {
 		var parts = URLComponents()
 		parts.scheme = Self.scheme
 		switch self {
+		case .overview:
+			parts.host = "overview"
 		case let .servers(name):
 			parts.host = "servers"
 			if let name { parts.path = "/\(name)" }
@@ -68,6 +73,7 @@ enum Route: Hashable, Sendable {
 	/// The sidebar page it lives on, if any (the waiting requests open a panel).
 	var page: Page? {
 		switch self {
+		case .overview: .overview
 		case .servers: .servers
 		case .activity: .activity
 		case .agents: .agents

@@ -17,6 +17,7 @@ enum Fixtures {
 		var tools: [String: [ToolInfo]] = [:]
 		var traces: [String: Trace] = [:]
 		var approvals: [Approval] = []
+		var questions: [Question] = []
 		var registry: [DiscoverEntry] = []
 		var agents: [AgentClient] = []
 		var reviews: [String: ServerReview] = [:]
@@ -131,6 +132,34 @@ enum Fixtures {
 			["id": "ap-broken"],
 		])?.items ?? []
 
+		// Questions: a form with every kind of field, odd ones among them, a huge message, a link that
+		// isn't a web page, a lookalike host, and broken records.
+		let fields: [String: Any] = [
+			"name": ["type": "string", "title": "Name", "minLength": 2],
+			"email": ["type": "string", "format": "email"],
+			"count": ["type": "integer", "minimum": 1, "maximum": 10, "default": 3],
+			"ratio": ["type": "number", "minimum": -1e300, "maximum": 1e300],
+			"agree": ["type": "boolean", "default": true],
+			"size": ["type": "string", "enum": ["s", "m", "l"], "enumNames": ["Small"]],
+			"plan": ["type": "string", "oneOf": [["const": "free", "title": "Free"], ["const": "pro"], ["title": "no const"]]],
+			"tags": ["type": "array", "items": ["anyOf": [["const": "a", "title": "Alpha"], ["const": "b", "title": "Beta"]]], "default": ["b", "zzz"]],
+			"free": ["type": "array", "items": ["type": "string"]],
+			"odd": ["type": ["string", "null"], "title": weird[4]],
+			weird[1]: ["description": String(repeating: "A long description. ", count: 100)],
+		]
+		load.questions = decode(Lossy<Question>.self, [
+			["id": "q-form", "server": "stress", "client": "claude-code", "toolId": "stress__tool_1", "mode": "form",
+			 "message": String(repeating: "Tell me more, in many words. ", count: 300),
+			 "schema": ["type": "object", "properties": fields, "required": ["name", "count", "tags", "missing"]],
+			 "askedIn": "claude-code", "createdAt": now + 1, "expiresAt": now + 600_000],
+			["id": "q-link", "server": weird[3], "mode": "url", "message": "Sign in.", "url": "https://paypa1.com.example.net/" + String(repeating: "x", count: 2000), "host": "paypa1.com.example.net", "createdAt": now + 2, "expiresAt": 1e300],
+			["id": "q-file", "server": "stress", "mode": "url", "message": "Open this.", "url": "file:///etc/passwd", "createdAt": now + 3, "expiresAt": -1e300],
+			["id": "q-empty", "server": "stress", "mode": "form", "message": "", "createdAt": now + 4, "expiresAt": now + 60_000],
+			["id": "q-new-mode", "server": "stress", "mode": "telepathy", "message": "?", "createdAt": now, "expiresAt": now],
+			["id": "q-no-url", "server": "stress", "mode": "url", "message": "?", "createdAt": now, "expiresAt": now],
+			["id": "q-broken"],
+		])?.items ?? []
+
 		// Registry: 500 entries with long, odd text, and a repeated name.
 		var entries: [[String: Any]] = []
 		for i in 0..<500 {
@@ -198,7 +227,7 @@ enum Fixtures {
 	private static func decode<T: Decodable>(_ type: T.Type, _ object: Any) -> T? {
 		guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
 		do {
-			return try JSONDecoder().decode(T.self, from: data)
+			return try decodeJSON(T.self, from: data)
 		} catch {
 			say("fixtures: \(T.self) didn't decode: \(error)")
 			return nil

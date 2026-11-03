@@ -2,9 +2,11 @@ import AppKit
 import SwiftUI
 import UserNotifications
 
-/// The floating panel that asks the user about a waiting tool call, above every app and Space.
-/// It never takes keyboard focus on its own, so typing in another app can't answer it by accident;
-/// the answer is a click. Closing it doesn't deny anything: the menu bar can bring it back.
+/// The floating panel that asks the user about a waiting tool call or a server's question, above every
+/// app and Space. It never takes keyboard focus on its own, so typing in another app can't answer it by
+/// accident; the answer is a click. A click in a form's text field makes it the key window (the app
+/// stays in the background), so the field takes typing. Closing it doesn't deny anything: the menu bar
+/// can bring it back.
 @MainActor final class ApprovalPanel {
 	static let shared = ApprovalPanel()
 	private var panel: NSPanel?
@@ -44,14 +46,18 @@ import UserNotifications
 	}
 }
 
-/// The oldest waiting request; the next one takes its place when it is answered.
+/// The oldest waiting request or question; the next one takes its place when it is answered.
 struct ApprovalView: View {
 	@Environment(Store.self) private var store
 
 	var body: some View {
 		Group {
-			if let approval = store.approvals.first {
-				ApprovalCard(approval: approval, waiting: store.approvals.count)
+			if let question = store.questions.first, store.approvals.first.map({ question.createdAt < $0.createdAt }) ?? true {
+				QuestionCard(question: question, waiting: store.waitingCount)
+					.id(question.id)
+					.transition(.opacity)
+			} else if let approval = store.approvals.first {
+				ApprovalCard(approval: approval, waiting: store.waitingCount)
 					.id(approval.id)
 					.transition(.opacity)
 			}
@@ -103,6 +109,7 @@ private struct ApprovalCard: View {
 				// panel sizes itself to its content, and a line-limited text can answer a different height on
 				// each pass, which resizes the window in a loop until AppKit gives up.
 				.help(shortened(approval.why, to: 4_000))
+			if let askedIn = approval.askedIn { AlsoAsked(agent: askedIn) }
 
 			VStack(alignment: .leading, spacing: 6) {
 				Text("Arguments").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -116,7 +123,7 @@ private struct ApprovalCard: View {
 
 			HStack(spacing: 8) {
 				TimelineView(.periodic(from: .now, by: 1)) { context in
-					Text("Denied in \(remaining(at: context.date))")
+					Text("Denied in \(countdown(to: approval.expires, at: context.date))")
 						.font(.caption)
 						.foregroundStyle(.secondary)
 						.monospacedDigit()
@@ -138,13 +145,262 @@ private struct ApprovalCard: View {
 		.padding(20)
 		.padding(.top, 8)
 	}
+}
 
-	private func remaining(at now: Date) -> String {
-		let left = approval.expires.timeIntervalSince(now)
-		// Clamped: a broken expiry time must not crash the conversion.
-		let seconds = left.isFinite ? Int(min(max(0, left), 86_400).rounded()) : 0
-		return String(format: "%d:%02d", seconds / 60, seconds % 60)
+/// A server's question in the middle of a call: a form to fill in, or a page to open.
+private struct QuestionCard: View {
+	@Environment(Store.self) private var store
+	let question: Question
+	let waiting: Int
+	@State private var input: FormInput
+	@FocusState private var focus: String?
+
+	init(question: Question, waiting: Int) {
+		self.question = question
+		self.waiting = waiting
+		_input = State(initialValue: FormInput(question.fields))
 	}
+
+	private var kind: String { store.servers.first { $0.name == question.server }?.kind ?? "http" }
+	private var content: [String: FormValue]? { input.content(question.fields) }
+	private var host: String { shortened(question.host ?? "the page", to: 60) }
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 14) {
+			HStack(alignment: .top, spacing: 12) {
+				ServerIcon(name: question.server, kind: kind, size: 40)
+				VStack(alignment: .leading, spacing: 3) {
+					Text(question.mode == .url ? "\(question.server) asks you to open a page" : "\(question.server) asks for some details")
+						.font(.headline)
+						.lineLimit(3)
+						.fixedSize(horizontal: false, vertical: true)
+					if let client = question.client {
+						Text(question.toolName.map { "While \(client) runs \($0)" } ?? "While \(client) uses it")
+							.font(.callout)
+							.foregroundStyle(.secondary)
+					}
+				}
+				Spacer(minLength: 0)
+				if waiting > 1 {
+					Text("1 of \(waiting)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+				}
+			}
+
+			if !question.message.isEmpty {
+				// Cut by length, not lineLimit, for the same reason as a request's reason.
+				Text(shortened(question.message, to: 600)).font(.callout).fixedSize(horizontal: false, vertical: true)
+					.help(shortened(question.message, to: 4_000))
+			}
+			if let askedIn = question.askedIn { AlsoAsked(agent: askedIn) }
+
+			switch question.mode {
+			case .form: form
+			case .url: link
+			}
+
+			HStack(spacing: 8) {
+				TimelineView(.periodic(from: .now, by: 1)) { context in
+					Text("Closes in \(countdown(to: question.expires, at: context.date))")
+						.font(.caption)
+						.foregroundStyle(.secondary)
+						.monospacedDigit()
+				}
+				Spacer()
+				switch question.mode {
+				case .form:
+					Button("Not Now") { answer("cancel") }
+						.buttonStyle(.borderless)
+						.keyboardShortcut(.cancelAction)
+						.help("Close it without an answer")
+					Button("Decline") { answer("decline") }
+					// No Return shortcut, as for a request: sending takes a deliberate click.
+					Button("Send") { answer("accept", content: content) }
+						.buttonStyle(.borderedProminent)
+						.disabled(content == nil)
+				case .url:
+					Button("Decline") { answer("decline") }
+						.keyboardShortcut(.cancelAction)
+					Button("Open \(host)") { Task { await store.openLink(of: question) } }
+						.buttonStyle(.borderedProminent)
+						.disabled(question.link == nil)
+						.help("Open the page in your browser")
+				}
+			}
+			.controlSize(.large)
+		}
+		.padding(20)
+		.padding(.top, 8)
+	}
+
+	@ViewBuilder private var form: some View {
+		VStack(alignment: .leading, spacing: 10) {
+			let rows = VStack(alignment: .leading, spacing: 12) {
+				ForEach(question.fields) { field in
+					FieldRow(field: field, input: $input, focus: $focus)
+				}
+			}
+			// A long form scrolls in a fixed height, so the panel stays on screen.
+			if question.fields.count > 6 {
+				ScrollView { rows.padding(.trailing, 14).frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 340)
+			} else {
+				rows
+			}
+			// MCP forbids asking for secrets in a form; a server that does is misbehaving.
+			Label("Don’t type passwords or keys here.", systemImage: "lock.slash")
+				.font(.caption)
+				.foregroundStyle(.secondary)
+		}
+	}
+
+	/// The page's host large, so a lookalike stands out, and the whole link small.
+	private var link: some View {
+		VStack(alignment: .leading, spacing: 4) {
+			Label {
+				Text(shortened(question.host ?? "", to: 200)).font(.body.weight(.semibold))
+			} icon: {
+				Image(systemName: question.link == nil ? "exclamationmark.triangle.fill" : "globe")
+					.foregroundStyle(question.link == nil ? .orange : .secondary)
+			}
+			Text(shortened(question.url ?? "", to: 2_000))
+				.font(.caption)
+				.foregroundStyle(.secondary)
+				.lineLimit(1)
+				.truncationMode(.middle)
+				.help(shortened(question.url ?? "", to: 4_000))
+			if question.link == nil {
+				Text("This isn’t a web page, so Plugboard won’t open it.").font(.caption).foregroundStyle(.orange)
+			}
+		}
+		.padding(10)
+		.frame(maxWidth: .infinity, alignment: .leading)
+		.background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+	}
+
+	private func answer(_ action: String, content: [String: FormValue]? = nil) {
+		Task { await store.answer(question, action, content: content) }
+	}
+}
+
+/// One field of a question's form: its name, its control, its help, and what is wrong with it.
+private struct FieldRow: View {
+	let field: Question.Field
+	@Binding var input: FormInput
+	var focus: FocusState<String?>.Binding
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 4) {
+			if case .toggle = field.kind {
+				Toggle(field.title, isOn: flag).toggleStyle(.checkbox)
+			} else {
+				HStack(spacing: 6) {
+					Text(field.title).font(.callout.weight(.medium))
+					if field.required { Text("Required").font(.caption).foregroundStyle(.secondary) }
+				}
+				control
+			}
+			if let help = field.help {
+				Text(shortened(help, to: 300)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+			}
+			if let problem = shownProblem {
+				Text(problem).font(.caption).foregroundStyle(.red).transition(.opacity)
+			}
+		}
+		.animation(Motion.quick, value: shownProblem)
+	}
+
+	@ViewBuilder private var control: some View {
+		switch field.kind {
+		case let .text(format):
+			TextField(Self.placeholder(format), text: text)
+				.textFieldStyle(.roundedBorder)
+				.focused(focus, equals: field.name)
+		case let .number(integer):
+			TextField(numberPlaceholder(integer), text: text)
+				.textFieldStyle(.roundedBorder)
+				.monospacedDigit()
+				.frame(maxWidth: 180)
+				.focused(focus, equals: field.name)
+		case let .choice(options):
+			Picker(field.title, selection: text) {
+				Text("Choose…").tag("")
+				ForEach(options, id: \.value) { Text($0.title).tag($0.value) }
+			}
+			.labelsHidden()
+			.fixedSize()
+		case let .choices(options):
+			VStack(alignment: .leading, spacing: 4) {
+				ForEach(options, id: \.value) { option in
+					Toggle(option.title, isOn: pick(option.value)).toggleStyle(.checkbox)
+				}
+			}
+		case .toggle:
+			EmptyView()
+		}
+	}
+
+	/// What is wrong, once the user has typed something and moved on: an empty required field only
+	/// keeps Send off.
+	private var shownProblem: String? {
+		guard focus.wrappedValue != field.name, let problem = input.problem(field) else { return nil }
+		switch field.kind {
+		case .text, .number: return (input.text[field.name] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : problem
+		default: return nil
+		}
+	}
+
+	private var text: Binding<String> {
+		Binding { input.text[field.name] ?? "" } set: { input.text[field.name] = $0 }
+	}
+
+	private var flag: Binding<Bool> {
+		Binding { input.flags[field.name] ?? false } set: { input.flags[field.name] = $0 }
+	}
+
+	private func pick(_ value: String) -> Binding<Bool> {
+		Binding {
+			input.picks[field.name]?.contains(value) ?? false
+		} set: { on in
+			if on { input.picks[field.name, default: []].insert(value) } else { input.picks[field.name]?.remove(value) }
+		}
+	}
+
+	private static func placeholder(_ format: String?) -> String {
+		switch format {
+		case "email": "name@example.com"
+		case "uri": "https://"
+		case "date": "YYYY-MM-DD"
+		case "date-time": "YYYY-MM-DDThh:mm"
+		default: ""
+		}
+	}
+
+	private func numberPlaceholder(_ integer: Bool) -> String {
+		switch (field.minimum, field.maximum) {
+		case let (minimum?, maximum?): "\(FormInput.format(minimum)) to \(FormInput.format(maximum))"
+		case let (minimum?, nil): "At least \(FormInput.format(minimum))"
+		case let (nil, maximum?): "At most \(FormInput.format(maximum))"
+		case (nil, nil): integer ? "Whole number" : "Number"
+		}
+	}
+}
+
+/// The request or question was also shown in the agent's own window.
+private struct AlsoAsked: View {
+	let agent: String
+
+	var body: some View {
+		Label("Also asked in \(agent). The first answer counts.", systemImage: "rectangle.on.rectangle")
+			.font(.caption)
+			.foregroundStyle(.secondary)
+	}
+}
+
+/// The time left as m:ss.
+private func countdown(to expires: Date, at now: Date) -> String {
+	let left = expires.timeIntervalSince(now)
+	// Clamped: a broken expiry time must not crash the conversion.
+	let seconds = left.isFinite ? Int(min(max(0, left), 86_400).rounded()) : 0
+	return String(format: "%d:%02d", seconds / 60, seconds % 60)
 }
 
 /// System notifications for new requests: a click shows the panel, Deny answers from the banner.
@@ -172,6 +428,23 @@ private struct ApprovalCard: View {
 				content.userInfo = ["id": approval.id]
 				content.sound = .default
 				try? await center.add(UNNotificationRequest(identifier: approval.id, content: content, trigger: nil))
+			}
+		}
+	}
+
+	/// A server's question. A click shows the panel; it is answered there, never from the banner.
+	static func post(questions: [Question]) {
+		Task {
+			let center = UNUserNotificationCenter.current()
+			guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+			for question in questions {
+				let content = UNMutableNotificationContent()
+				content.title = question.mode == .url ? "\(question.server) asks you to open \(question.host ?? "a page")" : "\(question.server) asks for some details"
+				if let client = question.client { content.subtitle = "While \(client) works" }
+				content.body = shortened(question.message, to: 500)
+				content.userInfo = ["id": question.id]
+				content.sound = .default
+				try? await center.add(UNNotificationRequest(identifier: question.id, content: content, trigger: nil))
 			}
 		}
 	}
@@ -219,7 +492,34 @@ extension Approval {
 		script: "const projects = await tools.vercel__list_projects({ teamId: \"questom-ai\" });\nconst stale = projects.filter((p) => p.name.endsWith(\"-staging\"));\nfor (const p of stale) await tools.vercel__delete_project({ idOrName: p.name, teamId: \"questom-ai\" });",
 		destructive: true,
 		permanent: true,
+		askedIn: nil,
 		createdAt: Date.now.timeIntervalSince1970 * 1000,
 		expiresAt: (Date.now.timeIntervalSince1970 + 104) * 1000
 	)
+}
+
+extension Question {
+	/// A sample form and a sample link, for snapshots of the panel (PLUGBOARD_DEMO_QUESTION).
+	static var demos: [Question] {
+		let now = Date.now.timeIntervalSince1970 * 1000
+		let json = """
+		[
+		  {"id": "demoq001", "server": "linear", "client": "claude-code", "toolId": "linear__create_issue", "mode": "form",
+		   "message": "Which team should the new issue go to, and how urgent is it?",
+		   "schema": {"type": "object", "properties": {
+		     "team": {"type": "string", "title": "Team", "oneOf": [{"const": "eng", "title": "Engineering"}, {"const": "design", "title": "Design"}]},
+		     "priority": {"type": "integer", "title": "Priority", "description": "1 is the most urgent.", "minimum": 1, "maximum": 4, "default": 3},
+		     "labels": {"type": "array", "title": "Labels", "items": {"enum": ["bug", "regression", "customer"]}},
+		     "notify": {"type": "boolean", "title": "Tell the team in Slack", "default": true},
+		     "email": {"type": "string", "title": "Reporter’s email", "format": "email"}
+		   }, "required": ["team", "priority"]},
+		   "askedIn": "claude-code", "createdAt": \(now), "expiresAt": \(now + 290_000)},
+		  {"id": "demoq002", "server": "stripe", "client": "codex", "toolId": "stripe__create_payment_link", "mode": "url",
+		   "message": "Confirm the payment method for this account.",
+		   "url": "https://connect.stripe.com/setup/s/acct_1Nv0FGQ9RKHgCVdK/RvVq3s2Lx4Hn", "host": "connect.stripe.com",
+		   "createdAt": \(now + 1), "expiresAt": \(now + 290_000)}
+		]
+		"""
+		return (try? decodeJSON(Lossy<Question>.self, from: Data(json.utf8)))?.items ?? []
+	}
 }

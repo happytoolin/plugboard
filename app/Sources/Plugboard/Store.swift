@@ -7,6 +7,7 @@ import LocalAuthentication
 /// The sections of the main window: Plugboard's pages, then its settings, as System Settings groups
 /// its sidebar.
 enum Page: String, CaseIterable, Identifiable {
+	case overview = "Overview"
 	case servers = "Servers"
 	case activity = "Activity"
 	case agents = "Agents"
@@ -18,6 +19,7 @@ enum Page: String, CaseIterable, Identifiable {
 
 	var symbol: String {
 		switch self {
+		case .overview: "square.grid.2x2.fill"
 		case .servers: "server.rack"
 		case .activity: "waveform.path.ecg"
 		case .agents: "sparkles"
@@ -31,6 +33,7 @@ enum Page: String, CaseIterable, Identifiable {
 	/// The color of the tile behind its icon in the sidebar.
 	var tint: Color {
 		switch self {
+		case .overview: .green
 		case .servers: .blue
 		case .activity: .pink
 		case .agents: .purple
@@ -47,6 +50,7 @@ enum Page: String, CaseIterable, Identifiable {
 	/// More words the sidebar's search finds it by.
 	var keywords: [String] {
 		switch self {
+		case .overview: ["home", "summary", "today", "stats", "dashboard", "needs you"]
 		case .servers: ["mcp", "tools", "sign in", "secrets"]
 		case .activity: ["runs", "scripts", "calls", "traces", "log"]
 		case .agents: ["connect", "claude", "codex", "cursor", "pi"]
@@ -143,7 +147,7 @@ final class Store {
 		return runs
 	}
 
-	/// Load the last 24 hours' totals for the cards above Activity.
+	/// Load the last 24 hours' totals for Overview's cards.
 	func loadActivityStats() async {
 		guard let client else { return }
 		// On the hour, so each bar of the chart is one whole hour.
@@ -215,6 +219,10 @@ final class Store {
 	private(set) var busyAgents: Set<String> = []
 	/// Tool calls waiting for the user's answer, oldest first (long-polled from the daemon).
 	private(set) var approvals: [Approval] = []
+	/// Questions from upstream servers waiting for the user's answer, oldest first (the same long poll).
+	private(set) var questions: [Question] = []
+	/// Everything waiting for the user in the approval panel.
+	var waitingCount: Int { approvals.count + questions.count }
 	/// The last thing that failed, shown as a banner until dismissed or timed out.
 	var problem: Problem?
 	/// Loads that failed, shown in place with Try Again.
@@ -234,7 +242,7 @@ final class Store {
 	var canGoForward: Bool { !forwardList.isEmpty }
 
 	/// Where the window is now, as Back and Forward remember it.
-	var place: Place { Place(page: section ?? .servers, server: section == .servers ? selectedServer : nil) }
+	var place: Place { Place(page: section ?? .overview, server: section == .servers ? selectedServer : nil) }
 
 	/// Go somewhere: where you were goes on the Back list and Forward empties, as in a browser.
 	func go(to place: Place) {
@@ -270,6 +278,8 @@ final class Store {
 	var discoverQuery = ""
 	/// A run to open on the Activity page, from a link.
 	var focusedRun: String?
+	/// What Activity should show when it next opens (Overview's cards set it); Activity clears it.
+	var activityFilter: ActivityFilter?
 	/// A run opened from search that is older than the runs Activity lists: shown at its top.
 	var pinnedRun: Execution?
 	/// A tool opened from search: its server's page filters its tools by this name when it opens.
@@ -282,7 +292,7 @@ final class Store {
 
 	private static func restoredSection() -> Page {
 		if let forced = ProcessInfo.processInfo.environment["PLUGBOARD_SECTION"].flatMap({ Page(rawValue: $0.capitalized) }) { return forced }
-		return UserDefaults.standard.string(forKey: "lastSection").flatMap(Page.init(rawValue:)) ?? .servers
+		return UserDefaults.standard.string(forKey: "lastSection").flatMap(Page.init(rawValue:)) ?? .overview
 	}
 
 	private static let mismatch = "This app and the Plugboard daemon don’t match"
@@ -312,6 +322,11 @@ final class Store {
 		approvalsLoop = Task { await watchApprovals() }
 		// PLUGBOARD_DEMO_APPROVAL shows a sample request (for snapshots of the panel).
 		if ProcessInfo.processInfo.environment["PLUGBOARD_DEMO_APPROVAL"] != nil { approvals = [Approval.demo]; ApprovalPanel.shared.show() }
+		// PLUGBOARD_DEMO_QUESTION shows a sample form and a sample link (for snapshots of the panel); =link shows the link first.
+		if let demo = ProcessInfo.processInfo.environment["PLUGBOARD_DEMO_QUESTION"] {
+			questions = demo == "link" ? Question.demos.reversed() : Question.demos
+			ApprovalPanel.shared.show()
+		}
 		// PLUGBOARD_DEMO_PROBLEM shows a sample banner (for snapshots).
 		if ProcessInfo.processInfo.environment["PLUGBOARD_DEMO_PROBLEM"] != nil {
 			problem = Problem(title: "Couldn’t turn off linear", detail: "The daemon didn’t answer in time.", action: Problem.Action(label: "Try Again") {})
@@ -410,11 +425,11 @@ final class Store {
 			if case let .servers(name) = route { go(to: Place(page: page, server: name)) } else { go(to: Place(page: page)) }
 		}
 		switch route {
-		case .servers: break
+		case .overview, .servers: break
 		case let .activity(run): focusedRun = run
 		case let .discover(query): discoverQuery = query ?? ""
 		case .agents: break
-		case .approvals: if !approvals.isEmpty { ApprovalPanel.shared.show() }
+		case .approvals: if waitingCount > 0 { ApprovalPanel.shared.show() }
 		case .settings: break
 		}
 	}
@@ -762,7 +777,7 @@ final class Store {
 				if let approvalsVersion { query.append(URLQueryItem(name: "after", value: String(approvalsVersion))) }
 				let list: ApprovalList = try await client.get("api/approvals", query: query, timeout: 40)
 				approvalsVersion = list.version
-				show(list.pending)
+				show(list.pending, list.questions)
 			} catch {
 				approvalsVersion = nil
 				try? await Task.sleep(for: .seconds(2))
@@ -770,30 +785,71 @@ final class Store {
 		}
 	}
 
-	private func show(_ pending: [Approval]) {
-		let fresh = pending.filter { !announced.contains($0.id) }
-		let gone = announced.subtracting(pending.map(\.id))
-		announced = Set(pending.map(\.id))
-		withAnimation(Motion.quick) { approvals = pending }
-		if !gone.isEmpty { Notifier.remove(Array(gone)) }
-		if !fresh.isEmpty {
-			ApprovalPanel.shared.show()
-			Notifier.post(fresh)
+	private func show(_ pending: [Approval], _ asked: [Question]) {
+		let ids = pending.map(\.id) + asked.map(\.id)
+		let freshApprovals = pending.filter { !announced.contains($0.id) }
+		let freshQuestions = asked.filter { !announced.contains($0.id) }
+		let gone = announced.subtracting(ids)
+		announced = Set(ids)
+		withAnimation(Motion.quick) {
+			if pending != approvals { approvals = pending }
+			if asked != questions { questions = asked }
 		}
-		if pending.isEmpty { ApprovalPanel.shared.hide() }
+		if !gone.isEmpty { Notifier.remove(Array(gone)) }
+		if !freshApprovals.isEmpty || !freshQuestions.isEmpty {
+			ApprovalPanel.shared.show()
+			if !freshApprovals.isEmpty { Notifier.post(freshApprovals) }
+			if !freshQuestions.isEmpty { Notifier.post(questions: freshQuestions) }
+		}
+		if waitingCount == 0 { ApprovalPanel.shared.hide() }
 	}
 
 	/// "once", "always", or "deny". The request leaves the list at once; the long poll confirms.
 	func answer(_ approval: Approval, _ answer: String) async {
 		withAnimation(Motion.quick) { approvals.removeAll { $0.id == approval.id } }
 		Notifier.remove([approval.id])
-		if approvals.isEmpty { ApprovalPanel.shared.hide() }
+		if waitingCount == 0 { ApprovalPanel.shared.hide() }
 		guard let client else { return }
 		do {
 			let _: Answered = try await client.post("api/approvals/\(DaemonClient.part(approval.id))", ["answer": answer, "channel": "app"])
 		} catch {
-			report("Couldn’t answer \(approval.client)’s request", describe(error))
+			answerFailed(error, "Couldn’t answer \(approval.client)’s request")
 		}
+	}
+
+	/// "accept" (with the form's values), "decline", or "cancel". Like a request, the question leaves the
+	/// list at once. Its values go to the daemon and nowhere else.
+	func answer(_ question: Question, _ action: String, content: [String: FormValue]? = nil) async {
+		withAnimation(Motion.quick) { questions.removeAll { $0.id == question.id } }
+		Notifier.remove([question.id])
+		if waitingCount == 0 { ApprovalPanel.shared.hide() }
+		guard let client else { return }
+		do {
+			let body = QuestionAnswer(action: action, content: action == "accept" && question.mode == .form ? content : nil)
+			let _: Answered = try await client.post("api/questions/\(DaemonClient.part(question.id))", json: body)
+		} catch {
+			answerFailed(error, "Couldn’t answer \(question.server)’s question")
+		}
+	}
+
+	/// A link question: open the page in the default browser, then tell the server the user went.
+	func openLink(of question: Question) async {
+		guard let link = question.link else { return }
+		guard NSWorkspace.shared.open(link) else {
+			report("Couldn’t open \(question.host ?? "the page")", "No app opened the link.")
+			return
+		}
+		await answer(question, "accept")
+	}
+
+	/// No longer waiting (answered in the agent's own window, timed out, or cancelled) is not a
+	/// failure: the card is already gone, so it is only logged.
+	private func answerFailed(_ error: Error, _ title: String) {
+		if let error = error as? DaemonError, error.status == 404 {
+			Log.actions.info("\(title, privacy: .public): \(error.message, privacy: .public)")
+			return
+		}
+		report(title, describe(error))
 	}
 
 	func answer(id: String, _ answer: String) async {
@@ -827,10 +883,27 @@ final class Store {
 		for (name, data) in fixtures.icons {
 			Task { if let image = await Self.icon(from: data) { icons[name] = image } }
 		}
-		if !fixtures.approvals.isEmpty {
-			approvals = fixtures.approvals
-			ApprovalPanel.shared.show()
-		}
+		approvals = fixtures.approvals
+		questions = fixtures.questions
+		activityStats = ActivityStats(runs: fixtures.runs)
+		if waitingCount > 0 { ApprovalPanel.shared.show() }
+	}
+}
+
+extension ActivityStats {
+	/// The totals the daemon would give for these runs over the last 24 hours (for fixtures).
+	init(runs all: [Execution], now: Date = .now) {
+		let since = now.addingTimeInterval(-24 * 3600).timeIntervalSince1970 * 1000
+		// Odd times (made-up runs in the future, or not numbers at all) count nowhere.
+		let until = now.timeIntervalSince1970 * 1000
+		let runs = all.filter { $0.startedAt.isFinite && $0.startedAt >= since && $0.startedAt <= until }
+		let calls = runs.flatMap(\.calls)
+		var hourly = Array(repeating: 0, count: 24)
+		for run in runs { hourly[min(23, Int((run.startedAt - since) / 3_600_000))] += 1 }
+		let byTool = Dictionary(grouping: calls, by: \.id)
+		let slowest = byTool.map { tool, calls in Slowest(tool: tool, avgMs: calls.map(\.ms).filter(\.isFinite).reduce(0, +) / Double(calls.count), calls: calls.count) }.filter { $0.avgMs.isFinite }.max { $0.avgMs < $1.avgMs }
+		let agents = Dictionary(grouping: runs, by: \.client).map { Agent(client: $0.key, runs: $0.value.count) }.sorted { $0.runs > $1.runs }
+		self.init(since: since, runs: runs.count, failedRuns: runs.filter { !$0.ok }.count, calls: calls.count, failedCalls: calls.filter { !$0.ok }.count, agents: agents, slowest: slowest, hourly: hourly)
 	}
 }
 

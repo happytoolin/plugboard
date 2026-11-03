@@ -5,7 +5,7 @@ import Testing
 @Suite("Links into the app")
 struct RouteTests {
 	@Test("Each place has one link, and the link leads back to it", arguments: [
-		Route.servers(nil), .servers("linear"), .servers("linear-2"), .servers("my.server_1"),
+		Route.overview, .servers(nil), .servers("linear"), .servers("linear-2"), .servers("my.server_1"),
 		.activity(nil), .activity("x_1a2b3c4d5e6f"),
 		.agents, .discover(nil), .discover("sentry"), .discover("two words"),
 		.approvals, .settings(nil), .settings("approvals"), .settings("agent-access"),
@@ -18,6 +18,7 @@ struct RouteTests {
 		#expect(Route(url: try #require(URL(string: "plugboard://servers/vercel"))) == .servers("vercel"))
 		#expect(Route(url: try #require(URL(string: "plugboard://servers"))) == .servers(nil))
 		#expect(Route(url: try #require(URL(string: "plugboard://approvals"))) == .approvals)
+		#expect(Route(url: try #require(URL(string: "plugboard://overview"))) == .overview)
 		#expect(Route(url: try #require(URL(string: "plugboard://discover?q=postgres"))) == .discover("postgres"))
 		#expect(Route(url: try #require(URL(string: "PLUGBOARD://Servers/linear"))) == .servers("linear"))
 	}

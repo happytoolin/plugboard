@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Activity: today at a glance, then every run on a timeline, by day and by agent session. A run
+/// Activity: every run on a timeline, by day and by agent session. A run
 /// opens beside the timeline, which narrows to a list: its calls on a time line, its script, and its
 /// output. Up and Down move through the runs; Escape closes the run.
 struct ActivityView: View {
@@ -57,7 +57,12 @@ struct ActivityView: View {
 			keep = nil
 			selected = id
 		}
-		.task { await store.loadActivityStats() }
+		.task(id: store.activityFilter) {
+			// Overview's cards open Activity already filtered (failures, one server).
+			guard let wanted = store.activityFilter else { return }
+			store.activityFilter = nil
+			filter = wanted
+		}
 		.onChange(of: runs.isEmpty, initial: true) { _, empty in
 			// PLUGBOARD_EXPAND opens a run with several calls (for snapshots of the detail).
 			if !empty, selected == nil, ProcessInfo.processInfo.environment["PLUGBOARD_EXPAND"] != nil {
@@ -71,7 +76,7 @@ struct ActivityView: View {
 	}
 
 	/// A click opens a run, keeping the run where it was in the list. Opening the first one changes
-	/// the layout (the cards go, the list narrows), so that animates; moving between runs is instant.
+	/// the layout (the list narrows), so that animates; moving between runs is instant.
 	private func select(_ id: String) {
 		keep = spots.anchor(for: id)
 		if selected == nil {
@@ -118,8 +123,7 @@ struct ActivityView: View {
 	}
 }
 
-/// The cards, the filters, and the timeline. Narrow (`compact`) beside an open run: two lines a run,
-/// no cards.
+/// The filters and the timeline. Narrow (`compact`) beside an open run: two lines a run.
 private struct ActivityFeed: View {
 	@Environment(Store.self) private var store
 	let runs: [Execution]
@@ -137,11 +141,6 @@ private struct ActivityFeed: View {
 		ScrollViewReader { proxy in
 			ScrollView {
 				LazyVStack(alignment: .leading, spacing: 0) {
-					if !compact, let stats = store.activityStats {
-						OverviewCards(stats: stats, filter: $filter)
-							.padding(.top, 14)
-							.transition(.opacity)
-					}
 					FilterBar(runs: runs, filter: $filter).padding(.top, compact ? 10 : 14)
 					if days.isEmpty {
 						Text("No runs match.").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 40)
@@ -223,97 +222,6 @@ final class RowSpots {
 private extension View {
 	func spot(_ id: String, in spots: RowSpots) -> some View {
 		onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(RowSpots.space)).midY } action: { spots.middles[id] = $0 }
-	}
-}
-
-// MARK: - Overview
-
-/// The last 24 hours in four cards: runs by the hour, failed calls (a click shows only failures),
-/// the slowest tool, and the agents at work.
-private struct OverviewCards: View {
-	@Environment(Store.self) private var store
-	let stats: ActivityStats
-	@Binding var filter: ActivityFilter
-
-	var body: some View {
-		HStack(alignment: .top, spacing: 10) {
-			Card(title: "Runs · 24 hours") {
-				Text(stats.runs.formatted()).font(.title2.weight(.semibold)).monospacedDigit()
-				Sparkline(values: stats.hourly)
-			}
-			Button {
-				filter.failedOnly.toggle()
-			} label: {
-				Card(title: "Failed calls", on: filter.failedOnly) {
-					Text(stats.failedCalls.formatted()).font(.title2.weight(.semibold)).monospacedDigit()
-						.foregroundStyle(stats.failedCalls > 0 ? .red : .primary)
-					Text("of \(plural(stats.calls, "call"))").font(.caption).foregroundStyle(.secondary)
-				}
-			}
-			.buttonStyle(.plain)
-			.help(filter.failedOnly ? "Show every run" : "Show only runs with failures")
-			Button {
-				if let slowest = stats.slowest, let server = store.server(forTool: slowest.tool)?.name {
-					filter.server = filter.server == server ? nil : server
-				}
-			} label: {
-				Card(title: "Slowest tool") {
-					if let slowest = stats.slowest {
-						Text(toolName(slowest.tool)).font(.headline).lineLimit(2).minimumScaleFactor(0.85)
-						Text("\(formatMicroseconds(slowest.avgMs * 1000)) avg · \(plural(slowest.calls, "call"))").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-					} else {
-						Text("–").font(.title2.weight(.semibold)).foregroundStyle(.secondary)
-					}
-				}
-			}
-			.buttonStyle(.plain)
-			.help(stats.slowest.map { "\($0.tool): show only runs on its server" } ?? "")
-			Card(title: "Agents") {
-				Text(stats.agents.count.formatted()).font(.title2.weight(.semibold)).monospacedDigit()
-				Text(stats.agents.prefix(3).map(\.client).joined(separator: ", ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-			}
-		}
-	}
-
-	private func toolName(_ tool: String) -> String {
-		guard let server = store.server(forTool: tool) else { return tool }
-		return String(tool.dropFirst(server.toolPrefix.count))
-	}
-}
-
-private struct Card<Content: View>: View {
-	let title: String
-	var on = false
-	@ViewBuilder let content: () -> Content
-
-	var body: some View {
-		VStack(alignment: .leading, spacing: 4) {
-			Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-			content()
-		}
-		.padding(12)
-		.frame(maxWidth: .infinity, minHeight: 86, alignment: .topLeading)
-		.background(on ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
-		.overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(on ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.08)))
-		.contentShape(RoundedRectangle(cornerRadius: 10))
-	}
-}
-
-/// Runs per hour as bars, the busiest hour full height.
-private struct Sparkline: View {
-	let values: [Int]
-
-	var body: some View {
-		let top = max(1, values.max() ?? 1)
-		HStack(alignment: .bottom, spacing: 2) {
-			ForEach(Array(values.enumerated()), id: \.offset) { _, value in
-				RoundedRectangle(cornerRadius: 1)
-					.fill(value > 0 ? Color.pink.opacity(0.8) : Color.primary.opacity(0.1))
-					.frame(maxWidth: 8, minHeight: 2, maxHeight: max(2, 20 * CGFloat(value) / CGFloat(top)))
-			}
-		}
-		.frame(height: 20, alignment: .bottom)
-		.help("Runs in each hour of the last 24")
 	}
 }
 
