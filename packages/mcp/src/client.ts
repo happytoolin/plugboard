@@ -219,11 +219,16 @@ function validateListPage(
 	key: string,
 	value: unknown,
 	isItem: (item: Record<string, unknown>) => boolean,
+	/** When given, invalid entries are passed here and left out instead of failing the page. Plugboard fork. */
+	skip?: (item: unknown) => void,
 ): { items: Record<string, unknown>[]; nextCursor?: string } {
-	const items = isObject(value) ? value[key] : undefined;
-	if (!isObject(value) || !Array.isArray(items)) throw invalid(`Invalid MCP ${method} result`);
-	for (const item of items) {
-		if (!isObject(item) || !isItem(item)) throw invalid(`Invalid entry in MCP ${method} result`);
+	const listed = isObject(value) ? value[key] : undefined;
+	if (!isObject(value) || !Array.isArray(listed)) throw invalid(`Invalid MCP ${method} result`);
+	const items: Record<string, unknown>[] = [];
+	for (const item of listed) {
+		if (isObject(item) && isItem(item)) items.push(item);
+		else if (skip) skip(item);
+		else throw invalid(`Invalid entry in MCP ${method} result`);
 	}
 	// Some servers end pagination with `null` or `""` instead of omitting the cursor.
 	const nextCursor = value.nextCursor === null || value.nextCursor === "" ? undefined : value.nextCursor;
@@ -284,7 +289,15 @@ function validateCallToolResult(value: unknown): CallToolResult {
 	if (!isObject(value) || (value.content !== undefined && !Array.isArray(value.content))) {
 		throw new McpError(JSON_RPC_ERROR_CODES.invalidRequest, "Invalid MCP tools/call result");
 	}
-	return (value.content === undefined ? { ...value, content: [] } : value) as unknown as CallToolResult;
+	if (value.content === undefined) return { ...value, content: [] } as unknown as CallToolResult;
+	// Callers read `block.type` and `block.text`: entries that are not blocks are dropped, and a text
+	// block's non-string text becomes a string. Plugboard fork.
+	const content = (value.content as unknown[]).flatMap((block) => {
+		if (!isObject(block) || typeof block.type !== "string") return [];
+		if (block.type === "text" && typeof block.text !== "string") return [{ ...block, text: block.text === undefined ? "" : JSON.stringify(block.text) }];
+		return [block];
+	});
+	return { ...value, content } as unknown as CallToolResult;
 }
 
 /**
@@ -708,7 +721,15 @@ export class McpClient {
 	): Promise<{ items: Record<string, unknown>[]; nextCursor?: string }> {
 		const result = await this.request(method, cursor === undefined ? undefined : { cursor }, options);
 		if (cursor === undefined) this.recordCacheHints(method, result);
-		return validateListPage(method, key, result, isItem);
+		// One malformed tool must not hide the server's other tools.
+		const skip =
+			method === "tools/list"
+				? (item: unknown) => {
+						const name = isObject(item) && typeof item.name === "string" ? item.name : "(no name)";
+						this.options.onWarning?.(`Ignoring MCP tool ${name}: it needs a string name and an object inputSchema`);
+					}
+				: undefined;
+		return validateListPage(method, key, result, isItem, skip);
 	}
 
 	private recordCacheHints(method: string, result: unknown): void {

@@ -109,6 +109,31 @@ function describe(error: unknown): string {
 	return text.length > MAX_MESSAGE ? `${text.slice(0, MAX_MESSAGE - 1)}…` : text;
 }
 
+/** Longest error text from a server that reaches agents (and logs); the rest is cut. */
+export const MAX_UPSTREAM_ERROR_CHARS = 4_000;
+/** Deepest result nesting accepted: JSON.stringify (logs, traces, shaping) overflows the stack and stalls the daemon on deeper ones. */
+export const MAX_RESULT_DEPTH = 256;
+
+/** A server's error, its text cut to MAX_UPSTREAM_ERROR_CHARS. The same object, so its class still tells timeouts and the like apart. */
+function clipError(error: unknown): unknown {
+	if (error instanceof Error && error.message.length > MAX_UPSTREAM_ERROR_CHARS) {
+		error.message = `${error.message.slice(0, MAX_UPSTREAM_ERROR_CHARS)}… (${(error.message.length - MAX_UPSTREAM_ERROR_CHARS).toLocaleString("en")} more characters)`;
+	}
+	return error;
+}
+
+/** Whether a parsed JSON value nests deeper than `max` arrays and objects. Iterative, and stops early. */
+export function nestsDeeperThan(value: unknown, max: number): boolean {
+	const stack: [unknown, number][] = [[value, 0]];
+	while (stack.length > 0) {
+		const [item, depth] = stack.pop() as [unknown, number];
+		if (item === null || typeof item !== "object") continue;
+		if (depth >= max) return true;
+		for (const child of Array.isArray(item) ? item : Object.values(item)) if (child !== null && typeof child === "object") stack.push([child, depth + 1]);
+	}
+	return false;
+}
+
 function isAuthError(error: unknown): boolean {
 	return error instanceof McpAuthRequiredError || error instanceof McpOAuthAuthorizationRequiredError;
 }
@@ -198,7 +223,9 @@ export class UpstreamConnection {
 		const span = activeSpan();
 		span?.setAttributes({ [PB.connectionId]: this.connectionIdValue ?? "", [PB.era]: client.era ?? "", [ATTR_MCP_PROTOCOL_VERSION]: client.protocolVersion ?? "" });
 		const elicit = options.elicit;
-		const handler: ElicitationHandler | undefined = elicit ? (request, context) => elicit(request, context.signal) : undefined;
+		// A question lives no longer than its call: once the call fails or times out, the user is not left answering it.
+		const callOver = new AbortController();
+		const handler: ElicitationHandler | undefined = elicit ? (request, context) => elicit(request, AbortSignal.any([context.signal, callOver.signal])) : undefined;
 		if (handler) this.elicitors.add(handler);
 		let lastStatus: string | undefined;
 		const onTask = (task: Task) => {
@@ -209,9 +236,10 @@ export class UpstreamConnection {
 			lastStatus = task.status;
 			span?.addEvent("task", { [PB.taskId]: task.taskId, [PB.taskStatus]: task.status, ...(task.statusMessage ? { message: task.statusMessage.slice(0, 300) } : {}) });
 		};
+		let result: CallToolResult;
 		try {
 			// The caller span (the runner's tools/call) continues on the upstream server: _meta.traceparent.
-			return await client.callTool(name, args, {
+			result = await client.callTool(name, args, {
 				...(options.signal ? { signal: options.signal } : {}),
 				...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
 				...(handler ? { onElicitation: handler } : {}),
@@ -223,10 +251,17 @@ export class UpstreamConnection {
 				},
 				meta: injectContext(),
 			});
+		} catch (error) {
+			throw clipError(error);
 		} finally {
 			if (handler) this.elicitors.delete(handler);
+			callOver.abort();
 			this.touch();
 		}
+		if (nestsDeeperThan(result, MAX_RESULT_DEPTH)) {
+			throw new Error(`${this.name} returned a result nested more than ${MAX_RESULT_DEPTH} levels deep, which Plugboard does not accept. The call may have run.`);
+		}
+		return result;
 	}
 
 	/** The server's resources (every page), or none when it offers no resources. */
@@ -265,6 +300,8 @@ export class UpstreamConnection {
 			this.touch();
 			try {
 				return await run(client);
+			} catch (error) {
+				throw clipError(error);
 			} finally {
 				this.touch();
 			}
@@ -446,6 +483,8 @@ export class UpstreamConnection {
 				// Servers may ask the user something mid-call: the calling agent's window, else the broker.
 				...(this.deps.elicit ? { onElicitation: (request: ElicitRequestParams, context: { signal: AbortSignal }) => this.answerQuestion(request, context.signal), elicitationModes: ["form", "url"] as const } : {}),
 				...(this.deps.requestTimeoutMs ? { requestTimeoutMs: this.deps.requestTimeoutMs } : {}),
+				// Tools left out of a list for being malformed: the user sees why in the traces.
+				onWarning: (message: string) => emitEvent("plugboard.upstream.warning", { [PB.server]: this.name, message: message.slice(0, MAX_MESSAGE) }, "warn"),
 			});
 			const transport = await this.createTransport();
 			this.transport = transport;

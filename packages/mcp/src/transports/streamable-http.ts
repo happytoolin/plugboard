@@ -36,6 +36,8 @@ export interface ConsumeSseOptions {
 	onId?(id: string): void;
 	/** Called for every valid `retry` field, in milliseconds. */
 	onRetry?(delayMs: number): void;
+	/** Checked after each chunk: true stops reading and cancels the stream. Plugboard fork. */
+	stop?(): boolean;
 }
 
 export async function consumeSseStream(stream: ReadableStream<Uint8Array>, options: ConsumeSseOptions): Promise<void> {
@@ -96,6 +98,10 @@ export async function consumeSseStream(stream: ReadableStream<Uint8Array>, optio
 				processLine(buffered.slice(0, newline));
 				buffered = buffered.slice(newline + 1);
 				newline = buffered.indexOf("\n");
+			}
+			if (options.stop?.()) {
+				await reader.cancel().catch(() => {});
+				return;
 			}
 			if (Buffer.byteLength(buffered) > maxEventBytes)
 				throw new Error(`MCP SSE event exceeds ${maxEventBytes} bytes`);
@@ -176,6 +182,30 @@ function isTransientStatus(status: number): boolean {
 
 function discard(response: Response): Promise<void> {
 	return response.body?.cancel().catch(() => {}) ?? Promise.resolve();
+}
+
+/** At most `max` bytes of a body as text; the rest is cancelled unread. `more` says whether there was more. Plugboard fork. */
+async function readUpTo(response: Response, max: number): Promise<{ text: string; more: boolean }> {
+	if (!response.body) return { text: "", more: false };
+	const reader = response.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) return { text: Buffer.concat(chunks).toString("utf8"), more: false };
+			const room = max - size;
+			if (value.byteLength > room) {
+				chunks.push(value.subarray(0, room));
+				await reader.cancel().catch(() => {});
+				return { text: Buffer.concat(chunks).toString("utf8"), more: true };
+			}
+			chunks.push(value);
+			size += value.byteLength;
+		}
+	} finally {
+		reader.releaseLock();
+	}
 }
 
 function describeHttpFailure(status: number, body: string): string {
@@ -269,7 +299,15 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		}
 		const type = contentType(response);
 		if (type === "application/json") {
-			const body: unknown = await response.json();
+			// The same cap as stdio lines and SSE events: a huge body must not reach memory whole.
+			const max = this.options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES;
+			const declared = Number(response.headers.get("content-length") ?? Number.NaN);
+			const read = Number.isFinite(declared) && declared > max ? { text: "", more: true } : await readUpTo(response, max);
+			if (read.more) {
+				await discard(response);
+				throw new McpHttpError(response.status, `MCP response to ${message.method} exceeds ${max} bytes`);
+			}
+			const body: unknown = JSON.parse(read.text);
 			for (const item of Array.isArray(body) ? body : [body]) this.emitMessage(parseJsonRpcMessage(item));
 			return;
 		}
@@ -380,7 +418,7 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 	private async checkResponse(response: Response): Promise<void> {
 		if (response.ok) return;
 		// A copy, not a slice: V8 slices keep the whole body alive, and the error keeps this excerpt.
-		const body = `${(await response.text().catch(() => "")).slice(0, MAX_ERROR_BODY_BYTES)} `.slice(0, -1);
+		const body = (await readUpTo(response, MAX_ERROR_BODY_BYTES).catch(() => ({ text: "" }))).text;
 		if (response.status === 401) throw new McpAuthRequiredError(response, body);
 		if (response.status === 404 && this.sessionIdValue) throw new McpSessionExpiredError(body);
 		throw new McpHttpError(response.status, describeHttpFailure(response.status, body), body);
@@ -390,8 +428,10 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		stream: ReadableStream<Uint8Array>,
 		cursor: StreamCursor,
 		onMessage?: (message: JsonRpcMessage) => void,
+		stop?: () => boolean,
 	): Promise<void> {
 		await consumeSseStream(stream, {
+			...(stop ? { stop } : {}),
 			maxEventBytes: this.options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES,
 			onId: (id) => {
 				cursor.lastEventId = id;
@@ -437,7 +477,8 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		for (let attempt = 0; ; ) {
 			if (stream) {
 				try {
-					await this.consumeSse(stream, cursor, onMessage);
+					// Answered: stop reading, so a server that leaves the stream open does not hold the connection.
+					await this.consumeSse(stream, cursor, onMessage, () => answered);
 					failure = undefined;
 				} catch (error) {
 					failure = error;

@@ -46,6 +46,8 @@ const MAX_CONCURRENT = 4;
  * script can keep computing during that pause; this cap bounds it.
  */
 const WALL_CAP_MS = 5 * 60_000;
+/** Longest tool description in declarations (search, describe): a server's megabytes of text must not flood the agent's context. */
+const MAX_DESCRIPTION_CHARS = 4_000;
 const MAX_QUEUED = 32;
 /** Oversized results are kept this long, so the agent can read the parts it needs. */
 const REF_TTL_MS = 30 * 60_000;
@@ -782,7 +784,8 @@ export class CodeRunner {
 	private sandboxTool(original: CatalogTool, scope?: Scope): CodemodeTool {
 		const tool = this.shown(original, scope);
 		const notes = tool.server === RECIPES_SERVER ? undefined : this.notesText(tool);
-		const description = [tool.description, notes].filter(Boolean).join("\n\n");
+		const own = tool.description && tool.description.length > MAX_DESCRIPTION_CHARS ? `${tool.description.slice(0, MAX_DESCRIPTION_CHARS)}… (${(tool.description.length - MAX_DESCRIPTION_CHARS).toLocaleString("en")} more characters)` : tool.description;
+		const description = [own, notes].filter(Boolean).join("\n\n");
 		// A tool without a declared result type gets the one learned from its results.
 		const outputSchema = tool.outputSchema ?? this.deps.shapes.schema(tool.id, tool.hash);
 		return {
@@ -1113,8 +1116,14 @@ export class CodeRunner {
 
 	/** Apply the tool's approved view, then the token budget. Errors and small results pass unchanged. */
 	private shapeForAgent(tool: CatalogTool, result: CallToolResult, scope?: Scope): { result: CallToolResult; cut: boolean; trimmed: boolean } {
-		if (result.isError) return { result, cut: false, trimmed: false };
 		const maxChars = (scope?.profile.maxOutputTokens ?? this.deps.config().codemode.maxOutputTokens) * CHARS_PER_TOKEN;
+		if (result.isError) {
+			// An error's text stays whole up to the budget; a server's megabytes of it would flood the agent.
+			const message = resultText(result);
+			if (message.length <= maxChars) return { result, cut: false, trimmed: false };
+			const text = `${message.slice(0, maxChars)}… (${(message.length - maxChars).toLocaleString("en")} more characters)`;
+			return { result: { ...result, content: [{ type: "text", text }] }, cut: false, trimmed: true };
+		}
 		const others = result.content.filter((block) => block.type !== "text");
 		const text = resultText(result);
 		const structured = result.structuredContent === undefined ? 0 : (JSON.stringify(result.structuredContent) ?? "").length;
