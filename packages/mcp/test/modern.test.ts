@@ -728,7 +728,7 @@ describe("Tasks extension (Plugboard fork)", () => {
 					return { resultType: "complete", taskId: "t1", status: "completed", ...TASK, result: { content: [{ type: "text", text: "done" }], isError: false } };
 				},
 				"tasks/update": (request) => {
-					updates.push(request.params?.inputResponses);
+					updates.push((request.params as { inputResponses?: unknown } | undefined)?.inputResponses);
 					return { resultType: "complete" };
 				},
 			},

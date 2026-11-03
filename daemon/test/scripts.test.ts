@@ -101,9 +101,9 @@ describe("scripts that read like an SDK", () => {
 		const { runner } = setup({ big: { tools: [{ name: "query_rows", description: long, inputSchema: { type: "object" } }], handlers: {} } });
 		const described = runner.describe(["big__query_rows", "big__query_rows"]);
 		expect(described.match(/query_rows\(args/g)).toHaveLength(1);
-		expect(described).toContain(long.trim().slice(-40));
+		expect(described).toContain("(1,600 more characters)");
 		const found = await runner.search("query rows");
-		expect(found).toContain('… (cut here: describe({ tools: ["big__query_rows"] }) shows all 5,600 characters)');
+		expect(found).toContain('… (cut here: describe({ tools: ["big__query_rows"] }) shows more of its 5,600 characters)');
 		expect(found.length).toBeLessThan(3_000);
 	});
 

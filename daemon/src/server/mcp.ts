@@ -428,10 +428,36 @@ async function callOne(deps: ServerDeps, args: Record<string, unknown>, options:
 		...(scope ? { scope } : {}),
 	});
 	return {
-		content: result.content as never,
+		content: agentContent(result.content) as never,
 		...(result.structuredContent !== undefined ? { structuredContent: result.structuredContent as never } : {}),
 		...(result.isError ? { isError: true } : {}),
 	};
+}
+
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * A server's content blocks as the agent's client accepts them. The MCP server library checks each
+ * block, and one it rejects (an unknown type, an image that is not base64) would fail the whole
+ * response; such a block becomes a line of text saying what it was.
+ */
+export function agentContent(blocks: readonly unknown[]): unknown[] {
+	return blocks.map((block) => {
+		const b = isRecord(block) ? block : {};
+		const resource = isRecord(b.resource) ? b.resource : undefined;
+		const valid =
+			b.type === "text"
+				? typeof b.text === "string"
+				: b.type === "image" || b.type === "audio"
+					? typeof b.data === "string" && typeof b.mimeType === "string" && b.data.length % 4 === 0 && BASE64.test(b.data)
+					: b.type === "resource_link"
+						? typeof b.uri === "string" && typeof b.name === "string"
+						: b.type === "resource"
+							? typeof resource?.uri === "string" && (typeof resource.text === "string" || typeof resource.blob === "string")
+							: false;
+		return valid ? block : { type: "text", text: `[${typeof b.type === "string" ? b.type.slice(0, 40) : "unknown"} content Plugboard could not pass on]` };
+	});
 }
 
 /** What the agent's client can show the user (MCP elicitation), on a 2026-07-28 request. */

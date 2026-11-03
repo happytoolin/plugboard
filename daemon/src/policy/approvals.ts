@@ -337,10 +337,12 @@ type FormValue = string | number | boolean | string[];
 /** Only the fields a form asked for, each of a primitive type (MCP elicitation forms are flat). */
 export function formContent(schema: Record<string, unknown> | undefined, content: unknown): Record<string, FormValue> | undefined {
 	if (!content || typeof content !== "object" || Array.isArray(content)) return undefined;
-	const properties = (schema?.properties ?? {}) as Record<string, unknown>;
+	// A server's schema may be anything: only its own, listed fields count (not "constructor" and the like).
+	const listed = schema?.properties;
+	const properties = listed && typeof listed === "object" && !Array.isArray(listed) ? (listed as Record<string, unknown>) : {};
 	const out: Record<string, FormValue> = {};
 	for (const [key, value] of Object.entries(content as Record<string, unknown>)) {
-		if (!(key in properties)) continue;
+		if (!Object.hasOwn(properties, key)) continue;
 		if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") out[key] = value;
 		else if (Array.isArray(value) && value.every((item) => typeof item === "string")) out[key] = value as string[];
 	}
