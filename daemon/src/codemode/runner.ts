@@ -4,7 +4,7 @@ import { checkArgs } from "./args-check.ts";
 import { declareTools } from "./declarations.ts";
 import type { CallToolResult } from "@plugboard/mcp";
 import type { Catalog } from "../catalog/catalog.ts";
-import { toolSignature as signature } from "../catalog/signature.ts";
+import { toolSignature as signature, withDefaultsOptional } from "../catalog/signature.ts";
 import type { CatalogTool } from "../catalog/types.ts";
 import type { PlugConfig, Profile } from "../config/types.ts";
 import { context, type Span, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
@@ -52,6 +52,8 @@ const REF_TTL_MS = 30 * 60_000;
 const MAX_REFS = 50;
 /** Kept results in all, in characters of JSON: the oldest go first past this. */
 const MAX_REF_CHARS = 64 * 1024 * 1024;
+/** How much of each description search's declarations show. */
+const SEARCH_DESCRIPTION_CHARS = 1_000;
 
 export interface RunnerDeps {
 	catalog: Catalog;
@@ -710,7 +712,8 @@ export class CodeRunner {
 		const lines = hits.map((hit) => `- ${signature(hit)}${tags.get(hit.id)}: ${firstLine(this.shown(hit, scope).description)}`);
 		// Declarations only for tools that can run: they are what the model will try next.
 		const fails = (hit: CatalogTool) => Boolean(tags.get(hit.id)?.startsWith(" [blocked") || tags.get(hit.id)?.includes(" unavailable: "));
-		const top = hits.filter((hit) => !fails(hit)).slice(0, 3).map((hit) => this.sandboxTool(hit, scope));
+		// Cut long descriptions here: a search reads three at once, and describe has the whole text.
+		const top = hits.filter((hit) => !fails(hit)).slice(0, 3).map((hit) => this.sandboxTool(hit, scope, SEARCH_DESCRIPTION_CHARS));
 		const blocked = hits.filter(fails).length;
 		const blockedNote = blocked ? "\n\nTools tagged [blocked] or [… unavailable] will fail if called; do not retry them." : "";
 		return `${lines.join("\n")}${blockedNote}${top.length ? `\n\nDeclarations of the top ${top.length}:\n\`\`\`ts\n${declareTools(top)}\n\`\`\`` : ""}${note}`;
@@ -722,7 +725,7 @@ export class CodeRunner {
 		// What each server says about itself (MCP instructions), once per server.
 		const told = new Set<string>();
 		const servers = new Map(this.deps.catalog.servers().map((s) => [s.server, s]));
-		for (const id of ids) {
+		for (const id of new Set(ids)) {
 			const tool = this.toolById(id, scope);
 			if (!tool) {
 				const config = this.deps.config();
@@ -748,7 +751,8 @@ export class CodeRunner {
 				continue;
 			}
 			const note = this.deps.config().servers[tool.server]?.note;
-			const shape = tool.outputSchema ? undefined : this.deps.shapes.get(tool.id, tool.hash);
+			// What the declaration shows: a type learned from calls only when one was kept (large ones aren't).
+			const learned = tool.outputSchema ? undefined : this.deps.shapes.schema(tool.id, tool.hash);
 			const view = this.deps.improvements?.viewFor(tool.id);
 			const codeMode = isCodeModeTool(tool);
 			const instructions = !told.has(tool.server) ? servers.get(tool.server)?.instructions?.trim() : undefined;
@@ -762,7 +766,7 @@ export class CodeRunner {
 						? `// ${tool.id} runs scripts in a sandbox of its own, with its own API (not Plugboard's tools.*). Send your script straight to it: call({ tool: "${tool.id}", args: { ${codeParam}: "…" } }). Don't call it from inside execute: that nests one script in another.`
 						: undefined,
 					declareTools([this.sandboxTool(tool, scope)]),
-					tool.outputSchema ? undefined : shape ? "// The result type above was learned from earlier calls (the tool declares none): fields may be missing or extra." : "// No declared result type yet; the script receives parsed JSON or text. It is learned from the first calls.",
+					tool.outputSchema ? undefined : learned ? "// The result type above was learned from earlier calls (the tool declares none): fields may be missing or extra." : "// No declared result type yet; the script receives parsed JSON or text. It is learned from the first calls.",
 					view ? `// With call, the result is trimmed to these fields (approved view): ${view.fields.join(", ")}. Scripts get the full result.` : undefined,
 				]
 					.filter(Boolean)
@@ -779,16 +783,18 @@ export class CodeRunner {
 		return presentTool(tool, settingsFor(this.deps.config(), tool, scope));
 	}
 
-	private sandboxTool(original: CatalogTool, scope?: Scope): CodemodeTool {
+	private sandboxTool(original: CatalogTool, scope?: Scope, maxDescription?: number): CodemodeTool {
 		const tool = this.shown(original, scope);
 		const notes = tool.server === RECIPES_SERVER ? undefined : this.notesText(tool);
-		const description = [tool.description, notes].filter(Boolean).join("\n\n");
+		const full = tool.description ?? "";
+		const own = maxDescription !== undefined && full.length > maxDescription ? `${full.slice(0, maxDescription).trimEnd()}… (cut here: describe({ tools: ["${tool.id}"] }) shows all ${full.length.toLocaleString("en")} characters)` : full;
+		const description = [own, notes].filter(Boolean).join("\n\n");
 		// A tool without a declared result type gets the one learned from its results.
 		const outputSchema = tool.outputSchema ?? this.deps.shapes.schema(tool.id, tool.hash);
 		return {
 			name: tool.id,
 			...(description ? { description } : {}),
-			inputSchema: tool.inputSchema,
+			inputSchema: withDefaultsOptional(tool.inputSchema),
 			...(outputSchema ? { outputSchema } : {}),
 			execute: async () => undefined,
 		};

@@ -291,3 +291,14 @@ describe("search", () => {
 		expect(hit?.score).toBeGreaterThan(0);
 	});
 });
+
+describe("searching with a huge query", () => {
+	it("answers at once, using only the first words", () => {
+		const catalog = new Catalog(openStateDb(":memory:"));
+		catalog.replaceServerTools("linear", [{ name: "list_issues", description: "List issues", inputSchema: { type: "object" } }], { fetchedAt: Date.now() });
+		const started = performance.now();
+		const hits = catalog.search(`list issues ${"word".repeat(3)} `.repeat(90_000));
+		expect(performance.now() - started).toBeLessThan(500);
+		expect(hits.map((hit) => hit.id)).toEqual(["linear__list_issues"]);
+	});
+});

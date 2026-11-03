@@ -414,7 +414,11 @@ async function callOne(deps: ServerDeps, args: Record<string, unknown>, options:
 			.map((t) => t.id);
 		return textResult(`Unknown tool ${id || "(none)"}.${guess.length ? ` Did you mean: ${guess.join(", ")}?` : " Find tools with search."}`, true);
 	}
-	const toolArgs = typeof args.args === "object" && args.args !== null && !Array.isArray(args.args) ? (args.args as Record<string, unknown>) : {};
+	// Arguments of the wrong kind are refused, not dropped: calling with none could do something else.
+	if (args.args !== undefined && args.args !== null && (typeof args.args !== "object" || Array.isArray(args.args))) {
+		return textResult(`Not sent: args must be an object of ${id}'s arguments, not ${Array.isArray(args.args) ? "a list" : `a ${typeof args.args}`}. For example: call({ tool: "${id}", args: { … } }).`, true);
+	}
+	const toolArgs = (args.args ?? {}) as Record<string, unknown>;
 	// Shaped for the model's context (views, overviews of large results) and logged by the runner.
 	const result = await deps.runner.callForAgent(tool, toolArgs, {
 		client,

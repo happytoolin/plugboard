@@ -1,3 +1,4 @@
+import { requiredFields } from "../catalog/signature.ts";
 import type { CatalogTool } from "../catalog/types.ts";
 
 /**
@@ -76,7 +77,7 @@ export function checkArgs(tool: CatalogTool, args: unknown): string | undefined 
 	const given = args as Record<string, unknown>;
 	const props = schema.properties ?? {};
 	const known = Object.keys(props);
-	const required = Array.isArray(schema.required) ? (schema.required as string[]) : [];
+	const required = requiredFields(tool.inputSchema);
 	const problems: string[] = [];
 	const unknown = Object.keys(given).filter((key) => !(key in props));
 	for (const key of required) {

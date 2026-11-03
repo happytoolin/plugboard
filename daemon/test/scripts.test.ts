@@ -81,10 +81,30 @@ describe("scripts that read like an SDK", () => {
 		expect(checkArgs(tool("s__x"), { id: "A" })).toBeUndefined();
 	});
 
+	it("lets the server fill in a required field that has a default", () => {
+		// Supabase's list_tables: both fields required in the schema, both with defaults.
+		const inputSchema = { type: "object", properties: { schemas: { type: "array", default: ["public"] }, verbose: { type: "boolean", default: false }, name: { type: "string" } }, required: ["schemas", "verbose", "name"] };
+		const tool = { id: "supabase__list_tables", server: "supabase", name: "list_tables", hash: "h", inputSchema };
+		expect(checkArgs(tool, { name: "x" })).toBeUndefined();
+		expect(checkArgs(tool, {})).toContain('missing "name"');
+		expect(checkArgs(tool, {})).not.toContain('missing "schemas"');
+	});
+
 	it("names the tool in its errors", async () => {
 		const { runner } = setup({ t: { tools: [{ name: "boom", inputSchema: { type: "object" } }], handlers: { boom: () => ({ content: [{ type: "text", text: "Rate limited" }], isError: true }) } } });
 		const outcome = await runner.execute("try { await tools.t.boom({}) } catch (e) { return e.message }", { client: "agent" });
 		expect(outcome.text).toContain("t__boom: Rate limited");
+	});
+
+	it("describes each tool once, and cuts long descriptions in search, not in describe", async () => {
+		const long = "Runs a query. ".repeat(400);
+		const { runner } = setup({ big: { tools: [{ name: "query_rows", description: long, inputSchema: { type: "object" } }], handlers: {} } });
+		const described = runner.describe(["big__query_rows", "big__query_rows"]);
+		expect(described.match(/query_rows\(args/g)).toHaveLength(1);
+		expect(described).toContain(long.trim().slice(-40));
+		const found = await runner.search("query rows");
+		expect(found).toContain('… (cut here: describe({ tools: ["big__query_rows"] }) shows all 5,600 characters)');
+		expect(found.length).toBeLessThan(3_000);
 	});
 
 	it("learns result types from calls and shows them in the declaration", async () => {

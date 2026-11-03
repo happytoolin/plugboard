@@ -240,6 +240,7 @@ export class UpstreamConnection {
 
 	async readResource(uri: string, options: { signal?: AbortSignal; elicit?: Elicitor } = {}): Promise<ReadResourceResult> {
 		return this.traced("resources/read", (client) => {
+			if (!client.serverCapabilities?.resources) throw new Error(`${this.name} offers no resources. listResources() shows the servers that do.`);
 			const elicit = options.elicit;
 			return client.readResource(uri, { ...(options.signal ? { signal: options.signal } : {}), ...(elicit ? { onElicitation: (request, context) => elicit(request, context.signal) } : {}), meta: injectContext() });
 		});

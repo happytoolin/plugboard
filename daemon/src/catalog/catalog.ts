@@ -128,8 +128,17 @@ function toCatalogTool(row: ToolRow): CatalogTool {
 }
 
 /** Quoted prefix tokens joined by OR: no user text reaches FTS5 as syntax. */
+/**
+ * The words of a search as a full-text query: the first few distinct ones. SQLite runs a search on
+ * the daemon's one thread, and a query of thousands of OR'd prefix terms took minutes, blocking every
+ * agent; no tool search needs more than a few dozen words.
+ */
+const MAX_QUERY_CHARS = 2_000;
+const MAX_QUERY_WORDS = 32;
+
 function ftsQuery(query: string): string {
-	return words(query)
+	return [...new Set(words(query.slice(0, MAX_QUERY_CHARS)))]
+		.slice(0, MAX_QUERY_WORDS)
 		.map((word) => `"${word}"*`)
 		.join(" OR ");
 }

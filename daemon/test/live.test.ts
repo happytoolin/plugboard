@@ -319,3 +319,15 @@ describe("slow tools", () => {
 		});
 	}
 });
+
+describe("the call tool", () => {
+	it("refuses arguments that aren't an object instead of calling with none", async () => {
+		const client = await agent();
+		for (const args of [[1, 2], "x", 5]) {
+			const result = await client.callTool("call", { tool: "new__add", args } as never);
+			expect(result.isError).toBe(true);
+			expect(text(result)).toContain("Not sent: args must be an object of new__add's arguments");
+		}
+		await client.close();
+	});
+});
