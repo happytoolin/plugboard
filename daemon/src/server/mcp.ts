@@ -32,26 +32,24 @@ import type { UpstreamPrompts } from "./upstream-prompts.ts";
  * the instructions. See PLAN.md §6.
  */
 
-const EXECUTE_DESCRIPTION = `Run JavaScript that calls MCP tools, to chain calls, run them in parallel, or filter large results. Only the script's output and return value reach you; tool results stay in the sandbox.
+const EXECUTE_DESCRIPTION = `Run JavaScript that calls tools: chain calls, run them in parallel, filter large results. Only what the script outputs or returns reaches you.
 
-The input is raw JavaScript, run as the body of an async function in a QuickJS sandbox: top-level await and return work. There is no network, file system, timers, or modules; the only capability is calling tools.
-- \`await tools.<server>.<tool>(args)\` calls a tool, for example \`await tools.linear.list_issues({ limit: 5 })\` (the flat id \`tools.linear__list_issues\` works too). Find tools with the search tool, or \`await searchTools("query")\` inside the script; read their types with describe, or \`await describeTool(id)\`. Arguments are checked against the tool's schema before the call is sent.
-- A call resolves to the tool's structured result, or parsed JSON when the tool returns JSON text, or else its text. It rejects with an Error when the tool fails.
-- Output with \`text(value)\` or \`console.log(...)\`, or \`return\` a value.
-- \`store(key, value)\` and \`load(key)\` keep JSON values between scripts. This is shared scratch space, not private storage: never put secrets in it.
-- \`recipes.<name>(args)\` runs a recipe: a saved script the user approved (search finds them).
-- \`await listResources(server?)\` lists the servers' resources (documents, files, schemas) and URI templates; \`await readResource(server, uri)\` reads one.
-- Optional first line: \`// @options: {"timeout_ms": 60000, "max_output_tokens": 10000}\`. The timeout counts run time only; time waiting on tools is not counted.
-- Output too large for your context comes back as an overview (shape, list sizes, a sample), with the full value kept for 30 minutes under a result_ref. Pass it as input_ref to a new script, which reads it as \`input\`, or call \`await loadRef(ref)\` in any script, and return only the fields you need.
+The code is the body of an async function (top-level await and return work) in a sandbox with no network, files, timers, or modules.
+- \`await tools.<server>.<tool>(args)\` calls a tool, e.g. \`tools.linear.list_issues({ limit: 5 })\` (or the flat id, \`tools.linear__list_issues\`). Arguments are checked against the tool's schema first. It resolves to the structured result, parsed JSON, or text, and throws when the tool fails.
+- \`await searchTools(query)\` and \`await describeTool(id)\` work in scripts too.
+- Output with \`return\`, \`text(value)\`, or \`console.log\`.
+- \`store(key, value)\` and \`load(key)\` keep JSON between scripts (shared scratch: no secrets). \`recipes.<name>(args)\` runs a recipe the user approved. \`listResources(server?)\` and \`readResource(server, uri)\` read servers' resources.
+- An optional first line sets limits: \`// @options: {"timeout_ms": 60000, "max_output_tokens": 10000}\` (time waiting on tools is not counted).
+- Output too large for you comes back as an overview with a result_ref, kept 30 minutes: read it as \`input\` by passing input_ref, or with \`await loadRef(ref)\`.
 
-Batch independent calls with Promise.all, chain dependent ones, and return only what you need.`;
+Batch independent calls with Promise.all, and return only what you need.`;
 
 export const TOOL_DEFINITIONS = [
 	{
 		name: "search",
 		title: "Search tools",
 		description:
-			"Search the tools of every connected MCP server by keywords. Returns matching tool ids with a one-line summary, and TypeScript declarations for the best three. An empty query lists the servers. Use the ids with execute or call.",
+			"Search the tools of every connected MCP server by keywords. Returns matching tool ids with a one-line summary, and TypeScript declarations for the best match (and close runners-up). An empty query lists the servers. Use the ids with execute or call.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -131,15 +129,14 @@ export function serverInstructions(config: PlugConfig, catalog: Catalog): string
 		"Plugboard is one entry point to these MCP servers:",
 		...(lines.length ? lines : ["- (none configured yet; the user can add them with `plug add`)"]),
 		"",
-		"Tool ids look like server__tool. Find tools with search, read their types with describe, then run them with execute (a script that can make many calls and filter results) or call (one call).",
-		"Follow each server's note above; it comes from the user.",
+		"Tool ids look like server__tool. Find tools with search, read their types with describe, then run them with execute (a script: many calls, filtering) or call (one call). Follow each server's note above; it comes from the user.",
 		config.agentChanges === "locked"
 			? "The user locked Plugboard's settings: you can read them (plugboard__list_servers, review_server, insights) but not change them."
-			: "You can change Plugboard's own settings: call plugboard__change_tool to disable or enable one tool (or allow, ask, deny it), plugboard__change_server to disable or enable a whole server or make it read-only, and plugboard__list_servers, review_server, search_registry, add_server, remove_server, or sign_in for the rest. They are found with search and run with call. Disabling and blocking happen at once; enabling, allowing, and adding a server ask the user. Never pass secret values to them.",
-		"Servers can stop working (an expired sign-in, a missing secret). Search with an empty query to see which work right now and what the user must do for the others; results also tag tools that will fail. Do not retry a call that failed for those reasons.",
+			: "Plugboard's own settings are tools too (plugboard__change_tool, change_server, list_servers, add_server, sign_in, …; search \"plugboard\"), run with call. Tightening applies at once; enabling, allowing, and adding ask the user. Never pass secret values.",
+		"When a server stops working (an expired sign-in, a missing secret), search with an empty query to see what the user must do; don't retry calls that failed for that reason.",
 		...(config.agentChanges === "locked"
 			? []
-			: ["When a tool misleads you or keeps failing, propose a note on it (plugboard__propose_note) so other agents avoid it; a script you keep writing can become a recipe (plugboard__propose_recipe). plugboard__insights shows what keeps going wrong. The user approves each proposal."]),
+			: ["When a tool misleads you or keeps failing, propose a note on it (plugboard__propose_note); a script you keep writing can become a recipe (plugboard__propose_recipe). The user approves each."]),
 	].join("\n");
 }
 

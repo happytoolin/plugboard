@@ -63,6 +63,24 @@ describe("scripts that read like an SDK", () => {
 		expect(outcome.text).toContain('"list_issues"');
 	});
 
+	it("declares only the best match in search when no other comes close", async () => {
+		const { runner } = setup({
+			tracker: {
+				tools: [
+					{ name: "list_issues", description: "List issues.", inputSchema: { type: "object", properties: { limit: { type: "number" } } } },
+					{ name: "get_issue", description: "Get one issue.", inputSchema: { type: "object", properties: { id: { type: "string" } } } },
+					{ name: "list_teams", description: "List teams; each has issues.", inputSchema: { type: "object", properties: {} } },
+				],
+				handlers: {},
+			},
+		});
+		const clear = await runner.search("list issues");
+		expect(clear).toContain("Declaration of the best match");
+		expect(clear.match(/\(args: \{/g)).toHaveLength(1);
+		const close = await runner.search("issue");
+		expect(close).toContain("Declarations of the top 2");
+	});
+
 	it("suggests the tool meant when a name is misspelled", async () => {
 		const { runner } = issues();
 		const outcome = await runner.execute('return await tools.issue_tracker.get_isue({ id: "A" })', { client: "agent" });
@@ -117,7 +135,7 @@ describe("scripts that read like an SDK", () => {
 
 	it("learns result types from calls and shows them in the declaration", async () => {
 		const { runner } = issues();
-		expect(runner.describe(["issue_tracker__get_issue"])).toContain("It is learned from the first calls");
+		expect(runner.describe(["issue_tracker__get_issue"])).toContain("No result type yet");
 		await runner.execute('await tools.issue_tracker.get_issue({ id: "A" })', { client: "agent" });
 		const described = runner.describe(["issue_tracker__get_issue"]);
 		expect(described).toContain("issue_tracker: {");

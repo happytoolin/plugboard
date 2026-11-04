@@ -110,6 +110,14 @@ describe("plug connect", () => {
 		expect(undone.mcpServers.other).toBeDefined();
 	});
 
+	it("gives Pi Plugboard's tools directly, not inside Pi's own code mode", async () => {
+		const file = join(home, ".pi", "agent", "mcp.json");
+		expect((await plug("connect", "pi")).code).toBe(0);
+		const config = JSON.parse(await Bun.file(file).text());
+		expect(config.mcpServers.plugboard).toMatchObject({ exposure: "direct" });
+		expect(config.mcpServers.plugboard.args.at(-1)).toBe("mcp");
+	});
+
 	it("rejects sign-in for local servers through the daemon", async () => {
 		const response = await fetch(`${base}/api/auth/start`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ server: "echo" }) });
 		expect(response.status).toBe(400);

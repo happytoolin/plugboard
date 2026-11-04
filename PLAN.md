@@ -438,7 +438,7 @@ that needs it fresh can call `search` with no query.
 
 | Tool | Input | Does |
 |---|---|---|
-| `search` | `{ query?, server?, limit? = 8 }` | BM25 (SQLite FTS5) over tool name, description, parameter names, and server note. Returns one line per tool plus full TypeScript declarations for the top 3. With no query, lists servers and their tools. Reads only the cache, so it never starts a server. |
+| `search` | `{ query?, server?, limit? = 8 }` | BM25 (SQLite FTS5) over tool name, description, parameter names, and server note finds candidates; a rerank orders them by how much of the query each covers (the same word over a prefix, plurals, a few synonyms like create and save, reading tools over writing ones). Returns one line per tool plus full TypeScript declarations for the best match and any runner-up within 0.75 of its score (at most 3). With no query, lists servers and their tools. Reads only the cache, so it never starts a server. |
 | `describe` | `{ tools: string[] }` | Full TypeScript declarations (`renderDeclarations`), server instructions, and the observed output shape when a tool has no `outputSchema`. |
 | `execute` | `{ code }`: raw JS. The optional first line `// @options: {"timeout_ms":…, "max_output_tokens":…, "input_ref":…}` is Pi's format. | Runs the script in the pi-codemode sandbox. Returns a status line, the output, and the calls made (name, ok/error, ms). |
 | `call` | `{ tool, args }` | One direct call, for one-offs and for clients that handle code poorly. |

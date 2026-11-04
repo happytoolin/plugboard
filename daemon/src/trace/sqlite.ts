@@ -192,7 +192,7 @@ export class TraceDb {
 			this.db.transaction(() => {
 				for (const row of spans) s.span.run(row);
 				for (const row of logs) s.log.run(row);
-			})();
+			}).immediate();
 		} catch (error) {
 			// Tracing must never break the work it observes.
 			process.stderr.write(`plugboard: could not write traces: ${error instanceof Error ? error.message : error}\n`);

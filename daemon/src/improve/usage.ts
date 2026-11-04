@@ -59,7 +59,7 @@ export class UsageStore {
 				);
 			}
 			this.db.run("delete from field_usage where last_seen < ?", [now - KEEP_DAYS * 86_400_000]);
-		})();
+		}).immediate();
 	}
 
 	fields(toolId: string): FieldUse[] {

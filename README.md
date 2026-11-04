@@ -195,7 +195,9 @@ prevent.
 `plug connect <client>` adds Plugboard to Claude Code, Codex, Cursor, Pi, or Claude Desktop as the
 stdio command `plug mcp`. Claude Desktop reads its settings only when it starts: if it was
 already open, `plug connect` says "restart to load", and `plug connect claude-desktop --restart`
-(or the Restart button in the app) quits and reopens it.
+(or the Restart button in the app) quits and reopens it. Pi gets Plugboard's four tools directly
+(`"exposure": "direct"`): inside Pi's own code mode, agents nested one script in another and, in
+evals, took twice the turns and nearly three times the tokens.
 
 Clients that connect by URL use the daemon directly. `plug connect --url` prints:
 
@@ -392,6 +394,12 @@ Config (`~/.config/plugboard/config.jsonc`):
 
 The standard `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, and `OTEL_SDK_DISABLED` variables
 work too. Agents that send `_meta.traceparent` get Plugboard's spans inside their own trace.
+
+## Evals
+
+`evals/` measures what agents spend getting real work done through Plugboard: a search ranking
+benchmark, token costs of search and describe, and end-to-end runs in Claude Code and Pi against
+your servers (read-only tasks). See [evals/README.md](evals/README.md).
 
 ## Develop
 

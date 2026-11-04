@@ -2,7 +2,7 @@
 	"name": "plugboard",
 	"private": true,
 	"type": "module",
-	"workspaces": ["daemon", "packages/*"],
+	"workspaces": ["daemon", "packages/*", "evals"],
 	"scripts": {
 		"build": "bun run --cwd daemon build",
 		"dev": "bun run --cwd daemon dev",

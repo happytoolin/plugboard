@@ -5,12 +5,17 @@ import { VIA_META } from "../upstream/hub.ts";
 import { toolId } from "./ids.ts";
 import type { CatalogDiff, CatalogSearchHit, CatalogTool, ServerCatalogInfo, UpstreamTool } from "./types.ts";
 import { canonicalJson } from "../canonical.ts";
+import { queryWords, rankScore, stem, synonyms } from "./rank.ts";
 
 const DEFAULT_LIMIT = 8;
 const MAX_LIMIT = 50;
 /** Column order of `catalog_fts`: name, server, params, description. A name match outranks the rest. */
 const BM25_WEIGHTS = "10, 6, 3, 2";
 const MAX_SCHEMA_DEPTH = 8;
+/** How many full-text candidates the rerank looks at, at least. */
+const RERANK_POOL = 60;
+/** How much of a description the rerank reads: the start says what a tool is for. */
+const RANK_DESCRIPTION_CHARS = 600;
 
 const MIGRATIONS = [
 	`create table catalog_tools (
@@ -124,11 +129,20 @@ function toCatalogTool(row: ToolRow): CatalogTool {
 const MAX_QUERY_CHARS = 2_000;
 const MAX_QUERY_WORDS = 32;
 
-function ftsQuery(query: string): string {
-	return [...new Set(words(query.slice(0, MAX_QUERY_CHARS)))]
-		.slice(0, MAX_QUERY_WORDS)
-		.map((word) => `"${word}"*`)
-		.join(" OR ");
+/** The query's words, capped: what both the full-text query and the reranking use. */
+function searchWords(query: string): string[] {
+	return queryWords([...new Set(words(query.slice(0, MAX_QUERY_CHARS)))].slice(0, MAX_QUERY_WORDS));
+}
+
+/** Each word as a prefix, its singular too ("issues" finds "issue"), and its synonyms for recall. */
+function ftsQuery(query: readonly string[]): string {
+	const terms = new Set<string>();
+	for (const word of query) {
+		terms.add(word);
+		terms.add(stem(word));
+		for (const synonym of synonyms(word)) terms.add(synonym);
+	}
+	return [...terms].map((term) => `"${term}"*`).join(" OR ");
 }
 
 /**
@@ -142,14 +156,15 @@ export class Catalog {
 
 	/** Replaces one server's tools in a single transaction and reports what changed, by tool id. */
 	replaceServerTools(server: string, tools: UpstreamTool[], meta: { fetchedAt: number; ttlMs?: number; instructions?: string }): CatalogDiff {
-		return this.db.transaction(() => this.replace(server, tools, meta))();
+		// Immediate: it reads, then writes. A deferred one fails at once (no busy wait) when another process wrote in between.
+		return this.db.transaction(() => this.replace(server, tools, meta)).immediate();
 	}
 
 	removeServer(server: string): void {
 		this.db.transaction(() => {
 			this.db.run("delete from catalog_tools where server = ?", [server]);
 			this.db.run("delete from catalog_servers where server = ?", [server]);
-		})();
+		}).immediate();
 	}
 
 	/** All tools, or one server's, sorted by server then id. */
@@ -186,7 +201,8 @@ export class Catalog {
 
 	/** Best matches first. An empty query returns nothing; list with `tools()` instead. */
 	search(query: string, options: { server?: string; limit?: number } = {}): CatalogSearchHit[] {
-		const match = ftsQuery(query);
+		const asked = searchWords(query);
+		const match = ftsQuery(asked);
 		if (!match) return [];
 		const limit = Math.min(Math.max(Math.trunc(options.limit ?? DEFAULT_LIMIT), 1), MAX_LIMIT);
 		const bind: (string | number)[] = [match];
@@ -195,17 +211,32 @@ export class Catalog {
 			filter = "and t.server = ?";
 			bind.push(options.server);
 		}
-		bind.push(limit);
+		// BM25 picks the candidates; the rerank orders them (see rank.ts).
+		bind.push(Math.max(limit * 4, RERANK_POOL));
 		const rows = this.db
-			.query<ToolRow & { score: number }, (string | number)[]>(
-				`select t.*, -bm25(catalog_fts, ${BM25_WEIGHTS}) as score
+			.query<ToolRow & { score: number; f_name: string; f_server: string; f_params: string }, (string | number)[]>(
+				`select t.*, -bm25(catalog_fts, ${BM25_WEIGHTS}) as score,
+					catalog_fts.name as f_name, catalog_fts.server as f_server, catalog_fts.params as f_params
 				from catalog_fts join catalog_tools t on t.rowid = catalog_fts.rowid
 				where catalog_fts match ? ${filter}
 				order by score desc, t.server, t.id
 				limit ?`,
 			)
 			.all(...bind);
-		return rows.map((row) => ({ ...toCatalogTool(row), score: row.score }));
+		const top = rows[0]?.score ?? 0;
+		return rows
+			.map((row) => {
+				const fields = {
+					name: row.f_name.split(" ").filter(Boolean),
+					server: row.f_server.split(" ").filter(Boolean),
+					params: row.f_params.split(" ").filter(Boolean),
+					description: words((row.description ?? "").slice(0, RANK_DESCRIPTION_CHARS)),
+				};
+				const { f_name: _n, f_server: _s, f_params: _p, ...tool } = row;
+				return { ...toCatalogTool(tool), score: rankScore(asked, fields, row.score, top) };
+			})
+			.sort((a, b) => b.score - a.score || a.server.localeCompare(b.server) || a.id.localeCompare(b.id))
+			.slice(0, limit);
 	}
 
 	private replace(server: string, tools: UpstreamTool[], meta: { fetchedAt: number; ttlMs?: number; instructions?: string }): CatalogDiff {

@@ -34,7 +34,7 @@ import { type Improvements, RECIPES_SERVER } from "../improve/store.ts";
 import type { UsageStore } from "../improve/usage.ts";
 import { cleanStack, FIELDS_GLOBAL, instrument } from "./instrument.ts";
 import type { CallRecord, ExecutionLog } from "./log.ts";
-import { CHARS_PER_TOKEN, jsonOverview, textOverview } from "./overview.ts";
+import { CHARS_PER_TOKEN, jsonOverview, modelJson, textOverview } from "./overview.ts";
 import { argsHash, RepeatGuard } from "./repeat-guard.ts";
 import { createSandbox } from "./sandbox.ts";
 import type { ShapeStore } from "./shape.ts";
@@ -54,6 +54,8 @@ const REF_TTL_MS = 30 * 60_000;
 const MAX_REFS = 50;
 /** Kept results in all, in characters of JSON: the oldest go first past this. */
 const MAX_REF_CHARS = 64 * 1024 * 1024;
+/** How close (in search score) a runner-up must be to the best match for search to declare it too. */
+const CLOSE_SCORE = 0.75;
 /** How much of each description search's declarations show. */
 const SEARCH_DESCRIPTION_CHARS = 1_000;
 
@@ -357,7 +359,6 @@ export class CodeRunner {
 		if (!improvements) return;
 		const stamp = improvements.stamp();
 		if (stamp === this.recipesStamp) return;
-		this.recipesStamp = stamp;
 		const recipes = improvements.recipes();
 		const readOnly = (id: string) => this.deps.catalog.get(id)?.annotations?.readOnlyHint === true;
 		this.deps.catalog.replaceServerTools(
@@ -370,6 +371,8 @@ export class CodeRunner {
 			})),
 			{ fetchedAt: Date.now() },
 		);
+		// Only once copied: a failed copy is tried again next time.
+		this.recipesStamp = stamp;
 	}
 
 	/** Keep a value the model could not see in full; returns its result_ref. */
@@ -657,7 +660,7 @@ export class CodeRunner {
 	/**
 	 * The `search` tool's text. An empty query lists servers with their status (or one server's tools);
 	 * otherwise matching tools, each tagged when the policy blocks it or its server cannot be used now,
-	 * plus full declarations of the best three that can run. Searches are counted for insights.
+	 * plus full declarations of the best match that can run and of up to two that score about as well. Searches are counted for insights.
 	 */
 	async search(query: string, options: { server?: string; limit?: number; client?: string } = {}): Promise<string> {
 		this.syncRecipes();
@@ -724,10 +727,17 @@ export class CodeRunner {
 		// Declarations only for tools that can run: they are what the model will try next.
 		const fails = (hit: CatalogTool) => Boolean(tags.get(hit.id)?.startsWith(" [blocked") || tags.get(hit.id)?.includes(" unavailable: "));
 		// Cut long descriptions here: a search reads three at once, and describe has the whole text.
-		const top = hits.filter((hit) => !fails(hit)).slice(0, 3).map((hit) => this.sandboxTool(hit, SEARCH_DESCRIPTION_CHARS));
+		// The best one, and the next ones only when they score about as well: a clear winner needs no runners-up,
+		// and each declaration costs hundreds of tokens in every turn after.
+		const runnable = hits.filter((hit) => !fails(hit));
+		const best = runnable[0]?.score ?? 0;
+		const top = runnable
+			.filter((hit, i) => i === 0 || hit.score >= best - CLOSE_SCORE)
+			.slice(0, 3)
+			.map((hit) => this.sandboxTool(hit, SEARCH_DESCRIPTION_CHARS));
 		const blocked = hits.filter(fails).length;
 		const blockedNote = blocked ? "\n\nTools tagged [blocked] or [… unavailable] will fail if called; do not retry them." : "";
-		return `${lines.join("\n")}${blockedNote}${top.length ? `\n\nDeclarations of the top ${top.length}:\n\`\`\`ts\n${declareTools(top)}\n\`\`\`` : ""}${note}`;
+		return `${lines.join("\n")}${blockedNote}${top.length ? `\n\n${top.length === 1 ? "Declaration of the best match" : `Declarations of the top ${top.length}`} (describe shows the others):\n\`\`\`ts\n${declareTools(top)}\n\`\`\`` : ""}${note}`;
 	}
 
 	/** The `describe` tool's text: declarations, observed result shapes, server notes, approved notes and views, and recipes' code. */
@@ -777,7 +787,7 @@ export class CodeRunner {
 						? `// ${tool.id} runs scripts in a sandbox of its own, with its own API (not Plugboard's tools.*). Send your script straight to it: call({ tool: "${tool.id}", args: { ${codeParam}: "…" } }). Don't call it from inside execute: that nests one script in another.`
 						: undefined,
 					declareTools([this.sandboxTool(tool)]),
-					tool.outputSchema ? undefined : learned ? "// The result type above was learned from earlier calls (the tool declares none): fields may be missing or extra." : "// No declared result type yet; the script receives parsed JSON or text. It is learned from the first calls.",
+					tool.outputSchema ? undefined : learned ? "// Result type learned from earlier calls (the tool declares none): fields may be missing or extra." : "// No result type yet: scripts get parsed JSON or text.",
 					view ? `// With call, the result is trimmed to these fields (approved view): ${view.fields.join(", ")}. Scripts get the full result.` : undefined,
 				]
 					.filter(Boolean)
@@ -1055,7 +1065,7 @@ export class CodeRunner {
 		let error: string | undefined;
 		if (result.ok) {
 			header = `Script completed in ${seconds}s${callSummary}`;
-			if (result.value !== undefined) body.push(typeof result.value === "string" ? result.value : JSON.stringify(result.value, null, 2));
+			if (result.value !== undefined) body.push(typeof result.value === "string" ? result.value : modelJson(result.value));
 		} else if (deadline.expired) {
 			error = "timeout";
 			header = `Script timed out after ${Math.round(budgetMs / 1000)}s of run time (tool calls not counted)${callSummary}`;

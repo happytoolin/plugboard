@@ -8,6 +8,21 @@ import { inferShape } from "./shape.ts";
 
 export const CHARS_PER_TOKEN = 4;
 
+/**
+ * JSON for the model: lists one item per line and objects one key per line, two levels deep, and
+ * compact below that. Indenting every level (JSON.stringify's `2`) costs a quarter to a third more
+ * tokens on real results; this keeps nearly all of the saving and stays easy to scan.
+ */
+export function modelJson(value: unknown, depth = 0): string {
+	if (depth >= 2 || value === null || typeof value !== "object") return JSON.stringify(value) ?? "undefined";
+	const pad = " ".repeat(depth);
+	if (Array.isArray(value)) return value.length ? `[\n${value.map((item) => `${pad} ${modelJson(item, depth + 1)}`).join(",\n")}\n${pad}]` : "[]";
+	// toJSON (dates) and dropped values (undefined, functions) as JSON.stringify has them.
+	if (typeof (value as { toJSON?: unknown }).toJSON === "function") return JSON.stringify(value);
+	const entries = Object.entries(value).filter(([, item]) => item !== undefined && typeof item !== "function" && typeof item !== "symbol");
+	return entries.length ? `{\n${entries.map(([key, item]) => `${pad} ${JSON.stringify(key)}: ${modelJson(item, depth + 1)}`).join(",\n")}\n${pad}}` : "{}";
+}
+
 /** Lists in the value and how long they are: "issues: 250 items". Lists inside lists are left out. */
 export function arraySizes(value: unknown, path = "", depth = 0, out: string[] = []): string[] {
 	if (out.length >= 8 || depth > 3) return out;

@@ -84,7 +84,7 @@ describe("tool settings", () => {
 		const { runner } = setup({ tools: { "linear__*": { mask: ["email", "profile.ssn", "/sk-[A-Za-z0-9]+/"] } } });
 		const outcome = await runner.execute("return await tools.linear.list_users({})", { client: "agent" });
 		expect(outcome.text).toContain('"email": "[masked]"');
-		expect(outcome.text).toContain('"ssn": "[masked]"');
+		expect(outcome.text).toMatch(/"ssn": ?"\[masked\]"/);
 		expect(outcome.text).toContain('"bio": "key [masked]"');
 		expect(outcome.text).toContain('"phone": "555"');
 		expect(textOf(maskResult({ content: [{ type: "text", text: "plain sk-1234567890abc" }] }, ["/sk-[0-9a-z]+/"]))).toBe("plain [masked]");

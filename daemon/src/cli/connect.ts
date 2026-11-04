@@ -23,7 +23,7 @@ const NAME = "plugboard";
 
 type Client =
 	| { kind: "cli"; label: string; bin: string; add: (command: string[]) => string[]; remove: string[]; check: string[]; file: () => string }
-	| { kind: "json"; label: string; file: () => string; app?: { process: string; name: string } };
+	| { kind: "json"; label: string; file: () => string; app?: { process: string; name: string }; entry?: Record<string, unknown> };
 
 const home = () => homedir();
 
@@ -47,7 +47,9 @@ const CLIENTS: Record<string, Client> = {
 		file: () => join(home(), ".codex", "config.toml"),
 	},
 	cursor: { kind: "json", label: "Cursor", file: () => join(home(), ".cursor", "mcp.json") },
-	pi: { kind: "json", label: "Pi", file: () => join(home(), ".pi", "agent", "mcp.json") },
+	// Plugboard's four tools directly: Pi's own code mode would wrap Plugboard's in a second sandbox,
+	// and in evals that took twice the turns and nearly three times the tokens.
+	pi: { kind: "json", label: "Pi", file: () => join(home(), ".pi", "agent", "mcp.json"), entry: { exposure: "direct" } },
 	"claude-desktop": {
 		kind: "json",
 		label: "Claude Desktop",
@@ -194,7 +196,7 @@ export async function connectCommand(ctx: Context, argv: string[]): Promise<numb
 	const saved = await backup(ctx, name, client.file());
 
 	if (client.kind === "json") {
-		await editJson(client.file(), undo ? undefined : { command: command[0], args: command.slice(1) });
+		await editJson(client.file(), undo ? undefined : { command: command[0], args: command.slice(1), ...client.entry });
 	} else {
 		if (!Bun.which(client.bin) && !client.bin.includes("/")) throw new UsageError(`${client.label} (${client.bin}) is not on PATH`);
 		if (undo) {

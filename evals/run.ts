@@ -1,0 +1,287 @@
+// Runs the tasks through Claude Code and Pi against Plugboard variants, and records what each run
+// cost and where its tokens went.
+//
+//   bun evals/run.ts --harness claude --model sonnet --variant main=/path/to/daemon/src --reps 1 [--tasks a,b] [--out dir]
+//   bun evals/run.ts --truth     # refresh ground truth only
+//
+// Each variant is a daemon source tree served as `plug mcp --standalone` over stdio, so it reads the
+// real config, catalog, and secrets but runs the variant's code. Tasks are read-only.
+import { getEncoding } from "js-tiktoken";
+import { mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { homedir } from "node:os";
+import { TASKS, type Task } from "./tasks.ts";
+
+const enc = getEncoding("o200k_base");
+const tok = (s: string) => enc.encode(s).length;
+
+const argv = process.argv.slice(2);
+const opt = (name: string, fallback?: string) => {
+	const i = argv.indexOf(`--${name}`);
+	return i >= 0 ? argv[i + 1] : fallback;
+};
+const opts = (name: string) => argv.flatMap((a, i) => (a === `--${name}` ? [argv[i + 1] as string] : []));
+
+const ROOT = "/tmp/pb-eval";
+const MAIN_SRC = join(import.meta.dir, "..", "daemon", "src");
+const BUN = Bun.which("bun") as string;
+const out = opt("out", join(ROOT, "results", new Date().toISOString().replace(/[:.]/g, "-"))) as string;
+mkdirSync(out, { recursive: true });
+mkdirSync(join(ROOT, "cwd"), { recursive: true });
+
+async function sh(cmd: string[], options: { cwd?: string; env?: Record<string, string>; stdin?: string; timeoutMs?: number } = {}) {
+	const proc = Bun.spawn(cmd, { cwd: options.cwd, env: { ...process.env, ...options.env }, stdin: options.stdin ? new TextEncoder().encode(options.stdin) : "ignore", stdout: "pipe", stderr: "pipe" });
+	const timer = setTimeout(() => proc.kill(), options.timeoutMs ?? 600_000);
+	const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+	clearTimeout(timer);
+	return { code: await proc.exited, stdout, stderr };
+}
+
+// ---- ground truth ----
+const truthFile = join(ROOT, "truth.json");
+async function refreshTruth(): Promise<Record<string, unknown>> {
+	const truth: Record<string, unknown> = {};
+	await Promise.all(
+		TASKS.map(async (task) => {
+			const r = await sh([BUN, join(MAIN_SRC, "main.ts"), "--json", "run", "-"], { stdin: task.truth, timeoutMs: 120_000 });
+			try {
+				const parsed = JSON.parse(r.stdout);
+				if (!parsed.ok) throw new Error(parsed.text);
+				truth[task.id] = JSON.parse(parsed.text.slice(parsed.text.indexOf("\n\n") + 2));
+			} catch {
+				truth[task.id] = { error: (r.stdout + r.stderr).slice(0, 500) };
+			}
+		}),
+	);
+	writeFileSync(truthFile, JSON.stringify(truth, null, 2));
+	return truth;
+}
+
+// ---- harnesses ----
+interface Call {
+	tool: string;
+	argTokens: number;
+	resultTokens: number;
+	error: boolean;
+	inner?: string; // for search/describe/call: what it asked for
+}
+interface RunResult {
+	harness: string;
+	variant: string;
+	task: string;
+	rep: number;
+	ok: boolean;
+	answer: string;
+	turns: number;
+	inputTokens: number; // everything the model read, cached or not, summed over turns
+	freshInput: number;
+	cacheRead: number;
+	outputTokens: number;
+	costUsd: number;
+	wallMs: number;
+	calls: Call[];
+	error?: string;
+}
+
+const PLUG_TOOLS = ["search", "describe", "execute", "call"];
+
+function mcpServer(src: string) {
+	return { command: BUN, args: [join(src, "main.ts"), "mcp", "--standalone"] };
+}
+
+async function runClaude(task: Task, variant: string, src: string, model: string, file: string): Promise<Omit<RunResult, "ok" | "harness" | "variant" | "task" | "rep">> {
+	const config = join(ROOT, `mcp-${variant}.json`);
+	writeFileSync(config, JSON.stringify({ mcpServers: { plugboard: mcpServer(src) } }));
+	const started = Date.now();
+	const r = await sh(
+		[
+			"claude", "-p", task.prompt,
+			"--output-format", "stream-json", "--verbose",
+			"--strict-mcp-config", "--mcp-config", config,
+			"--setting-sources", "",
+			"--tools", "",
+			"--allowedTools", PLUG_TOOLS.map((t) => `mcp__plugboard__${t}`).join(","),
+			"--model", model,
+			"--max-budget-usd", "2",
+		],
+		{ cwd: join(ROOT, "cwd") },
+	);
+	writeFileSync(file, r.stdout + (r.stderr ? `\n//stderr ${r.stderr}` : ""));
+	const events = r.stdout.split("\n").filter(Boolean).flatMap((l) => {
+		try {
+			return [JSON.parse(l)];
+		} catch {
+			return [];
+		}
+	});
+	const calls = new Map<string, Call>();
+	const order: Call[] = [];
+	let answer = "";
+	let fresh = 0, cacheRead = 0, cacheWrite = 0, output = 0, turns = 0, cost = 0;
+	const seenMsg = new Set<string>();
+	for (const e of events) {
+		if (e.type === "assistant") {
+			const m = e.message;
+			if (m.id && !seenMsg.has(m.id)) {
+				seenMsg.add(m.id);
+				turns++;
+				fresh += m.usage?.input_tokens ?? 0;
+				cacheRead += m.usage?.cache_read_input_tokens ?? 0;
+				cacheWrite += m.usage?.cache_creation_input_tokens ?? 0;
+				output += m.usage?.output_tokens ?? 0;
+			}
+			for (const b of m.content ?? []) {
+				if (b.type === "tool_use") {
+					const c: Call = { tool: String(b.name).replace(/^mcp__plugboard__/, ""), argTokens: tok(JSON.stringify(b.input)), resultTokens: 0, error: false, inner: summarizeArgs(b.name, b.input) };
+					calls.set(b.id, c);
+					order.push(c);
+				}
+				if (b.type === "text") answer = b.text;
+			}
+		}
+		if (e.type === "user") {
+			for (const b of e.message?.content ?? []) {
+				if (b.type !== "tool_result") continue;
+				const c = calls.get(b.tool_use_id);
+				if (!c) continue;
+				const text = typeof b.content === "string" ? b.content : (b.content ?? []).map((x: any) => x.text ?? "").join("\n");
+				c.resultTokens = tok(text);
+				c.error = Boolean(b.is_error);
+			}
+		}
+		if (e.type === "result") {
+			cost = e.total_cost_usd ?? 0;
+			if (typeof e.result === "string" && e.result) answer = e.result;
+			// The result's usage is the authority when present.
+			if (e.usage) {
+				fresh = e.usage.input_tokens ?? fresh;
+				cacheRead = e.usage.cache_read_input_tokens ?? cacheRead;
+				cacheWrite = e.usage.cache_creation_input_tokens ?? cacheWrite;
+				output = e.usage.output_tokens ?? output;
+			}
+		}
+	}
+	return { answer, turns, inputTokens: fresh + cacheRead + cacheWrite, freshInput: fresh + cacheWrite, cacheRead, outputTokens: output, costUsd: cost, wallMs: Date.now() - started, calls: order, ...(r.code !== 0 ? { error: r.stderr.slice(0, 500) } : {}) };
+}
+
+/** Pi reads its agent dir from PI_CODING_AGENT_DIR: one per variant and exposure, sharing the user's sign-ins. */
+function piAgentDir(variant: string, src: string, exposure: string): string {
+	const dir = join(ROOT, `pi-${variant}-${exposure}`);
+	mkdirSync(dir, { recursive: true });
+	const home = join(homedir(), ".pi", "agent");
+	if (!existsSync(join(dir, "auth.json"))) symlinkSync(join(home, "auth.json"), join(dir, "auth.json"));
+	for (const f of ["settings.json", "models-store.json"]) if (existsSync(join(home, f))) writeFileSync(join(dir, f), readFileSync(join(home, f)));
+	writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { plugboard: { ...mcpServer(src), ...(exposure === "codemode" ? {} : { exposure }) } } }));
+	return dir;
+}
+
+async function runPi(task: Task, variant: string, src: string, model: string | undefined, exposure: string, file: string): Promise<Omit<RunResult, "ok" | "harness" | "variant" | "task" | "rep">> {
+	const dir = piAgentDir(variant, src, exposure);
+	const started = Date.now();
+	// No built-in tools: only Plugboard (pi's codemode tool, or the four tools directly).
+	const r = await sh(["pi", "-p", "--mode", "json", "--no-session", "--no-context-files", "--no-skills", "--no-builtin-tools", ...(model ? ["--model", model] : []), task.prompt], { cwd: join(ROOT, "cwd"), env: { PI_CODING_AGENT_DIR: dir } });
+	writeFileSync(file, r.stdout + (r.stderr ? `\n//stderr ${r.stderr}` : ""));
+	const msgs = r.stdout.split("\n").filter(Boolean).flatMap((l) => {
+		try {
+			const e = JSON.parse(l);
+			return e.type === "message_end" ? [e.message] : [];
+		} catch {
+			return [];
+		}
+	});
+	let fresh = 0, cacheRead = 0, cacheWrite = 0, output = 0, turns = 0, cost = 0, answer = "";
+	const byId = new Map<string, Call>();
+	const order: Call[] = [];
+	for (const m of msgs) {
+		if (m.role === "assistant") {
+			turns++;
+			fresh += m.usage?.input ?? 0;
+			cacheRead += m.usage?.cacheRead ?? 0;
+			cacheWrite += m.usage?.cacheWrite ?? 0;
+			output += m.usage?.output ?? 0;
+			cost += m.usage?.cost?.total ?? 0;
+			for (const b of m.content ?? []) {
+				if (b.type === "toolCall") {
+					const name = String(b.name).replace(/^mcp__plugboard__/, "");
+					const c: Call = { tool: name, argTokens: tok(JSON.stringify(b.arguments)), resultTokens: 0, error: false, inner: summarizeArgs(name, b.arguments) };
+					byId.set(b.id, c);
+					order.push(c);
+				}
+				if (b.type === "text" && b.text.trim()) answer = b.text;
+			}
+		}
+		if (m.role === "toolResult") {
+			const c = byId.get(m.toolCallId) ?? order.find((x) => x.resultTokens === 0);
+			if (c) {
+				c.resultTokens = tok((m.content ?? []).map((x: any) => x.text ?? "").join("\n"));
+				c.error = Boolean(m.isError);
+			}
+		}
+	}
+	return { answer, turns, inputTokens: fresh + cacheRead + cacheWrite, freshInput: fresh + cacheWrite, cacheRead, outputTokens: output, costUsd: cost, wallMs: Date.now() - started, calls: order, ...(r.code !== 0 ? { error: r.stderr.slice(0, 500) } : {}) };
+}
+
+function summarizeArgs(name: string, input: any): string {
+	const n = String(name).replace(/^mcp__plugboard__/, "");
+	if (n === "search") return `q=${JSON.stringify(input?.query ?? "")}${input?.server ? ` s=${input.server}` : ""}`;
+	if (n === "describe") return (input?.tools ?? []).join(",");
+	if (n === "call") return String(input?.tool ?? "");
+	if (n === "execute" || n === "codemode") return String(input?.code ?? "").slice(0, 120).replace(/\s+/g, " ");
+	return "";
+}
+
+// ---- main ----
+async function pool<T>(items: (() => Promise<T>)[], n: number): Promise<T[]> {
+	const results: T[] = [];
+	let next = 0;
+	await Promise.all(
+		Array.from({ length: n }, async () => {
+			while (next < items.length) {
+				const i = next++;
+				results[i] = await (items[i] as () => Promise<T>)();
+			}
+		}),
+	);
+	return results;
+}
+
+if (argv.includes("--truth")) {
+	console.log(JSON.stringify(await refreshTruth(), null, 2));
+	process.exit(0);
+}
+
+const harness = opt("harness", "claude") as string;
+const model = opt("model");
+const exposure = opt("exposure", "codemode") as string;
+const reps = Number(opt("reps", "1"));
+const parallel = Number(opt("parallel", "4"));
+const only = opt("tasks")?.split(",");
+const variants = (opts("variant").length ? opts("variant") : [`main=${MAIN_SRC}`]).map((v) => v.split("=") as [string, string]);
+const tasks = TASKS.filter((t) => !only || only.includes(t.id));
+const truth: Record<string, unknown> = existsSync(truthFile) && !argv.includes("--refresh") ? JSON.parse(readFileSync(truthFile, "utf8")) : await refreshTruth();
+
+// Variants interleave (task, rep, then variant), so live data drifting during a batch hits all of them alike.
+const jobs = tasks.flatMap((task) =>
+	Array.from({ length: reps }, (_, rep) =>
+		variants.map(([variant, src]) => async (): Promise<RunResult> => {
+			const label = `${harness}${harness === "pi" ? `-${exposure}` : ""}-${variant}-${task.id}-${rep}`;
+			const file = join(out, `${label}.jsonl`);
+			const r = harness === "pi" ? await runPi(task, variant, src, model, exposure, file) : await runClaude(task, variant, src, model ?? "sonnet", file);
+			const ok = (() => {
+				try {
+					return task.check(r.answer, truth[task.id]);
+				} catch {
+					return false;
+				}
+			})();
+			// No tokens at all: the provider failed (rate limit), not the agent.
+			if (r.inputTokens === 0 && !r.error) r.error = "provider error (no tokens)";
+			const result: RunResult = { harness: harness === "pi" ? `pi-${exposure}` : harness, variant, task: task.id, rep, ok, ...r };
+			console.log(`${r.inputTokens === 0 ? "ERR " : ok ? "PASS" : "FAIL"} ${label}: ${r.turns} turns, ${r.inputTokens} in, ${r.outputTokens} out, $${r.costUsd.toFixed(3)}, ${r.calls.map((c) => `${c.tool}(${c.resultTokens})`).join(" ")}`);
+			return result;
+		}),
+	).flat(),
+);
+const results = await pool(jobs, parallel);
+writeFileSync(join(out, "results.json"), JSON.stringify(results, null, 2));
+console.log(`\nwrote ${join(out, "results.json")}`);

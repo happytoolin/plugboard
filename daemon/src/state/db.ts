@@ -12,8 +12,9 @@ import { stateDir } from "../paths.ts";
 export function openStateDb(file = join(stateDir(), "state.db")): Database {
 	if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
 	const db = new Database(file, { create: true, strict: true });
-	db.run("pragma journal_mode = wal");
+	// The timeout first: switching to WAL takes a lock, and another process may hold one.
 	db.run("pragma busy_timeout = 5000");
+	db.run("pragma journal_mode = wal");
 	db.run("pragma foreign_keys = on");
 	db.run("create table if not exists schema_versions (module text primary key, version integer not null)");
 	return db;
@@ -33,5 +34,5 @@ export function migrate(db: Database, module: string, steps: readonly string[]):
 			"insert into schema_versions (module, version) values (?, ?) on conflict(module) do update set version = excluded.version",
 			[module, steps.length],
 		);
-	})();
+	}).immediate();
 }

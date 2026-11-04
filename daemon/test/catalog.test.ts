@@ -207,7 +207,7 @@ describe("removeServer", () => {
 	it("leaves no stale search rows when tools are removed by a refresh", () => {
 		const catalog = seeded();
 		catalog.replaceServerTools("linear", linearTools().filter((t) => t.name !== "get_issue"), { fetchedAt: 2 });
-		expect(catalog.search("retrieve")).toEqual([]);
+		expect(catalog.search("identifier")).toEqual([]);
 		expect(catalog.search("issue").map((h) => h.id)).not.toContain("linear__get_issue");
 	});
 });
@@ -289,6 +289,41 @@ describe("search", () => {
 		expect(hit).toMatchObject({ server: "linear", name: "get_issue", id: "linear__get_issue" });
 		expect(hit?.inputSchema).toBeDefined();
 		expect(hit?.score).toBeGreaterThan(0);
+	});
+});
+
+describe("ranking what an agent means", () => {
+	const ranked = (tools: UpstreamTool[], query: string) => {
+		const catalog = new Catalog(openStateDb(":memory:"));
+		catalog.replaceServerTools("s", tools, { fetchedAt: 1 });
+		return catalog.search(query).map((hit) => hit.name);
+	};
+
+	it("puts the word itself above a longer word it starts", () => {
+		expect(ranked([tool("get_kms_issuer", "Get a KMS issuer."), tool("get_issue", "Get one issue.")], "get issue")[0]).toBe("get_issue");
+	});
+
+	it("matches plurals both ways", () => {
+		expect(ranked([tool("get_issue", "Get one issue."), tool("list_teams", "Teams.")], "issues")).toEqual(["get_issue"]);
+		expect(ranked([tool("list_issues", "Issues."), tool("list_teams", "Teams.")], "issue")[0]).toBe("list_issues");
+	});
+
+	it("knows other names for the same action", () => {
+		expect(ranked([tool("save_issue", "Create or update an issue."), tool("list_issue_labels", "Labels of issues.")], "create issue")[0]).toBe("save_issue");
+	});
+
+	it("prefers the tool the whole query describes, with the tightest name", () => {
+		expect(ranked([tool("list_access_group_projects", "Projects in an access group."), tool("list_projects", "List projects.")], "list projects")[0]).toBe("list_projects");
+	});
+
+	it("puts tools that read above tools that change things, unless the query asks for a change", () => {
+		const tools = [tool("create_deployment", "Create a deployment."), tool("list_deployments", "List deployments.")];
+		expect(ranked(tools, "deployment")[0]).toBe("list_deployments");
+		expect(ranked(tools, "create deployment")[0]).toBe("create_deployment");
+	});
+
+	it("matches an abbreviation in the tool's name", () => {
+		expect(ranked([tool("get_project_env", "Variables of a project."), tool("list_teams", "Teams.")], "environment variables")[0]).toBe("get_project_env");
 	});
 });
 
