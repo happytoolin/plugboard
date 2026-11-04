@@ -6,9 +6,34 @@ import { type CodemodeTool, renderDeclarations } from "@earendil-works/pi-codemo
  * result types); this regroups them. The flat form `tools.linear__list_issues` still works.
  */
 
+/** JSON Schema keywords that only describe or constrain: a result type shows fields and types. */
+const RESULT_NOISE = new Set(["description", "title", "examples", "example", "format", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "pattern", "minItems", "maxItems", "uniqueItems", "default", "$comment", "deprecated", "readOnly", "writeOnly"]);
+const MAX_RESULT_DEPTH = 12;
+
+/**
+ * A result type as scripts need it: its fields and their types, without each field's docs or
+ * limits (an integer is a number). A server's documented result type otherwise costs as much as
+ * its arguments, on every search and describe; the argument docs are what get calls right.
+ */
+export function resultShape(schema: unknown, depth = 0): unknown {
+	if (depth > MAX_RESULT_DEPTH || schema === null || typeof schema !== "object") return schema;
+	if (Array.isArray(schema)) return schema.map((item) => resultShape(item, depth + 1));
+	const out: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(schema)) {
+		if (RESULT_NOISE.has(key)) continue;
+		if (key === "properties" && value && typeof value === "object" && !Array.isArray(value)) {
+			out[key] = Object.fromEntries(Object.entries(value).map(([name, property]) => [name, resultShape(property, depth + 1)]));
+		} else if (key === "type") {
+			out[key] = value === "integer" ? "number" : Array.isArray(value) ? value.map((t) => (t === "integer" ? "number" : t)) : value;
+		} else out[key] = resultShape(value, depth + 1);
+	}
+	return out;
+}
+
 /** One tool's member text from pi-codemode, without the surrounding `declare const tools: {…};`. */
 function member(tool: CodemodeTool): string {
-	const lines = renderDeclarations({ tools: [tool] }).split("\n");
+	const shown = tool.outputSchema ? { ...tool, outputSchema: resultShape(tool.outputSchema) as CodemodeTool["outputSchema"] } : tool;
+	const lines = renderDeclarations({ tools: [shown] }).split("\n");
 	return lines.slice(1, -1).join("\n");
 }
 

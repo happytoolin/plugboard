@@ -97,6 +97,21 @@ function propertyNames(schema: unknown, depth = 0, found: string[] = []): string
 	return found;
 }
 
+/** Most values a top-level enum may have to be searchable: a `method` names actions; a long list of fields is noise. */
+const MAX_ACTION_VALUES = 12;
+
+/**
+ * The values of short top-level string enums: tools that bundle actions behind one argument
+ * (GitHub's pull_request_read takes `method: "get_diff" | "get_files" | …`) are found by those actions.
+ */
+function actionValues(schema: unknown): string[] {
+	const properties = (schema as { properties?: unknown } | undefined)?.properties;
+	if (!properties || typeof properties !== "object" || Array.isArray(properties)) return [];
+	return Object.values(properties as Record<string, { enum?: unknown }>).flatMap((property) =>
+		Array.isArray(property?.enum) && property.enum.length <= MAX_ACTION_VALUES && property.enum.every((value) => typeof value === "string") ? (property.enum as string[]) : [],
+	);
+}
+
 function parseJson<T>(text: string | null): T | undefined {
 	return text === null ? undefined : (JSON.parse(text) as T);
 }
@@ -324,7 +339,7 @@ export class Catalog {
 				hash,
 				tool._meta?.[VIA_META] ? JSON.stringify(tool._meta[VIA_META]) : null,
 			);
-		const params = [...new Set(propertyNames(tool.inputSchema).flatMap(words))].join(" ");
+		const params = [...new Set([...propertyNames(tool.inputSchema), ...actionValues(tool.inputSchema)].flatMap(words))].join(" ");
 		this.db.run("insert into catalog_fts (rowid, name, server, params, description) values (?, ?, ?, ?, ?)", [
 			row?.rowid as number,
 			words(tool.name).join(" "),

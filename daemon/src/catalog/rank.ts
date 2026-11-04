@@ -11,7 +11,7 @@
  */
 
 /** Words that say nothing about which tool: dropped unless the query has nothing else. */
-const STOP = new Set(["a", "an", "the", "to", "of", "on", "in", "for", "by", "my", "me", "i", "is", "are", "am", "all", "any", "with", "from", "and", "or", "our", "we", "us", "it", "this", "that", "be", "do", "does", "can", "how", "what", "which", "there", "right", "now"]);
+const STOP = new Set(["a", "an", "the", "to", "of", "on", "in", "for", "by", "i", "is", "are", "am", "all", "any", "with", "from", "and", "or", "our", "we", "us", "it", "this", "that", "be", "do", "does", "can", "how", "what", "which", "there", "right", "now"]);
 
 /** Verbs servers use for the same action. A synonym counts for less than the word itself. */
 const SYNONYMS: string[][] = [
@@ -23,10 +23,11 @@ const SYNONYMS: string[][] = [
 	["open", "navigate", "visit", "goto", "load"],
 	["screenshot", "capture"],
 	["latest", "recent", "newest", "last"],
+	["me", "my", "whoami", "self", "current", "authenticated"],
 ];
 
 /** Verbs that change things. A query that asks for none wants to read, so tools named for one rank lower. */
-const WRITE_VERBS = new Set(["create", "add", "new", "make", "save", "upsert", "insert", "post", "update", "edit", "modify", "change", "set", "patch", "delete", "remove", "destroy", "drop", "cancel", "retire", "restore", "merge", "submit", "share", "unshare", "mark", "resolve", "assign", "promote", "rollback", "purge", "invalidate", "move", "transfer", "pause", "unpause", "rerequest", "verify", "buy", "renew", "accept", "reject", "approve", "deny", "close", "send", "upload", "prepare"]);
+const WRITE_VERBS = new Set(["create", "add", "new", "make", "save", "upsert", "insert", "post", "update", "edit", "modify", "change", "set", "patch", "delete", "remove", "destroy", "drop", "cancel", "retire", "restore", "merge", "submit", "share", "unshare", "mark", "resolve", "assign", "promote", "rollback", "purge", "invalidate", "move", "transfer", "pause", "unpause", "rerequest", "verify", "buy", "renew", "accept", "reject", "approve", "deny", "close", "send", "upload", "prepare", "trigger", "rerun", "dispatch", "star", "unstar", "fork", "follow", "unfollow", "lock", "unlock", "dismiss"]);
 
 /** Verbs that only say "show me": a query without a verb of its own leaves them unexplained no more. */
 const GENERIC_VERBS = new Set(["list", "get", "search", "find", "query", "fetch", "retrieve"]);

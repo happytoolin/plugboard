@@ -322,6 +322,12 @@ describe("ranking what an agent means", () => {
 		expect(ranked(tools, "create deployment")[0]).toBe("create_deployment");
 	});
 
+	it("finds a tool by the actions it bundles in a short enum, not by a long list of fields", () => {
+		const read = tool("pull_request_read", "Read a pull request.", { method: { type: "string", enum: ["get", "get_diff", "get_files"] } });
+		const listing = tool("list_commits", "Commits.", { fields: { type: "string", enum: Array.from({ length: 20 }, (_, i) => (i === 0 ? "diff" : `f${i}`)) } });
+		expect(ranked([read, listing, tool("list_teams", "Teams.")], "diff")).toEqual(["pull_request_read"]);
+	});
+
 	it("matches an abbreviation in the tool's name", () => {
 		expect(ranked([tool("get_project_env", "Variables of a project."), tool("list_teams", "Teams.")], "environment variables")[0]).toBe("get_project_env");
 	});

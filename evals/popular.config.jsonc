@@ -1,0 +1,28 @@
+// Eval-only Plugboard: popular remote servers with many tools. Nothing here is the user's real setup.
+{
+	"servers": {
+		"github": {
+			"url": "https://api.githubcopilot.com/mcp/readonly",
+			"headers": { "Authorization": "Bearer ${cmd:gh auth token}", "X-MCP-Toolsets": "all" },
+			"note": "Read-only GitHub."
+		},
+		"context7": { "url": "https://mcp.context7.com/mcp" },
+		"deepwiki": { "url": "https://mcp.deepwiki.com/mcp" },
+		"microsoft-learn": { "url": "https://learn.microsoft.com/api/mcp" },
+		"cloudflare-docs": { "url": "https://docs.mcp.cloudflare.com/mcp" },
+		"aws-knowledge": { "url": "https://knowledge-mcp.global.api.aws" },
+		"huggingface": { "url": "https://huggingface.co/mcp" },
+		"github-full": {
+			"url": "https://api.githubcopilot.com/mcp/",
+			"headers": { "Authorization": "Bearer ${cmd:gh auth token}", "X-MCP-Toolsets": "all" },
+			"readOnly": true,
+			"enabled": false,
+			"note": "Every GitHub tool; only the read-only ones can run."
+		},
+		"exa": { "url": "https://mcp.exa.ai/mcp" },
+		"svelte": { "url": "https://mcp.svelte.dev/mcp" },
+		"astro-docs": { "url": "https://mcp.docs.astro.build/mcp" },
+		"gitmcp-mcp-spec": { "url": "https://gitmcp.io/modelcontextprotocol/modelcontextprotocol" }
+	},
+	"port": 43011
+}

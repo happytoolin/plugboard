@@ -44,10 +44,50 @@ End to end, base → v2, 2 reps per task, variants run in the same batch:
 \* The v2 "failures" were data drift during the batch (Datadog went from 20 to 22 monitors; one
 answer gave Postgres' row estimate). Variants now run interleaved so drift hits both alike.
 
+# Popular servers, 2026-11-04
+
+11 remote servers, 103 tools (GitHub's read-only endpoint has 74), 10 read-only tasks. Every mode
+answered every task right, so this is about cost. Input tokens per task, mean:
+
+| Harness | Plugboard | Same servers connected directly |
+| --- | --- | --- |
+| Claude Code, Sonnet | 18.5k (2.9 turns) | 32.4k with ToolSearch deferring tools, 106k with all tools loaded |
+| Claude Code, Haiku | 23.4k | 37.6k with ToolSearch, 106k all loaded |
+| Pi (GLM) | 8.5k | 14.3k in Pi's code mode, 62k with tools direct |
+| Codex (gpt-6-luna, low) | 82k (3.4 requests) | 112k (2 requests) |
+
+- Connected directly, Claude Code read 50k tokens of tool definitions to answer "ok". Across your
+  servers plus these (655 tools), definitions would be 285k tokens per turn; Plugboard's fixed part
+  is 1.2k.
+- Codex's own prompt is about 24k tokens per request, so the extra search turn eats most of what
+  Plugboard saves there.
+- Search at about 690 tools (benchmark with GitHub and docs queries added): base top-1 67%, top-3 87%;
+  now 84% and 96%. Indexing short action enums helped GitHub's bundled tools (`pull_request_read`
+  takes `method: "get_diff" | …`).
+
+Changes from this round:
+
+| Change | Measured |
+| --- | --- |
+| Result types without per-field docs and limits (`integer` is `number`) | GitHub describe median −16%, Hugging Face −38% |
+| An embedded text resource is the result (GitHub's get_file_contents) | scripts got the MCP envelope, or for tools without structured content lost the file text; now the file |
+| structuredContent that only echoes the content blocks is ignored | (GitHub's server does this) |
+| Short top-level enum values are searchable; me/my, trigger/star/fork and similar | big-catalog top-1 79% → 84% |
+
+Plugboard v3 against base on these tasks: Sonnet −13%, Haiku −19%, Pi −5% (median −20%), Codex about even.
+
+## Tried and dropped
+
+- Tool names per server in the instructions (up to about 1.5k tokens) so agents skip search:
+  popular servers Sonnet −16%, Haiku −25%, Pi −13%, but Codex got worse (it guessed arguments and
+  failed more) and on the user's own servers Sonnet was 4% worse (the list costs 1.2k tokens every
+  turn and Vercel's 246 tools don't fit, so searches stayed). Not shipped.
+- Dropping null and empty fields from results: 0–3% on GitHub's results, which already omit them.
+- Doc comments at the end of each parameter's line instead of above it: 2%.
+
 ## Not done, worth trying
 
-- A few most-used tools per server in the instructions, so agents can skip search. Not measurable
-  fairly here: eval runs fill the same usage log.
+- Tool names in the instructions only for the few most-used tools, or only when the catalog is small.
 - `structuredContent` on `execute` results, for clients that call Plugboard from their own code mode.
 - For Datadog: an `after` hook that unwraps `<JSON_DATA>`, and a default for its required
   `telemetry` argument (`plug set "datadog__*" defaults '{"telemetry": {"intent": "agent via Plugboard"}}'`).

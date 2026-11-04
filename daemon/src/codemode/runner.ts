@@ -137,7 +137,27 @@ export interface ExecuteOutcome {
 	resultRef?: string;
 }
 
-/** The plan's result order (§6): isError throws, then structuredContent, then JSON text, then text. */
+/** JSON text as a value, or undefined when it isn't JSON. */
+function parseJsonText(text: string): unknown {
+	const trimmed = text.trim();
+	if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return undefined;
+	try {
+		return JSON.parse(trimmed);
+	} catch {
+		return undefined;
+	}
+}
+
+/** structuredContent that only repeats the content blocks (GitHub's server does this): no structure of its own. */
+function echoesContent(structured: unknown): boolean {
+	return typeof structured === "object" && structured !== null && !Array.isArray(structured) && Object.keys(structured).length === 1 && Array.isArray((structured as { content?: unknown }).content);
+}
+
+/**
+ * The plan's result order (§6): isError throws, then structuredContent, then an embedded text
+ * resource (a file's contents: GitHub's get_file_contents sends a status line plus the file),
+ * then JSON text, then text.
+ */
 export function unwrapResult(result: CallToolResult, tool: string): unknown {
 	const text = result.content
 		.filter((block): block is { type: "text"; text: string } => block.type === "text")
@@ -145,14 +165,17 @@ export function unwrapResult(result: CallToolResult, tool: string): unknown {
 		.join("\n");
 	// Named, so a failure among many calls (Promise.all) says which one.
 	if (result.isError) throw new Error(`${tool}: ${text || "failed"}`);
-	if (result.structuredContent !== undefined) return result.structuredContent;
-	const trimmed = text.trim();
-	if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-		try {
-			return JSON.parse(trimmed);
-		} catch {}
+	if (result.structuredContent !== undefined && !echoesContent(result.structuredContent)) return result.structuredContent;
+	const resources = result.content.flatMap((block) => {
+		const resource = block.type === "resource" ? (block as { resource?: { uri?: string; mimeType?: string; text?: unknown } }).resource : undefined;
+		return resource && typeof resource.text === "string" ? [{ ...(resource.uri ? { uri: resource.uri } : {}), ...(resource.mimeType ? { mimeType: resource.mimeType } : {}), text: resource.text }] : [];
+	});
+	if (resources.length === 1) {
+		const [only] = resources as [{ text: string; mimeType?: string }];
+		return (only.mimeType?.includes("json") ? parseJsonText(only.text) : undefined) ?? only.text;
 	}
-	return text;
+	if (resources.length > 1) return resources;
+	return parseJsonText(text) ?? text;
 }
 
 /** A compute budget that stops counting while tool calls (or approvals, later) are pending. */

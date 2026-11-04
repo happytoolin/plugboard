@@ -10,7 +10,8 @@ import { getEncoding } from "js-tiktoken";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { TASKS, type Task } from "./tasks.ts";
+import { TASKS as OWN_TASKS, type Task } from "./tasks.ts";
+import { TASKS as POPULAR_TASKS } from "./tasks-popular.ts";
 
 const enc = getEncoding("o200k_base");
 const tok = (s: string) => enc.encode(s).length;
@@ -23,6 +24,15 @@ const opt = (name: string, fallback?: string) => {
 const opts = (name: string) => argv.flatMap((a, i) => (a === `--${name}` ? [argv[i + 1] as string] : []));
 
 const ROOT = "/tmp/pb-eval";
+// --taskset popular: GitHub and docs servers, in the eval-only Plugboard at /tmp/pb-eval/iso.
+const POPULAR = opt("taskset") === "popular";
+const TASKS = POPULAR ? POPULAR_TASKS : OWN_TASKS;
+const PLUG_ENV: Record<string, string> = POPULAR ? { PLUG_HOME: `${ROOT}/iso/home`, PLUG_CONFIG: join(import.meta.dir, "popular.config.jsonc"), PLUG_KEYCHAIN_SERVICE: "dev.plugboard.eval" } : {};
+/** The same servers connected directly, for `native-*` variants (Claude Code's mcp-config form). */
+const NATIVE_CONFIG = opt("native-config", join(import.meta.dir, "popular.native.json")) as string;
+const nativeServers = (): Record<string, any> => JSON.parse(readFileSync(NATIVE_CONFIG, "utf8")).mcpServers;
+/** Native servers read the GitHub token from the environment, never from a file. */
+const tokenEnv = (): Record<string, string> => ({ GITHUB_TOKEN: Bun.spawnSync(["gh", "auth", "token"]).stdout.toString().trim() });
 const MAIN_SRC = join(import.meta.dir, "..", "daemon", "src");
 const BUN = Bun.which("bun") as string;
 const out = opt("out", join(ROOT, "results", new Date().toISOString().replace(/[:.]/g, "-"))) as string;
@@ -38,16 +48,23 @@ async function sh(cmd: string[], options: { cwd?: string; env?: Record<string, s
 }
 
 // ---- ground truth ----
-const truthFile = join(ROOT, "truth.json");
+const truthFile = join(ROOT, POPULAR ? "truth-popular.json" : "truth.json");
 async function refreshTruth(): Promise<Record<string, unknown>> {
 	const truth: Record<string, unknown> = {};
 	await Promise.all(
 		TASKS.map(async (task) => {
-			const r = await sh([BUN, join(MAIN_SRC, "main.ts"), "--json", "run", "-"], { stdin: task.truth, timeoutMs: 120_000 });
+			const r = await sh([BUN, join(MAIN_SRC, "main.ts"), "--json", "run", "-"], { stdin: task.truth, timeoutMs: 120_000, env: PLUG_ENV });
 			try {
 				const parsed = JSON.parse(r.stdout);
 				if (!parsed.ok) throw new Error(parsed.text);
-				truth[task.id] = JSON.parse(parsed.text.slice(parsed.text.indexOf("\n\n") + 2));
+				const body = parsed.text.slice(parsed.text.indexOf("\n\n") + 2);
+				truth[task.id] = (() => {
+					try {
+						return JSON.parse(body);
+					} catch {
+						return body;
+					}
+				})();
 			} catch {
 				truth[task.id] = { error: (r.stdout + r.stderr).slice(0, 500) };
 			}
@@ -86,12 +103,16 @@ interface RunResult {
 const PLUG_TOOLS = ["search", "describe", "execute", "call"];
 
 function mcpServer(src: string) {
-	return { command: BUN, args: [join(src, "main.ts"), "mcp", "--standalone"] };
+	return { command: BUN, args: [join(src, "main.ts"), "mcp", "--standalone"], ...(Object.keys(PLUG_ENV).length ? { env: PLUG_ENV } : {}) };
 }
+
+/** A variant is a daemon source tree, or `native-all` / `native-search` / `native-codemode`: the servers connected directly. */
+const isNative = (src: string) => src.startsWith("native");
 
 async function runClaude(task: Task, variant: string, src: string, model: string, file: string): Promise<Omit<RunResult, "ok" | "harness" | "variant" | "task" | "rep">> {
 	const config = join(ROOT, `mcp-${variant}.json`);
-	writeFileSync(config, JSON.stringify({ mcpServers: { plugboard: mcpServer(src) } }));
+	const native = isNative(src);
+	writeFileSync(config, native ? readFileSync(NATIVE_CONFIG) : JSON.stringify({ mcpServers: { plugboard: mcpServer(src) } }));
 	const started = Date.now();
 	const r = await sh(
 		[
@@ -99,12 +120,13 @@ async function runClaude(task: Task, variant: string, src: string, model: string
 			"--output-format", "stream-json", "--verbose",
 			"--strict-mcp-config", "--mcp-config", config,
 			"--setting-sources", "",
-			"--tools", "",
-			"--allowedTools", PLUG_TOOLS.map((t) => `mcp__plugboard__${t}`).join(","),
+			// native-search: Claude Code's ToolSearch defers the tools, as it does by default.
+			"--tools", src === "native-search" ? "ToolSearch" : "",
+			"--allowedTools", native ? Object.keys(nativeServers()).map((name) => `mcp__${name}`).join(",") : PLUG_TOOLS.map((t) => `mcp__plugboard__${t}`).join(","),
 			"--model", model,
 			"--max-budget-usd", "2",
 		],
-		{ cwd: join(ROOT, "cwd") },
+		{ cwd: join(ROOT, "cwd"), ...(native ? { env: tokenEnv() } : {}) },
 	);
 	writeFileSync(file, r.stdout + (r.stderr ? `\n//stderr ${r.stderr}` : ""));
 	const events = r.stdout.split("\n").filter(Boolean).flatMap((l) => {
@@ -171,7 +193,11 @@ function piAgentDir(variant: string, src: string, exposure: string): string {
 	const home = join(homedir(), ".pi", "agent");
 	if (!existsSync(join(dir, "auth.json"))) symlinkSync(join(home, "auth.json"), join(dir, "auth.json"));
 	for (const f of ["settings.json", "models-store.json"]) if (existsSync(join(home, f))) writeFileSync(join(dir, f), readFileSync(join(home, f)));
-	writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { plugboard: { ...mcpServer(src), ...(exposure === "codemode" ? {} : { exposure }) } } }));
+	// native-codemode, native-direct, native-deferred: the servers themselves, with Pi's exposure of that name.
+	const servers = isNative(src)
+		? Object.fromEntries(Object.entries(nativeServers()).map(([name, { type: _type, ...server }]) => [name, { ...server, ...(src === "native-codemode" ? {} : { exposure: src.slice("native-".length) }) }]))
+		: { plugboard: { ...mcpServer(src), ...(exposure === "codemode" ? {} : { exposure }) } };
+	writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: servers }));
 	return dir;
 }
 
@@ -179,7 +205,7 @@ async function runPi(task: Task, variant: string, src: string, model: string | u
 	const dir = piAgentDir(variant, src, exposure);
 	const started = Date.now();
 	// No built-in tools: only Plugboard (pi's codemode tool, or the four tools directly).
-	const r = await sh(["pi", "-p", "--mode", "json", "--no-session", "--no-context-files", "--no-skills", "--no-builtin-tools", ...(model ? ["--model", model] : []), task.prompt], { cwd: join(ROOT, "cwd"), env: { PI_CODING_AGENT_DIR: dir } });
+	const r = await sh(["pi", "-p", "--mode", "json", "--no-session", "--no-context-files", "--no-skills", "--no-builtin-tools", ...(model ? ["--model", model] : []), task.prompt], { cwd: join(ROOT, "cwd"), env: { PI_CODING_AGENT_DIR: dir, ...(isNative(src) ? tokenEnv() : {}) } });
 	writeFileSync(file, r.stdout + (r.stderr ? `\n//stderr ${r.stderr}` : ""));
 	const msgs = r.stdout.split("\n").filter(Boolean).flatMap((l) => {
 		try {
@@ -219,6 +245,62 @@ async function runPi(task: Task, variant: string, src: string, model: string | u
 		}
 	}
 	return { answer, turns, inputTokens: fresh + cacheRead + cacheWrite, freshInput: fresh + cacheWrite, cacheRead, outputTokens: output, costUsd: cost, wallMs: Date.now() - started, calls: order, ...(r.code !== 0 ? { error: r.stderr.slice(0, 500) } : {}) };
+}
+
+/** Codex's own MCP servers and extras, switched off per run with -c (its config and login are left alone). */
+function codexIsolation(): string[] {
+	const config = readFileSync(join(homedir(), ".codex", "config.toml"), "utf8");
+	const own = [...config.matchAll(/^\[mcp_servers\.([A-Za-z0-9_-]+)\]/gm)].map((m) => m[1] as string);
+	const extras = ["apps", "plugins", "browser_use", "browser_use_external", "computer_use", "image_generation", "multi_agent", "multi_agent_v2", "goals", "hooks", "in_app_browser", "plugin_discovery_prefetch"];
+	return [...[...new Set(own)].flatMap((name) => ["-c", `mcp_servers.${name}.enabled=false`]), ...extras.flatMap((f) => ["-c", `features.${f}=false`]), "-c", 'web_search="disabled"'];
+}
+
+const toml = (value: unknown): string => (typeof value === "string" ? JSON.stringify(value) : Array.isArray(value) ? `[${value.map(toml).join(",")}]` : `{${Object.entries(value as object).map(([k, v]) => `${JSON.stringify(k)}=${toml(v)}`).join(",")}}`);
+
+/** The servers for Codex as -c flags: Plugboard, or (native) the remote servers themselves. */
+function codexServers(src: string): string[] {
+	const servers: Record<string, Record<string, unknown>> = isNative(src)
+		? Object.fromEntries(
+				Object.entries(nativeServers()).map(([name, { url, headers = {} }]) => {
+					const { Authorization: auth, ...rest } = headers as Record<string, string>;
+					return [name, { url, ...(auth ? { bearer_token_env_var: "GITHUB_TOKEN" } : {}), ...(Object.keys(rest).length ? { http_headers: rest } : {}) }];
+				}),
+			)
+		: { plugboard: mcpServer(src) };
+	return Object.entries(servers).flatMap(([name, server]) => Object.entries(server).flatMap(([key, value]) => ["-c", `mcp_servers.${name.replaceAll("-", "_")}.${key}=${toml(value)}`]));
+}
+
+/** Codex keeps its shell (it has no switch for it), so both of its modes get the same hint to use MCP. */
+async function runCodex(task: Task, variant: string, src: string, model: string, file: string): Promise<Omit<RunResult, "ok" | "harness" | "variant" | "task" | "rep">> {
+	const started = Date.now();
+	const r = await sh(["codex", "exec", "--json", "--skip-git-repo-check", "-s", "read-only", "-m", model, "-c", "model_reasoning_effort=low", ...codexIsolation(), ...codexServers(src), `${task.prompt}\n\n(The local workspace is empty: answer with the MCP tools connected to you.)`], {
+		cwd: join(ROOT, "cwd"),
+		...(isNative(src) ? { env: tokenEnv() } : {}),
+	});
+	writeFileSync(file, r.stdout + (r.stderr ? `\n//stderr ${r.stderr}` : ""));
+	let answer = "", input = 0, cached = 0, output = 0;
+	const calls: Call[] = [];
+	for (const line of r.stdout.split("\n")) {
+		let e: any;
+		try {
+			e = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		if (e.type === "item.completed" && e.item?.type === "mcp_tool_call") {
+			const name = e.item.server === "plugboard" ? e.item.tool : `mcp__${e.item.server}__${e.item.tool}`;
+			const text = (e.item.result?.content ?? []).map((x: any) => x.text ?? "").join("\n") || String(e.item.error?.message ?? "");
+			calls.push({ tool: name, argTokens: tok(JSON.stringify(e.item.arguments ?? {})), resultTokens: tok(text), error: e.item.status === "failed" || Boolean(e.item.error), inner: summarizeArgs(name, e.item.arguments) });
+		}
+		if (e.type === "item.completed" && e.item?.type === "agent_message") answer = e.item.text;
+		if (e.type === "turn.completed") {
+			input += e.usage?.input_tokens ?? 0;
+			cached += e.usage?.cached_input_tokens ?? 0;
+			output += e.usage?.output_tokens ?? 0;
+		}
+	}
+	// Codex reports one total per turn; each tool call is one more model request.
+	return { answer, turns: calls.length + 1, inputTokens: input, freshInput: input - cached, cacheRead: cached, outputTokens: output, costUsd: 0, wallMs: Date.now() - started, calls, ...(r.code !== 0 ? { error: r.stderr.slice(0, 500) } : {}) };
 }
 
 function summarizeArgs(name: string, input: any): string {
@@ -266,7 +348,12 @@ const jobs = tasks.flatMap((task) =>
 		variants.map(([variant, src]) => async (): Promise<RunResult> => {
 			const label = `${harness}${harness === "pi" ? `-${exposure}` : ""}-${variant}-${task.id}-${rep}`;
 			const file = join(out, `${label}.jsonl`);
-			const r = harness === "pi" ? await runPi(task, variant, src, model, exposure, file) : await runClaude(task, variant, src, model ?? "sonnet", file);
+			const r =
+				harness === "pi"
+					? await runPi(task, variant, src, model, exposure, file)
+					: harness === "codex"
+						? await runCodex(task, variant, src, model ?? "gpt-6-luna", file)
+						: await runClaude(task, variant, src, model ?? "sonnet", file);
 			const ok = (() => {
 				try {
 					return task.check(r.answer, truth[task.id]);

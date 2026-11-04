@@ -68,18 +68,53 @@ export const CASES: [string, string[], string?][] = [
 	["issue labels", ["linear__list_issue_labels"]],
 ];
 
-const source = new Catalog(openStateDb(`${process.env.PLUG_HOME ?? "/tmp/pb-eval/home"}/state.db`));
+// --big adds the popular servers' catalog (/tmp/pb-eval/iso): about 690 tools in all.
+const big = process.argv.includes("--big");
+const sources = [`${process.env.PLUG_HOME ?? "/tmp/pb-eval/home"}/state.db`, ...(big ? ["/tmp/pb-eval/iso/home/state.db"] : [])].map((file) => new Catalog(openStateDb(file)));
 const fresh = new Catalog(openStateDb(":memory:"));
 const byServer = new Map<string, any[]>();
-for (const t of source.tools()) byServer.set(t.server, [...(byServer.get(t.server) ?? []), t]);
+for (const source of sources) for (const t of source.tools()) if (t.server !== "plugboard") byServer.set(t.server, [...(byServer.get(t.server) ?? []), t]);
 for (const [server, tools] of byServer) fresh.replaceServerTools(server, tools.map((t: any) => ({ name: t.name, title: t.title, description: t.description, inputSchema: t.inputSchema, outputSchema: t.outputSchema, annotations: t.annotations })), { fetchedAt: Date.now() });
 
 export const catalog = fresh;
+// GitHub and docs servers: only with --big. GitHub's full toolset counts the same as its read-only one.
+export const POPULAR_CASES: [string, string[], string?][] = [
+	["latest release", ["github__get_latest_release"]],
+	["github latest release", ["github__get_latest_release"]],
+	["list pull requests", ["github__list_pull_requests"]],
+	["open pull requests in a repo", ["github__list_pull_requests", "github__search_pull_requests"]],
+	["search code", ["github__search_code"]],
+	["read file from repo", ["github__get_file_contents"]],
+	["file contents", ["github__get_file_contents"]],
+	["github issue", ["github__issue_read", "github__list_issues", "github__search_issues"]],
+	["repository stars", ["github__search_repositories"]],
+	["search repositories", ["github__search_repositories"]],
+	["dependabot alerts", ["github__list_dependabot_alerts"]],
+	["commit history", ["github__list_commits"]],
+	["list branches", ["github__list_branches"]],
+	["pull request diff", ["github__pull_request_read"]],
+	["github actions workflow runs", ["github__actions_list"]],
+	["my github user", ["github__get_me"]],
+	["library documentation", ["context7__query_docs", "context7__resolve_library_id"]],
+	["resolve library id", ["context7__resolve_library_id"]],
+	["microsoft docs", ["microsoft_learn__microsoft_docs_search"]],
+	["azure documentation", ["microsoft_learn__microsoft_docs_search"]],
+	["cloudflare docs", ["cloudflare_docs__search_cloudflare_documentation"]],
+	["hugging face models", ["huggingface__hub_repo_search"]],
+	["model details", ["huggingface__hub_repo_details"]],
+	["ask about a repository", ["deepwiki__ask_wiki_question"]],
+	["web search", ["exa__web_search_exa"]],
+	["fetch web page", ["exa__web_fetch_exa", "gitmcp_mcp_spec__fetch_generic_url_content"]],
+	["svelte docs", ["svelte__get_documentation"]],
+	["astro docs", ["astro_docs__search_astro_docs"]],
+];
+const ALL_CASES = big ? [...CASES, ...POPULAR_CASES] : CASES;
+const same = (id: string) => id.replace(/^github_full__/, "github__");
 if (import.meta.main) {
 let top1 = 0, top3 = 0, mrr = 0;
 const misses: string[] = [];
-for (const [query, want, server] of CASES) {
-	const hits = fresh.search(query, { limit: 8, ...(server ? { server } : {}) }).map((h: any) => h.id).filter((id: string) => id.split("__")[0] !== "plugboard");
+for (const [query, want, server] of ALL_CASES) {
+	const hits = fresh.search(query, { limit: 8, ...(server ? { server } : {}) }).map((h: any) => same(h.id)).filter((id: string, i: number, ids: string[]) => ids.indexOf(id) === i);
 	const rank = hits.findIndex((id: string) => want.includes(id));
 	if (rank === 0) top1++;
 	if (rank >= 0 && rank < 3) top3++;
@@ -87,7 +122,7 @@ for (const [query, want, server] of CASES) {
 	if (process.argv.includes("--scores")) console.log(JSON.stringify(query).padEnd(34), fresh.search(query, { limit: 4, ...(server ? { server } : {}) }).map((h: any) => `${h.id.split("__")[1]}=${h.score.toFixed(1)}`).join("  "));
 	if (rank !== 0) misses.push(`${rank < 0 ? "MISS" : `#${rank + 1}`}  ${JSON.stringify(query)}${server ? ` (${server})` : ""} → ${hits.slice(0, 3).join(", ")}`);
 }
-const n = CASES.length;
+const n = ALL_CASES.length;
 console.log(`top1 ${top1}/${n} (${Math.round((100 * top1) / n)}%)  top3 ${top3}/${n} (${Math.round((100 * top3) / n)}%)  MRR ${(mrr / n).toFixed(3)}`);
 if (verbose) console.log(misses.join("\n"));
 }

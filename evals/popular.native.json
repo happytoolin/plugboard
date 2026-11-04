@@ -1,0 +1,12 @@
+{"mcpServers":{
+"github":{"type":"http","url":"https://api.githubcopilot.com/mcp/readonly","headers":{"Authorization":"Bearer ${GITHUB_TOKEN}","X-MCP-Toolsets":"all"}},
+"context7":{"type":"http","url":"https://mcp.context7.com/mcp"},
+"deepwiki":{"type":"http","url":"https://mcp.deepwiki.com/mcp"},
+"microsoft-learn":{"type":"http","url":"https://learn.microsoft.com/api/mcp"},
+"cloudflare-docs":{"type":"http","url":"https://docs.mcp.cloudflare.com/mcp"},
+"aws-knowledge":{"type":"http","url":"https://knowledge-mcp.global.api.aws"},
+"huggingface":{"type":"http","url":"https://huggingface.co/mcp"},
+"exa":{"type":"http","url":"https://mcp.exa.ai/mcp"},
+"svelte":{"type":"http","url":"https://mcp.svelte.dev/mcp"},
+"astro-docs":{"type":"http","url":"https://mcp.docs.astro.build/mcp"},
+"gitmcp-mcp-spec":{"type":"http","url":"https://gitmcp.io/modelcontextprotocol/modelcontextprotocol"}}}
