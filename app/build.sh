@@ -1,15 +1,31 @@
 #!/bin/sh
-# Build Plugboard.app from the Swift package: compile, wrap in a bundle, sign ad hoc.
-#   ./build.sh            build app/build/Plugboard.app
-#   ./build.sh --install  also put it in ~/Applications and open it
+# Build Plugboard.app from the Swift package: compile, wrap in a bundle, sign.
+#   ./build.sh              build app/build/Plugboard.app for this Mac's architecture
+#   ./build.sh --universal  build for arm64 and x86_64 in one binary (releases)
+#   ./build.sh --install    also put it in ~/Applications and open it
+# PLUG_SIGN_IDENTITY signs with that certificate (a Developer ID for releases); ad hoc without it.
+# PLUG_VERSION and PLUG_BUILD_NUMBER, when set, replace the version and build number in Info.plist.
 set -eu
 cd "$(dirname "$0")"
 
-swift build -c release
+install=no
+arch=""
+for arg in "$@"; do
+	case "$arg" in
+		--install) install=yes ;;
+		--universal) arch="--arch arm64 --arch x86_64" ;;
+		*) echo "unknown option: $arg" >&2; exit 2 ;;
+	esac
+done
+
+# shellcheck disable=SC2086 # $arch is two flags or none
+swift build -c release $arch
+# shellcheck disable=SC2086
+bin=$(swift build -c release $arch --show-bin-path)
 app=build/Plugboard.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$(swift build -c release --show-bin-path)/Plugboard" "$app/Contents/MacOS/Plugboard"
+cp "$bin/Plugboard" "$app/Contents/MacOS/Plugboard"
 # swift build links with the SDK version set to the minimum macOS (15.0), and macOS draws an app
 # that says it was built with an old SDK in the old style: a separate title bar strip that doesn't
 # line up with the sidebar. Record the SDK it was really built with, so it gets the current look.
@@ -18,6 +34,12 @@ sdk=$(xcrun --sdk macosx --show-sdk-version)
 xcrun vtool -set-build-version macos 15.0 "$sdk" -replace -output build/Plugboard.versioned "$app/Contents/MacOS/Plugboard"
 mv build/Plugboard.versioned "$app/Contents/MacOS/Plugboard"
 cp Info.plist "$app/Contents/Info.plist"
+if [ -n "${PLUG_VERSION:-}" ]; then
+	/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $PLUG_VERSION" "$app/Contents/Info.plist"
+fi
+if [ -n "${PLUG_BUILD_NUMBER:-}" ]; then
+	/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $PLUG_BUILD_NUMBER" "$app/Contents/Info.plist"
+fi
 # The icon is an Icon Composer file: SVG layers and icon.json, which Icon Composer opens. actool
 # (from Xcode) compiles it into Assets.car, Liquid Glass on macOS 26 and later, and AppIcon.icns for
 # earlier versions.
@@ -27,10 +49,16 @@ if xcrun --find actool >/dev/null 2>&1; then
 else
 	echo "warning: actool not found (it comes with Xcode); building without the app icon" >&2
 fi
-codesign --force --sign - --options runtime "$app"
+identity=${PLUG_SIGN_IDENTITY:--}
+if [ "$identity" = "-" ]; then
+	codesign --force --sign - --options runtime "$app"
+else
+	# Notarization needs a secure timestamp, which ad hoc signing can't have.
+	codesign --force --sign "$identity" --options runtime --timestamp "$app"
+fi
 echo "Built $app"
 
-if [ "${1:-}" = "--install" ]; then
+if [ "$install" = yes ]; then
 	mkdir -p "$HOME/Applications"
 	target="$HOME/Applications/Plugboard.app"
 	# Quit a running copy, then swap the bundle in with a rename (never copy over a signed app in place).

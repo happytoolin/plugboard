@@ -18,10 +18,12 @@ async function compile(target: string, outfile: string): Promise<void> {
 }
 
 async function sign(file: string): Promise<void> {
-	// Hardened runtime + JIT entitlements: what notarization will need later.
-	// Ad-hoc identity ("-") until a Developer ID certificate exists.
-	const identity = process.env.PLUG_SIGN_IDENTITY ?? "-";
-	await $`codesign --force --sign ${identity} --options runtime --entitlements ${entitlements} ${file}`.cwd(root);
+	// Hardened runtime + JIT entitlements: what notarization needs.
+	// Ad-hoc identity ("-") unless PLUG_SIGN_IDENTITY names a certificate (a Developer ID for
+	// releases), which also gets the secure timestamp notarization needs.
+	const identity = process.env.PLUG_SIGN_IDENTITY || "-";
+	const timestamp = identity === "-" ? [] : ["--timestamp"];
+	await $`codesign --force --sign ${identity} --options runtime ${timestamp} --entitlements ${entitlements} ${file}`.cwd(root);
 }
 
 await $`mkdir -p dist`.cwd(root);

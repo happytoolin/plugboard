@@ -1,0 +1,37 @@
+# Typecheck and test the daemon, the MCP client package, and the Mac app.
+# Runs on pushes to main and pull requests; the release workflow runs it before building.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "LICENSE"]
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 30
+    # A newer push to the same branch cancels the run still going.
+    concurrency:
+      group: ci-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - name: Typecheck
+        run: |
+          bun run --cwd daemon typecheck
+          bun run --cwd packages/mcp typecheck
+      - name: Daemon tests
+        run: bun test --cwd daemon --timeout 30000
+      - name: MCP client tests
+        run: bun run --cwd packages/mcp test
+      - name: App tests
+        working-directory: app
+        run: swift test

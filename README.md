@@ -30,11 +30,41 @@ Find servers in the official MCP Registry with `plug discover [query]`, and add 
 `install-local` replaces the binary by renaming a new file over it. Copying onto the installed
 binary in place makes macOS kill every later run of it (its code signature is cached per file).
 
+### Install a release
+
+Each release on GitHub has `plug-X.Y.Z-macos-universal.tar.gz` (the CLI, for Apple silicon and
+Intel), `Plugboard-X.Y.Z.zip` (the app), and `SHA256SUMS`.
+
+```sh
+mkdir -p ~/.local/bin && tar -xzf plug-*-macos-universal.tar.gz -C ~/.local/bin
+unzip -q Plugboard-*.zip -d ~/Applications
+```
+
+Releases are signed ad hoc until a Developer ID certificate is set up, so macOS blocks them the
+first time. Allow them once with `xattr -d com.apple.quarantine ~/.local/bin/plug` and
+`xattr -dr com.apple.quarantine ~/Applications/Plugboard.app` (or open the app with Control-click,
+Open).
+
+### Release a version
+
+```sh
+scripts/release.sh 0.2.0   # sets the version, commits, tags v0.2.0, pushes
+```
+
+The tag starts `.github/workflows/release.yml`: it runs the tests (`ci.yml`), builds both, and
+publishes the release. Run the workflow by hand (`gh workflow run release.yml`) to build without
+publishing; the files are kept as the run's artifact. With the `MACOS_CERTIFICATE`,
+`MACOS_CERTIFICATE_PASSWORD`, and `MACOS_SIGN_IDENTITY` secrets it signs with a Developer ID, and
+with `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD` too it notarizes (see the comment at the
+top of the workflow).
+
 ## Mac app
 
 ```sh
 app/build.sh --install   # builds, signs ad hoc, installs ~/Applications/Plugboard.app, opens it
 ```
+
+`--universal` builds for Apple silicon and Intel in one binary, as releases do.
 
 The icon (`app/AppIcon.icon`) opens in Icon Composer. Building it needs Xcode's `actool`.
 

@@ -1,0 +1,144 @@
+# Build a release: the plug CLI (one binary for Apple silicon and Intel) and Plugboard.app.
+#
+# Pushing a tag vX.Y.Z publishes a GitHub release (scripts/release.sh makes the tag). Running the
+# workflow by hand builds the same files and keeps them as a workflow artifact, without publishing.
+#
+# Signing is optional. Without these secrets both are signed ad hoc, and macOS asks people to
+# allow them the first time (see "Install a release" in the README). With them, both are signed
+# with a Developer ID and notarized:
+#   MACOS_CERTIFICATE           the Developer ID Application certificate and key, a .p12 in base64
+#   MACOS_CERTIFICATE_PASSWORD  the .p12's password
+#   MACOS_SIGN_IDENTITY         e.g. "Developer ID Application: Name (TEAMID)"
+#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   for notarytool (an app-specific password)
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: checks
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      SIGNED: ${{ secrets.MACOS_CERTIFICATE != '' }}
+      NOTARIZE: ${{ secrets.MACOS_CERTIFICATE != '' && secrets.APPLE_ID != '' }}
+      PLUG_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the build number counts commits
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+
+      - name: Version
+        id: version
+        run: |
+          version=$(jq -r .version daemon/package.json)
+          app=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" app/Info.plist)
+          if [ "$version" != "$app" ]; then
+            echo "::error::daemon/package.json says $version but app/Info.plist says $app. Use scripts/release.sh to set both."
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not match the version $version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Import the signing certificate
+        if: env.SIGNED == 'true'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(uuidgen)
+          echo "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+          # Add it to the search list, keeping the keychains already there (split on purpose).
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/certificate.p12"
+
+      - name: Build plug
+        run: bun run --cwd daemon build --universal
+
+      - name: Build Plugboard.app
+        env:
+          PLUG_VERSION: ${{ steps.version.outputs.version }}
+          PLUG_BUILD_NUMBER: ${{ steps.version.outputs.build }}
+        run: app/build.sh --universal
+
+      - name: Check the builds
+        run: |
+          lipo -archs daemon/dist/plug
+          lipo -archs app/build/Plugboard.app/Contents/MacOS/Plugboard
+          test "$(daemon/dist/plug version)" = "${{ steps.version.outputs.version }}"
+          codesign --verify --strict daemon/dist/plug
+          codesign --verify --deep --strict app/build/Plugboard.app
+
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p out
+          tar -czf "out/plug-$VERSION-macos-universal.tar.gz" -C daemon/dist plug
+          ditto -c -k --keepParent app/build/Plugboard.app "out/Plugboard-$VERSION.zip"
+
+      - name: Notarize
+        if: env.NOTARIZE == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          notarize() { xcrun notarytool submit "$1" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait; }
+          # A bare binary can't carry a ticket; Gatekeeper looks it up online.
+          ditto -c -k daemon/dist/plug "$RUNNER_TEMP/plug.zip"
+          notarize "$RUNNER_TEMP/plug.zip"
+          notarize "out/Plugboard-$VERSION.zip"
+          xcrun stapler staple app/build/Plugboard.app
+          rm "out/Plugboard-$VERSION.zip"
+          ditto -c -k --keepParent app/build/Plugboard.app "out/Plugboard-$VERSION.zip"
+
+      - name: Checksums
+        working-directory: out
+        run: shasum -a 256 -- * > SHA256SUMS && cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugboard-${{ steps.version.outputs.version }}
+          path: out/*
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "$SIGNED" = true ]; then
+            note="Signed with a Developer ID$( [ "$NOTARIZE" = true ] && echo " and notarized")."
+          else
+            note="Signed ad hoc: macOS asks you to allow Plugboard the first time. See \"Install a release\" in the README."
+          fi
+          gh release create "$GITHUB_REF_NAME" out/* --verify-tag --title "Plugboard $VERSION" --generate-notes --notes "$note"
