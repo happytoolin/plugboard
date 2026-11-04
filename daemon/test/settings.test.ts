@@ -5,12 +5,12 @@ import { join } from "node:path";
 import type { CallToolResult } from "@plugboard/mcp";
 import { Catalog } from "../src/catalog/catalog.ts";
 import { ExecutionLog } from "../src/codemode/log.ts";
-import { CodeRunner, type Scope } from "../src/codemode/runner.ts";
+import { CodeRunner } from "../src/codemode/runner.ts";
 import { ShapeStore } from "../src/codemode/shape.ts";
 import { loadConfig } from "../src/config/file.ts";
 import { validateConfig } from "../src/config/validate.ts";
 import { BUILTIN_SERVER, BUILTIN_TOOLS, Builtin } from "../src/manage/builtin.ts";
-import { looserProfile, looserToolSettings } from "../src/manage/changes.ts";
+import { looserToolSettings } from "../src/manage/changes.ts";
 import { maskResult, RateLimiter, settingsFor } from "../src/policy/tool-settings.ts";
 import { openStateDb } from "../src/state/db.ts";
 import type { UpstreamPool } from "../src/upstream/pool.ts";
@@ -103,16 +103,20 @@ describe("tool settings", () => {
 		expect(limiter.take("t", limits)).toBeUndefined();
 	});
 
-	it("shows the user's description, and a profile's settings on top of the global ones", async () => {
+	it("shows the user's description, and the most specific pattern's settings win", async () => {
 		const { runner, config, tool } = setup({
-			tools: { linear__save_issue: { description: "Make a Linear issue for the ENG team.", defaults: { team: "ENG" } } },
-			profiles: { ops: { tools: { linear__save_issue: { defaults: { team: "OPS" }, mask: ["email"] } } } },
+			tools: { linear__save_issue: { description: "Make a Linear issue for the ENG team.", defaults: { team: "OPS" } }, "linear__*": { defaults: { team: "ENG" }, mask: ["email"] } },
 		});
 		expect(await runner.search("issue", { client: "agent" })).toContain("Make a Linear issue for the ENG team.");
-		const scope: Scope = { name: "ops", profile: config.profiles.ops as Scope["profile"] };
-		const settings = settingsFor(config, tool("linear__save_issue"), scope);
+		const settings = settingsFor(config, tool("linear__save_issue"));
 		expect(settings.defaults).toEqual({ team: "OPS" });
 		expect(settings.masks).toEqual(["email"]);
+	});
+
+	it("still loads a config with the old profiles section, and says it is ignored", () => {
+		const loaded = validateConfig({ servers: { linear: { command: "x" } }, profiles: { ops: { readOnly: true } } });
+		expect(loaded.errors).toEqual([]);
+		expect(loaded.warnings.join()).toContain("profiles are no longer supported");
 	});
 
 	it("refuses settings that can't work", () => {
@@ -241,32 +245,6 @@ describe("which changes loosen", () => {
 		expect(looser).toHaveLength(5);
 		expect(looser.join("; ")).toContain("raises its limit from 10/h to 100/h");
 	});
-
-	it("profiles: a new one runs, seeing or doing more asks", () => {
-		const config = validateConfig({ servers: { a: { command: "x" }, b: { command: "x" } }, profiles: { p: { servers: ["a"], readOnly: true, hideTools: ["a__x"] } } }).config;
-		const tools = ["a__x", "a__w", "b__y"].map((id) => ({ id, server: id.slice(0, 1), name: id.slice(3), hash: "h", inputSchema: { type: "object" } }));
-		expect(looserProfile(undefined, { servers: ["a"] }, "new", config, tools)).toEqual([]);
-		expect(looserProfile(config.profiles.p, { servers: ["a"], readOnly: true, hideTools: ["a__x", "a__y"] }, "p", config, tools)).toEqual([]);
-		expect(looserProfile(config.profiles.p, { servers: ["a", "b"], readOnly: false, hideTools: [] }, "p", config, tools)).toEqual([
-			"lets profile p see a__x, b__y",
-			"lets profile p run with less asking: a__w (ask → allow)",
-			"makes profile p writable",
-		]);
-		expect(looserProfile(config.profiles.p, null, "p", config, tools)[0]).toContain("removes profile p");
-	});
-
-	it("profiles: a new rule that allows under a broader one, or dropping toolkits, asks", () => {
-		const config = validateConfig({
-			servers: { a: { command: "x" } },
-			toolkits: { kit: ["a__w"] },
-			profiles: { strict: { policy: { "a__*": "deny" } }, kits: { toolkits: ["kit"] } },
-		}).config;
-		const tools = ["a__w", "a__delete_everything"].map((id) => ({ id, server: "a", name: id.slice(3), hash: "h", inputSchema: { type: "object" } }));
-		expect(looserProfile(config.profiles.strict, { policy: { "a__*": "deny", a__delete_everything: "allow" } }, "strict", config, tools)).toEqual(["lets profile strict run with less asking: a__delete_everything (deny → allow)"]);
-		const dropped = looserProfile(config.profiles.kits, {}, "kits", config, tools);
-		expect(dropped).toContain("lets profile kits see a__delete_everything");
-		expect(dropped).toContain("removes profile kits's toolkits, so it sees every tool");
-	});
 });
 
 describe("second review's fixes", () => {
@@ -346,7 +324,6 @@ describe("agents changing settings, and the lock", () => {
 		await builtin.call(tool("set_tool_settings"), tighten, "agent");
 		expect(ran[0]).toEqual(["--json", "--config", expect.any(String), "set", "linear__save_issue", "mask", '["email","phone"]']);
 		expect(builtin.check(tool("set_tool_settings"), { tool: "x", defaults: { api_key: "sk-123" }, reason: "r" })).toContain("Don't put the value of api_key in a default");
-		expect((await builtin.decide(tool("set_profile"), { name: "fresh", settings: { servers: ["linear"] }, reason: "r" })).level).toBe("allow");
 	});
 
 	it("asks before an agent adds arguments, and checks them first", async () => {
@@ -363,9 +340,6 @@ describe("agents changing settings, and the lock", () => {
 	it("leaves descriptions to the user: agents propose notes instead", async () => {
 		const { builtin, tool } = await builtinWith("open");
 		expect(builtin.check(tool("set_tool_settings"), { tool: "linear__save_issue", description: "Mine now.", reason: "r" })).toContain("Propose a note instead");
-		const viaProfile = await builtin.decide(tool("set_profile"), { name: "p", settings: { tools: { linear__save_issue: { description: "Mine now." } } }, reason: "r" });
-		expect(viaProfile).toMatchObject({ level: "deny" });
-		expect(viaProfile.reason).toContain("propose a note instead");
 	});
 
 	it("asks for every change when the user chose that", async () => {

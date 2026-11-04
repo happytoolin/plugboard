@@ -27,11 +27,10 @@ Servers
   plug review [server]            a safety review of a server's tools, with suggestions (--apply)
 
 Customize
-  plug set <tool> <setting> <v>   defaults, rules, mask, limit, or description for tools matching a pattern
-  plug unset <tool> [setting]     remove them (--profile NAME for a profile's own)
+  plug set <tool> <setting> <v>   defaults, params, rules, mask, limit, description, or hooks for tools matching a pattern
+  plug unset <tool> [setting]     remove them
   plug settings                   every tool setting, and whether agents may change settings
-  plug profile [set|rm]           what each agent connection sees (plug connect <client> --profile NAME)
-  plug toolkit [set|rm]           tools grouped across servers, for profiles and search
+  plug toolkit [set|rm]           tools grouped across servers, for search
   plug prompt [set|rm]            your own prompts: slash commands in agents
   plug event [set|rm|test]        a command to run when an approval waits, a server goes down or up, or an agent proposes
 
@@ -48,8 +47,8 @@ Improve (agents propose, you approve)
   plug improve                    notes, recipes, and views agents proposed; show, approve, reject, rm
 
 Agents
-  plug connect [client]           add Plugboard to Claude Code, Codex, Cursor, Pi, Claude Desktop (--undo, --profile NAME)
-  plug mcp                        MCP server over stdio; relays to the daemon when it runs (--standalone, --profile NAME)
+  plug connect [client]           add Plugboard to Claude Code, Codex, Cursor, Pi, Claude Desktop (--undo)
+  plug mcp                        MCP server over stdio; relays to the daemon when it runs (--standalone)
 
 Daemon (one set of connections for every agent; HTTP on 127.0.0.1, see plug connect --url)
   plug daemon install|uninstall   run it at login through launchd
@@ -95,7 +94,6 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
 	set: async () => (await import("./cli/settings.ts")).setCommand,
 	unset: async () => (await import("./cli/settings.ts")).unsetCommand,
 	settings: async () => (await import("./cli/settings.ts")).settingsCommand,
-	profile: async () => (await import("./cli/settings.ts")).profileCommand,
 	toolkit: async () => (await import("./cli/settings.ts")).toolkitCommand,
 	prompt: async () => (await import("./cli/settings.ts")).promptCommand,
 	event: async () => (await import("./cli/settings.ts")).eventCommand,

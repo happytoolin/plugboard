@@ -897,14 +897,9 @@ loosens needs the user. Every effect shows in traces. Agent lifecycle hooks (ses
 edits, shell commands) stay in the agent's harness, which can read `plug … --json`. No plugins with
 network or file access in the daemon.
 
-1. **Profiles per agent** (done: `config/types.ts` `Profile`, `policy.ts` `profileHides`/`decide`, the runner's `Scope`, `profileFromRequest`; tests in `profiles.test.ts`). `profiles.<name>` in the config: which servers (`servers`, default all),
-   tools hidden by id pattern (`hideTools`, Plugboard's own and recipes included), `readOnly` (tools
-   not labeled read-only ask), `policy` rules (they only tighten: the stricter of the global and the
-   profile's decision wins), `maxOutputTokens`, and a `note` added to the instructions. A connection
-   picks one: `x-plugboard-profile` header or `?profile=` on HTTP, `plug mcp --profile <name>` on
-   stdio, written by `plug connect <client> --profile <name>`. No profile: everything, as today. An
-   unknown profile serves nothing and says so.
-2. **Defaults and rules** (done: `policy/tool-settings.ts`, `tools` and `profiles.<name>.tools` in the
+1. **Profiles per agent** (removed 2026-11-04: not needed yet). Every connection sees every tool. A
+   config that still has `profiles` loads, with a warning that they are ignored.
+2. **Defaults and rules** (done: `policy/tool-settings.ts`, `tools` in the
    config, `plug set|unset|settings`; tests in `settings.test.ts`). Per tool id pattern: `defaults`
    (filled in when a call leaves them out, shown as defaults and no longer required), `params` (new
    arguments agents see, checked as given, read by before hooks and rules, and dropped before the
@@ -912,11 +907,11 @@ network or file access in the daemon.
    (`{ "if": { "<arg>": <value> | { in, notIn, not, matches, contains, missing } }, "then": level }`,
    first match; they only tighten), `mask` (a key anywhere, `a.path`, or `/regex/`, applied as the
    result arrives, so scripts, the model, and traces never see it), `limit` (`20/h`, per tool, in the
-   daemon), and `description`. A profile's settings apply on top. Name overrides were left out: ids
+   daemon), and `description` (the user's only: agents propose notes). Name overrides were left out: ids
    are what policies, notes, and recipes refer to.
-   - **Agents configure it all** through Plugboard's own tools: `set_tool_settings` and `set_profile`
-     besides the earlier ones (`manage/changes.ts` says what a change loosens: new defaults,
-     dropped rules or masks, raised limits, other descriptions, a profile seeing or doing more).
+   - **Agents configure it all** through Plugboard's own tools: `set_tool_settings` besides the
+     earlier ones (`manage/changes.ts` says what a change loosens: new defaults,
+     dropped rules or masks, raised limits, new arguments).
      Tightening runs at once; loosening asks the user, with the agent's reason. Secret values in
      defaults are refused.
    - **The lock** (`agentChanges`: `open`, `ask`, `locked`) is set only in the app (Settings →
@@ -935,10 +930,9 @@ network or file access in the daemon.
    Any change to a hook by an agent asks the user, removal included, since hooks are code.
 4. **Toolkits, prompts, event commands** (done: `toolkits`, `prompts`, `events` in the config,
    `server/events.ts`; tests in `extras.test.ts`).
-   - Toolkits name groups of tool patterns across servers. A profile's `toolkits` limits it to their
-     tools (resolved into `onlyTools` when the config loads); a toolkit name works as `server` in
-     search, and the overview lists them. Agents set them with `set_toolkit`; widening one that a
-     profile uses asks.
+   - Toolkits name groups of tool patterns across servers. A toolkit name works as `server` in
+     search, and the overview lists them. Agents set them with `set_toolkit`, which runs at once:
+     a toolkit only groups tools for search.
    - The user's prompts are MCP prompts beside Plugboard's review and improve, with `{{argument}}`
      placeholders, offered in every mode (standalone too). Agents set them with `set_prompt`; any new
      or changed text asks, since agents follow it when the user runs it.

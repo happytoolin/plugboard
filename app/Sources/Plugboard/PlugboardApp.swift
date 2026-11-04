@@ -359,7 +359,7 @@ struct AgentAccessSettings: View {
 	]
 
 	var body: some View {
-		RowsSection(title: "Changes by agents", help: "What agents may change through Plugboard’s own tools: servers, tools, policies, profiles, tool settings, toolkits, prompts, and proposals.") {
+		RowsSection(title: "Changes by agents", help: "What agents may change through Plugboard’s own tools: servers, tools, policies, tool settings, toolkits, prompts, and proposals.") {
 			ForEach(choices, id: \.mode) { choice in
 				ChoiceRow(title: choice.title, detail: choice.detail, chosen: store.agentChanges == choice.mode, disabled: store.agentChanges == nil) {
 					Task { await store.setAgentChanges(choice.mode) }

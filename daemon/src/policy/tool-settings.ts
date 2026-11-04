@@ -1,11 +1,10 @@
 import type { CallToolResult } from "@plugboard/mcp";
 import type { CatalogTool } from "../catalog/types.ts";
-import type { AddedParam, ArgCondition, ArgRule, PlugConfig, PolicyLevel, Profile, ToolSettings } from "../config/types.ts";
+import type { AddedParam, ArgCondition, ArgRule, PlugConfig, PolicyLevel, ToolSettings } from "../config/types.ts";
 import { matchesPattern, specificity } from "./policy.ts";
 
 /**
- * Settings per tool (PLAN.md §15a, part 2), keyed by tool id pattern in `tools` (and in a profile's
- * `tools`, which apply on top): default arguments, argument rules, masking of results, rate limits,
+ * Settings per tool (PLAN.md §15a, part 2), keyed by tool id pattern in `tools`: default arguments, argument rules, masking of results, rate limits,
  * and a description of the user's own. Rules, masks, and limits only tighten: they add to each other
  * and to the policy, never loosen it.
  */
@@ -18,7 +17,7 @@ export interface EffectiveSettings {
 	description?: string;
 	/** Arguments added by the user (the most specific pattern wins per name), with where each came from. */
 	params: Record<string, { schema: AddedParam; from: string }>;
-	/** Hooks in order: global ones, least specific first, then the profile's. */
+	/** Hooks in order, least specific pattern first. */
 	before: { code: string; from: string }[];
 	after: { code: string; from: string }[];
 }
@@ -30,21 +29,18 @@ function matching(tools: Record<string, ToolSettings>, id: string): [string, Too
 		.sort(([a], [b]) => specificity(a) - specificity(b));
 }
 
-/** Everything that applies to one tool: the global settings, then the profile's on top. */
-export function settingsFor(config: PlugConfig, tool: Pick<CatalogTool, "id">, profile?: { name: string; profile: Profile }): EffectiveSettings {
+/** Everything that applies to one tool, from every pattern that matches it (the most specific last). */
+export function settingsFor(config: PlugConfig, tool: Pick<CatalogTool, "id">): EffectiveSettings {
 	const out: EffectiveSettings = { defaults: {}, rules: [], masks: [], limits: [], params: {}, before: [], after: [] };
-	const layers: [string, Record<string, ToolSettings>][] = [["", config.tools], ...(profile ? [[`profile ${profile.name}: `, profile.profile.tools] as [string, Record<string, ToolSettings>]] : [])];
-	for (const [prefix, tools] of layers) {
-		for (const [pattern, settings] of matching(tools, tool.id)) {
-			Object.assign(out.defaults, settings.defaults ?? {});
-			for (const rule of settings.rules) out.rules.push({ rule, from: `${prefix}tools["${pattern}"]` });
-			out.masks.push(...settings.mask);
-			if (settings.limit) out.limits.push({ ...settings.limit, key: `${prefix}${pattern}` });
-			if (settings.description !== undefined) out.description = settings.description;
-			for (const [name, schema] of Object.entries(settings.params ?? {})) out.params[name] = { schema, from: `${prefix}tools["${pattern}"].params` };
-			if (settings.before) out.before.push({ code: settings.before, from: `${prefix}tools["${pattern}"].before` });
-			if (settings.after) out.after.push({ code: settings.after, from: `${prefix}tools["${pattern}"].after` });
-		}
+	for (const [pattern, settings] of matching(config.tools, tool.id)) {
+		Object.assign(out.defaults, settings.defaults ?? {});
+		for (const rule of settings.rules) out.rules.push({ rule, from: `tools["${pattern}"]` });
+		out.masks.push(...settings.mask);
+		if (settings.limit) out.limits.push({ ...settings.limit, key: pattern });
+		if (settings.description !== undefined) out.description = settings.description;
+		for (const [name, schema] of Object.entries(settings.params ?? {})) out.params[name] = { schema, from: `tools["${pattern}"].params` };
+		if (settings.before) out.before.push({ code: settings.before, from: `tools["${pattern}"].before` });
+		if (settings.after) out.after.push({ code: settings.after, from: `tools["${pattern}"].after` });
 	}
 	out.masks = [...new Set(out.masks)];
 	return out;

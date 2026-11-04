@@ -5,11 +5,10 @@ import { join } from "node:path";
 import { McpClient, StdioTransport } from "@plugboard/mcp";
 import { Catalog } from "../src/catalog/catalog.ts";
 import { ExecutionLog } from "../src/codemode/log.ts";
-import { CodeRunner, type Scope } from "../src/codemode/runner.ts";
+import { CodeRunner } from "../src/codemode/runner.ts";
 import { ShapeStore } from "../src/codemode/shape.ts";
 import { validateConfig } from "../src/config/validate.ts";
-import { looserPrompt, looserToolkit } from "../src/manage/changes.ts";
-import { profileHides } from "../src/policy/policy.ts";
+import { looserPrompt } from "../src/manage/changes.ts";
 import { fireEvent, HealthEvents, renderPrompt } from "../src/server/events.ts";
 import { openStateDb } from "../src/state/db.ts";
 import type { UpstreamPool } from "../src/upstream/pool.ts";
@@ -27,7 +26,6 @@ afterAll(async () => {
 const CONFIG = {
 	servers: { datadog: { command: "x" }, vercel: { command: "x" }, linear: { command: "x" } },
 	toolkits: { oncall: ["datadog__*", "vercel__get_runtime_logs"] },
-	profiles: { pager: { toolkits: ["oncall"] } },
 };
 
 function setup() {
@@ -73,15 +71,6 @@ describe("the activity log", () => {
 });
 
 describe("toolkits", () => {
-	it("limit a profile to their tools, across servers", () => {
-		const { config, catalog } = setup();
-		const profile = config.profiles.pager as Scope["profile"];
-		expect(profile.onlyTools).toEqual(["datadog__*", "vercel__get_runtime_logs"]);
-		const seen = catalog.tools().filter((tool) => !profileHides(profile, tool)).map((tool) => tool.id);
-		expect(seen.sort()).toEqual(["datadog__list_monitors", "datadog__search_logs", "vercel__get_runtime_logs"]);
-		expect(validateConfig({ ...CONFIG, profiles: { x: { toolkits: ["nope"] } } }).errors.join()).toContain('"nope", which is not a toolkit');
-	});
-
 	it("work where a server name does in search, and show in the overview", async () => {
 		const { runner } = setup();
 		const listed = await runner.search("", { server: "oncall" });
@@ -91,13 +80,6 @@ describe("toolkits", () => {
 		expect(await runner.search("logs", { server: "oncall" })).not.toContain("linear__");
 		expect(await runner.search("", {})).toContain("Toolkits (tools grouped across servers): oncall (datadog__*, vercel__get_runtime_logs)");
 		expect(await runner.search("", { server: "nothing" })).toContain('No server or toolkit named "nothing"');
-	});
-
-	it("ask the user when an agent widens a toolkit a profile uses", () => {
-		const { config } = setup();
-		expect(looserToolkit("oncall", ["datadog__*", "vercel__get_runtime_logs", "linear__*"], config)[0]).toContain("adds linear__* to toolkit oncall, so profile pager can use it");
-		expect(looserToolkit("oncall", ["datadog__*"], config)).toEqual([]);
-		expect(looserToolkit("unused", ["linear__*"], config)).toEqual([]);
 	});
 });
 

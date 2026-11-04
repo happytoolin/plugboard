@@ -17,9 +17,8 @@ import {
 } from "../trace/semconv.ts";
 import { extractContext, inSpan } from "../trace/telemetry.ts";
 import type { Catalog } from "../catalog/catalog.ts";
-import type { CodeRunner, ElicitorFor, Scope } from "../codemode/runner.ts";
+import type { CodeRunner, ElicitorFor } from "../codemode/runner.ts";
 import { renderPrompt } from "./events.ts";
-import { profileHides } from "../policy/policy.ts";
 import type { ExecutionLog } from "../codemode/log.ts";
 import type { PlugConfig } from "../config/types.ts";
 import type { Approver } from "../policy/policy.ts";
@@ -120,49 +119,25 @@ export interface ServerDeps {
 	runs?: AgentRuns;
 	/** The upstream servers' prompts, offered as `<server>__<prompt>` (the daemon only). */
 	upstreamPrompts?: UpstreamPrompts;
-	/** The profile this connection asked for (PLAN.md §15a); none means everything. */
-	profile?: string;
-}
-
-/** The connection's profile from the current config, or the name it asked for that doesn't exist. */
-function resolveProfile(config: PlugConfig, name: string | undefined): { scope?: Scope; missing?: string } {
-	if (!name) return {};
-	const profile = config.profiles[name];
-	return profile ? { scope: { name, profile } } : { missing: name };
-}
-
-/** A profile name from an HTTP request: the `x-plugboard-profile` header, or `?profile=`. */
-export function profileFromRequest(request: Request | undefined): string | undefined {
-	if (!request) return undefined;
-	const header = request.headers.get("x-plugboard-profile")?.trim();
-	if (header) return header;
-	try {
-		return new URL(request.url).searchParams.get("profile")?.trim() || undefined;
-	} catch {
-		return undefined;
-	}
 }
 
 /** What agents read first: which servers exist, their notes, and how to use the four tools. */
-export function serverInstructions(config: PlugConfig, catalog: Catalog, profileName?: string): string {
-	const { scope, missing } = resolveProfile(config, profileName);
-	if (missing) return `This connection asked for the Plugboard profile "${missing}", which doesn't exist, so it has no tools. The user can add it under "profiles" in Plugboard's config, or connect without a profile.`;
+export function serverInstructions(config: PlugConfig, catalog: Catalog): string {
 	const counts = new Map(catalog.servers().map((s) => [s.server, s.toolCount]));
 	const lines = Object.entries(config.servers)
-		.filter(([name, server]) => server.enabled && (!scope?.profile.servers || scope.profile.servers.includes(name)))
+		.filter(([, server]) => server.enabled)
 		.map(([name, server]) => `- ${name}${counts.has(name) ? ` (${counts.get(name)} tools)` : ""}${server.readOnly ? ", read-only" : ""}${server.note ? `: ${server.note}` : ""}`);
 	return [
-		...(scope ? [`Profile: ${scope.name}.${scope.profile.note ? ` ${scope.profile.note}` : ""}${scope.profile.readOnly ? " Tools not marked read-only ask the user first." : ""}`] : []),
 		"Plugboard is one entry point to these MCP servers:",
 		...(lines.length ? lines : ["- (none configured yet; the user can add them with `plug add`)"]),
 		"",
 		"Tool ids look like server__tool. Find tools with search, read their types with describe, then run them with execute (a script that can make many calls and filter results) or call (one call).",
 		"Follow each server's note above; it comes from the user.",
-		config.agentChanges === "locked" || (scope && profileHides(scope.profile, { server: "plugboard", id: "plugboard__change_tool" }))
+		config.agentChanges === "locked"
 			? "The user locked Plugboard's settings: you can read them (plugboard__list_servers, review_server, insights) but not change them."
 			: "You can change Plugboard's own settings: call plugboard__change_tool to disable or enable one tool (or allow, ask, deny it), plugboard__change_server to disable or enable a whole server or make it read-only, and plugboard__list_servers, review_server, search_registry, add_server, remove_server, or sign_in for the rest. They are found with search and run with call. Disabling and blocking happen at once; enabling, allowing, and adding a server ask the user. Never pass secret values to them.",
 		"Servers can stop working (an expired sign-in, a missing secret). Search with an empty query to see which work right now and what the user must do for the others; results also tag tools that will fail. Do not retry a call that failed for those reasons.",
-		...(config.agentChanges === "locked" || (scope && profileHides(scope.profile, { server: "plugboard", id: "plugboard__propose_note" }))
+		...(config.agentChanges === "locked"
 			? []
 			: ["When a tool misleads you or keeps failing, propose a note on it (plugboard__propose_note) so other agents avoid it; a script you keep writing can become a recipe (plugboard__propose_recipe). plugboard__insights shows what keeps going wrong. The user approves each proposal."]),
 	].join("\n");
@@ -241,7 +216,7 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 	const hasPrompts = Boolean(deps.broker) || Boolean(deps.upstreamPrompts) || Object.keys(userPrompts()).length > 0;
 	const server = new Server(
 		{ name: "plugboard", title: "Plugboard", version: pkg.version },
-		{ capabilities: { tools: {}, ...(hasPrompts ? { prompts: {} } : {}) }, instructions: serverInstructions(deps.config(), deps.catalog, deps.profile) },
+		{ capabilities: { tools: {}, ...(hasPrompts ? { prompts: {} } : {}) }, instructions: serverInstructions(deps.config(), deps.catalog) },
 	);
 
 	// Prompts are slash commands in agents (Claude Code: /mcp__plugboard__<name>): Plugboard's own
@@ -255,9 +230,8 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 			}));
 			// The servers' own prompts after Plugboard's and the user's: those names win a clash.
 			const taken = new Set([...own.map((p) => p.name), REVIEW_PROMPT.name, IMPROVE_PROMPT.name]);
-			const scope = resolveProfile(deps.config(), deps.profile).scope;
 			const upstream = deps.upstreamPrompts
-				? (await deps.upstreamPrompts.list(scope?.profile))
+				? (await deps.upstreamPrompts.list())
 						.filter((offered) => !taken.has(offered.name))
 						.map(({ name, server: from, prompt }) => ({
 							name,
@@ -273,8 +247,7 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 			const mine = userPrompts()[params.name];
 			if (mine) return { ...(mine.description ? { description: mine.description } : {}), messages: [{ role: "user", content: { type: "text", text: renderPrompt(mine.text, mine.arguments, params.arguments) } }] } as never;
 			if (params.name !== IMPROVE_PROMPT.name && params.name !== REVIEW_PROMPT.name && deps.upstreamPrompts) {
-				const scope = resolveProfile(deps.config(), deps.profile).scope;
-				const upstream = await deps.upstreamPrompts.get(params.name, params.arguments, scope?.profile);
+				const upstream = await deps.upstreamPrompts.get(params.name, params.arguments);
 				if (upstream) return upstream as never;
 			}
 			if (!deps.broker) throw new Error(`Unknown prompt ${params.name}`);
@@ -316,9 +289,6 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 	const handleToolCall = async (request: { params: { name: string; arguments?: Record<string, unknown> } }, ctx: ServerContext): Promise<ToolResult | ReturnType<typeof inputRequired>> => {
 		const { name } = request.params;
 		const args = (request.params.arguments ?? {}) as Record<string, unknown>;
-		// Read again on every call: the config can change while a connection stays open.
-		const { scope, missing } = resolveProfile(deps.config(), deps.profile);
-		if (missing) return textResult(`This connection uses the Plugboard profile "${missing}", which doesn't exist. Ask the user to add it under "profiles" in Plugboard's config, or to connect without a profile.`, true);
 		const client = clientName(server, ctx);
 		try {
 			switch (name) {
@@ -326,7 +296,6 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 					return textResult(
 						await deps.runner.search(typeof args.query === "string" ? args.query : "", {
 							client,
-							...(scope ? { scope } : {}),
 							...(typeof args.server === "string" ? { server: args.server } : {}),
 							...(typeof args.limit === "number" ? { limit: Math.min(Math.max(1, Math.floor(args.limit)), 25) } : {}),
 						}),
@@ -334,17 +303,17 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 				case "describe": {
 					const ids = Array.isArray(args.tools) ? args.tools.filter((id): id is string => typeof id === "string").slice(0, 20) : [];
 					if (ids.length === 0) return textResult("Pass tool ids from search, e.g. describe({ tools: [\"linear__list_issues\"] }).", true);
-					return textResult(deps.runner.describe(ids, scope));
+					return textResult(deps.runner.describe(ids));
 				}
 				case "execute":
 				case "call": {
 					const { broker, runs } = deps;
 					const script = name === "execute" && typeof args.code === "string" ? args.code : undefined;
 					const window = broker && runs ? agentWindow(ctx, deps.config()) : undefined;
-					if (broker && runs && window) return await inAgentWindow({ deps, broker, runs, window, ctx, name, args, client, ...(script ? { script } : {}), ...(scope ? { scope } : {}) });
+					if (broker && runs && window) return await inAgentWindow({ deps, broker, runs, window, ctx, name, args, client, ...(script ? { script } : {}) });
 					const asked = broker ? askers(broker, client, script) : undefined;
 					const progress = progressSender(ctx);
-					return await runTool(deps, name, args, { client, signal: ctx.mcpReq.signal, ...asked, ...(progress ? { onProgress: progress } : {}), ...(scope ? { scope } : {}) });
+					return await runTool(deps, name, args, { client, signal: ctx.mcpReq.signal, ...asked, ...(progress ? { onProgress: progress } : {}) });
 				}
 				default:
 					return textResult(`Unknown tool ${name}. Plugboard has: search, describe, execute, call.`, true);
@@ -374,7 +343,6 @@ type ToolResult = { content: Content[]; structuredContent?: unknown; isError?: b
 interface RunToolOptions {
 	client: string;
 	signal: AbortSignal;
-	scope?: Scope;
 	approver?: Approver;
 	elicit?: ElicitorFor;
 	onProgress?: (done: number, message: string) => void;
@@ -388,7 +356,6 @@ async function runTool(deps: ServerDeps, name: string, args: Record<string, unkn
 		const outcome = await deps.runner.execute(args.code, {
 			client: options.client,
 			signal: options.signal,
-			...(options.scope ? { scope: options.scope } : {}),
 			...(typeof args.input_ref === "string" ? { inputRef: args.input_ref } : {}),
 			...(options.approver ? { approver: options.approver } : {}),
 			...(options.elicit ? { elicit: options.elicit } : {}),
@@ -402,14 +369,14 @@ async function runTool(deps: ServerDeps, name: string, args: Record<string, unkn
 }
 
 async function callOne(deps: ServerDeps, args: Record<string, unknown>, options: RunToolOptions): Promise<ToolResult> {
-	const { client, signal, scope } = options;
+	const { client, signal } = options;
 	const id = typeof args.tool === "string" ? args.tool : "";
-	const tool = deps.runner.visibleTool(id, scope);
+	const tool = deps.runner.visibleTool(id);
 	if (!tool) {
 		// Only tools this connection can see: a hidden one is not named, even as a guess.
 		const guess = deps.catalog
 			.search(id.replaceAll("__", " "), { limit: 20 })
-			.filter((t) => deps.runner.visibleTool(t.id, scope))
+			.filter((t) => deps.runner.visibleTool(t.id))
 			.slice(0, 3)
 			.map((t) => t.id);
 		return textResult(`Unknown tool ${id || "(none)"}.${guess.length ? ` Did you mean: ${guess.join(", ")}?` : " Find tools with search."}`, true);
@@ -425,7 +392,6 @@ async function callOne(deps: ServerDeps, args: Record<string, unknown>, options:
 		signal,
 		...(options.approver ? { approver: options.approver } : {}),
 		...(options.elicit ? { elicit: options.elicit } : {}),
-		...(scope ? { scope } : {}),
 	});
 	return {
 		content: agentContent(result.content) as never,
@@ -587,9 +553,8 @@ async function inAgentWindow(input: {
 	args: Record<string, unknown>;
 	client: string;
 	script?: string;
-	scope?: Scope;
 }): Promise<ToolResult | ReturnType<typeof inputRequired>> {
-	const { deps, broker, runs, window, ctx, name, args, client, script, scope } = input;
+	const { deps, broker, runs, window, ctx, name, args, client, script } = input;
 	const fingerprint = requestFingerprint(client, name, args);
 	const state = ctx.mcpReq.requestState<unknown>();
 	let run: AgentRun<ToolResult>;
@@ -602,7 +567,7 @@ async function inAgentWindow(input: {
 		run.answer(ctx.mcpReq.inputResponses);
 	} else {
 		run = runs.start<ToolResult>(fingerprint, (self) =>
-			runTool(deps, name, args, { client, signal: self.controller.signal, ...askers(broker, client, script, self, window), onProgress: (done, message) => self.progress?.(done, message), ...(scope ? { scope } : {}) }),
+			runTool(deps, name, args, { client, signal: self.controller.signal, ...askers(broker, client, script, self, window), onProgress: (done, message) => self.progress?.(done, message) }),
 		);
 	}
 	run.progress = progressSender(ctx);

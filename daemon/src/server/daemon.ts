@@ -23,7 +23,7 @@ import { loadTrace, openTraces, resolveTrace, TraceNotFoundError, traceJson } fr
 import { computeInsights, effectOf, windowMs } from "../improve/insights.ts";
 import { ImprovementError } from "../improve/store.ts";
 import { cachedIconDataUri, serverIcon, siteIcon } from "./icons.ts";
-import { createPlugboardServer, profileFromRequest } from "./mcp.ts";
+import { createPlugboardServer } from "./mcp.ts";
 import { AgentRuns } from "./agent-runs.ts";
 import { UpstreamPrompts } from "./upstream-prompts.ts";
 import { type EventData, fireEvent, HealthEvents } from "./events.ts";
@@ -146,11 +146,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 	const upstreamPrompts = new UpstreamPrompts(() => pool, () => ctx.currentConfig());
 	const flows = new Map<string, Flow>();
 
-	const mcp = createMcpHandler((request) => {
-		// Each request says which profile it uses (a header from plug mcp --profile, or ?profile=).
-		const profile = profileFromRequest(request.requestInfo);
-		return createPlugboardServer({ runner, catalog: ctx.catalog, log: ctx.log, config: () => ctx.currentConfig(), broker: approvals, runs, upstreamPrompts, ...(profile ? { profile } : {}) });
-	});
+	const mcp = createMcpHandler(() => createPlugboardServer({ runner, catalog: ctx.catalog, log: ctx.log, config: () => ctx.currentConfig(), broker: approvals, runs, upstreamPrompts }));
 
 	let stopped = false;
 	// A server said its tools changed: reload that server now instead of waiting for the next poll.

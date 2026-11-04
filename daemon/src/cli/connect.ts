@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { applyEdits, modify, parse } from "jsonc-parser";
 import { selfCommand } from "../paths.ts";
 import { readToken } from "../server/token.ts";
-import { flag, parseArgs, UsageError } from "./args.ts";
+import { parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { emit, table } from "./output.ts";
 import { c, hint, sym } from "./style.ts";
@@ -153,14 +153,9 @@ async function isConnected(client: Client): Promise<boolean> {
 }
 
 export async function connectCommand(ctx: Context, argv: string[]): Promise<number> {
-	const args = parseArgs(argv, { values: ["profile"] });
+	const args = parseArgs(argv);
 	const [name] = args.positionals;
-	const profile = flag(args, "profile");
-	if (profile) {
-		const { config } = await ctx.config();
-		if (!config.profiles[profile]) throw new UsageError(`No profile named "${profile}". Profiles: ${Object.keys(config.profiles).join(", ") || "none yet (add them under \"profiles\" in the config)"}`);
-	}
-	const command = [...serverCommand(), ...(profile ? ["--profile", profile] : [])];
+	const command = serverCommand();
 	if (args.booleans.has("url")) return urlCommand(ctx);
 
 	if (!name) {

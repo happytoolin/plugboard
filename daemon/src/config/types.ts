@@ -98,33 +98,8 @@ export type EventName = (typeof EVENT_NAMES)[number];
 /** Who may change Plugboard's settings through its own tools: as usual (tightening runs, loosening asks), every change asks, or none. */
 export type AgentChanges = "open" | "ask" | "locked";
 
-/**
- * What one agent connection sees (PLAN.md §15a). A connection picks a profile with the
- * `x-plugboard-profile` header, `?profile=`, or `plug mcp --profile`; without one it sees everything.
- */
-export interface Profile {
-	/** Shown to agents with the server list. */
-	note?: string;
-	/** Servers it sees; all when absent. */
-	servers?: string[];
-	/** Tool id patterns it doesn't see (`vercel__delete_*`, `plugboard__*`). */
-	hideTools: string[];
-	/** Tools not labeled read-only ask first. */
-	readOnly: boolean;
-	/** Rules that only tighten: the stricter of the global decision and this one wins. */
-	policy: Record<string, PolicyLevel>;
-	/** Overrides codemode.maxOutputTokens for this profile. */
-	maxOutputTokens?: number;
-	/** Tool settings on top of the global ones. */
-	tools: Record<string, ToolSettings>;
-	/** Toolkits it is limited to (as named), and the tool patterns they come to. */
-	toolkits?: string[];
-	onlyTools?: string[];
-}
-
 export interface PlugConfig {
 	servers: Record<string, ServerConfig>;
-	profiles: Record<string, Profile>;
 	/** Settings per tool id pattern. */
 	tools: Record<string, ToolSettings>;
 	/** Named groups of tool id patterns, across servers. */

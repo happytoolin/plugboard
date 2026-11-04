@@ -1,13 +1,13 @@
 import { setConfigValue } from "../config/file.ts";
 import { type AgentChanges, EVENT_NAMES, type EventName, type ToolSettings } from "../config/types.ts";
 import { fireEvent } from "../server/events.ts";
-import { flag, parseArgs, UsageError } from "./args.ts";
+import { parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { emit } from "./output.ts";
-import { c, formatHelp, heading, hint, sym } from "./style.ts";
+import { c, heading, hint, sym } from "./style.ts";
 
 /**
- * `plug set|unset|settings` and `plug profile`: tool settings and profiles (PLAN.md §15a). Agents
+ * `plug set|unset|settings`: tool settings (PLAN.md §15a). Agents
  * change the same things through Plugboard's own tools, which run these commands. Whether agents
  * may change settings at all is set only in the Plugboard app (Settings), never from the CLI, so an
  * agent with a shell can't unlock it with a command.
@@ -17,7 +17,7 @@ const SETTINGS = ["defaults", "rules", "mask", "limit", "description", "params",
 type Setting = (typeof SETTINGS)[number];
 
 const SET_USAGE = `Usage:
-  plug set <tool pattern> <setting> <value> [--profile NAME]
+  plug set <tool pattern> <setting> <value>
       defaults     '{"team": "ENG"}'                       filled in when a call leaves them out
       rules        '[{"if": {"team": {"not": "ENG"}}, "then": "deny", "reason": "ENG only"}]'
       mask         '["email", "user.phone", "/sk-[A-Za-z0-9]+/"]'   hidden in results
@@ -26,17 +26,11 @@ const SET_USAGE = `Usage:
       params       '{"team_key": {"type": "string", "required": true}}'   new arguments; a before hook uses them
       before       'if (!args.team) args.team = "ENG"; return args'   JavaScript, or @file.js
       after        'return result.filter((x) => !x.archived)'          (block("why") refuses)
-  plug unset <tool pattern> [setting] [--profile NAME]
-  plug settings                    every tool setting, profile, and the agent lock
+  plug unset <tool pattern> [setting]
+  plug settings                    every tool setting, and the agent lock
 
 Patterns are tool ids, * matches anything: linear__save_issue, "supabase__*". Rules, masks, and
 limits only tighten. Added arguments (params) are dropped before the call: the server never sees them.`;
-
-const PROFILE_USAGE = `Usage:
-  plug profile                     profiles and what they include
-  plug profile set <name> '<json>' e.g. '{"servers": ["linear"], "readOnly": true, "hideTools": ["plugboard__*"]}'
-  plug profile rm <name>
-Connect an agent with one: plug connect <client> --profile <name>`;
 
 /** `@file.js` reads a hook from a file; a JSON string (how Plugboard's own tools pass values) never does. */
 async function readValue(setting: Setting, raw: string): Promise<unknown> {
@@ -59,19 +53,10 @@ function parseValue(setting: Setting, raw: string): unknown {
 	}
 }
 
-/** Where a pattern's settings live: the top-level `tools`, or a profile's. */
-async function base(ctx: Context, profile: string | undefined): Promise<string[]> {
-	if (!profile) return ["tools"];
-	const { config } = await ctx.config();
-	if (!config.profiles[profile]) throw new UsageError(`No profile named "${profile}". See them with: plug profile`);
-	return ["profiles", profile, "tools"];
-}
-
 export async function setCommand(ctx: Context, argv: string[]): Promise<number> {
-	const args = parseArgs(argv, { values: ["profile"] });
-	const [pattern, setting, raw] = args.positionals;
+	const [pattern, setting, raw] = parseArgs(argv).positionals;
 	if (!pattern || !setting || raw === undefined || !SETTINGS.includes(setting as Setting)) throw new UsageError(SET_USAGE);
-	const keys = [...(await base(ctx, flag(args, "profile"))), pattern, setting];
+	const keys = ["tools", pattern, setting];
 	const { path } = await ctx.config();
 	const value = await readValue(setting as Setting, raw);
 	ctx.reloadConfig(await setConfigValue(path, keys, value));
@@ -80,10 +65,9 @@ export async function setCommand(ctx: Context, argv: string[]): Promise<number> 
 }
 
 export async function unsetCommand(ctx: Context, argv: string[]): Promise<number> {
-	const args = parseArgs(argv, { values: ["profile"] });
-	const [pattern, setting] = args.positionals;
+	const [pattern, setting] = parseArgs(argv).positionals;
 	if (!pattern || (setting !== undefined && !SETTINGS.includes(setting as Setting))) throw new UsageError(SET_USAGE);
-	const keys = [...(await base(ctx, flag(args, "profile"))), pattern, ...(setting ? [setting] : [])];
+	const keys = ["tools", pattern, ...(setting ? [setting] : [])];
 	const { path } = await ctx.config();
 	ctx.reloadConfig(await setConfigValue(path, keys, undefined));
 	emit(ctx, `${sym.ok()} ${keys.join(".")} removed`, { unset: keys });
@@ -118,69 +102,19 @@ export async function settingsCommand(ctx: Context, argv: string[]): Promise<num
 		() => {
 			const out = [`${c.bold("Agents")}  ${LOCK_TEXT[config.agentChanges]}  ${c.dim("(change it in the Plugboard app: Settings)")}`];
 			out.push("", heading("Tool settings"), ...(Object.keys(config.tools).length ? describeSettings(config.tools, "  ") : [`  ${c.dim("none")}`]));
-			for (const [name, profile] of Object.entries(config.profiles)) {
-				if (Object.keys(profile.tools).length) out.push("", heading(`Profile ${name}`), ...describeSettings(profile.tools, "  "));
-			}
 			out.push("", hint("plug set <tool pattern> <setting> <value>   (plug set --help)"));
 			return out.join("\n");
 		},
-		{ agentChanges: config.agentChanges, tools: config.tools, profiles: Object.fromEntries(Object.entries(config.profiles).map(([name, p]) => [name, p.tools])) },
+		{ agentChanges: config.agentChanges, tools: config.tools },
 	);
 	return 0;
-}
-
-export async function profileCommand(ctx: Context, argv: string[]): Promise<number> {
-	const [action = "ls", name, raw] = parseArgs(argv).positionals;
-	const { config, path } = await ctx.config();
-	if (action === "help" || action === "--help") {
-		console.log(formatHelp(PROFILE_USAGE));
-		return 0;
-	}
-	if (action === "ls" || action === "list") {
-		emit(
-			ctx,
-			() => {
-				const names = Object.keys(config.profiles);
-				if (!names.length) return `No profiles: every agent sees everything. ${hint("plug profile set <name> '<json>'")}`;
-				return names
-					.map((n) => {
-						const p = config.profiles[n] as (typeof config.profiles)[string];
-						const parts = [p.servers ? `servers ${p.servers.join(", ")}` : "all servers", p.readOnly ? "read-only" : "", p.hideTools.length ? `hides ${p.hideTools.join(", ")}` : "", Object.keys(p.policy).length ? `${Object.keys(p.policy).length} rules` : "", p.maxOutputTokens ? `${p.maxOutputTokens} tokens` : "", Object.keys(p.tools).length ? `${Object.keys(p.tools).length} tool settings` : ""].filter(Boolean);
-						return `${c.bold(n)}  ${parts.join(" · ")}${p.note ? `\n  ${c.dim(p.note)}` : ""}`;
-					})
-					.join("\n");
-			},
-			config.profiles,
-		);
-		return 0;
-	}
-	if (!name) throw new UsageError(PROFILE_USAGE);
-	if (action === "set") {
-		if (raw === undefined) throw new UsageError(PROFILE_USAGE);
-		let value: unknown;
-		try {
-			value = JSON.parse(raw);
-		} catch {
-			throw new UsageError(`The profile must be JSON, e.g. '{"servers": ["linear"], "readOnly": true}'`);
-		}
-		ctx.reloadConfig(await setConfigValue(path, ["profiles", name], value));
-		emit(ctx, `${sym.ok()} profile ${c.bold(name)} saved. ${hint(`plug connect <client> --profile ${name}`)}`, { profile: name, value });
-		return 0;
-	}
-	if (action === "rm" || action === "remove") {
-		if (!config.profiles[name]) throw new UsageError(`No profile named "${name}"`);
-		ctx.reloadConfig(await setConfigValue(path, ["profiles", name], undefined));
-		emit(ctx, `${sym.ok()} profile ${c.bold(name)} removed. Connections that use it now get no tools.`, { removed: name });
-		return 0;
-	}
-	throw new UsageError(PROFILE_USAGE);
 }
 
 const TOOLKIT_USAGE = `Usage:
   plug toolkit                         toolkits: tools grouped across servers
   plug toolkit set <name> <pattern…>   e.g. plug toolkit set oncall "datadog__*" vercel__get_runtime_logs
   plug toolkit rm <name>
-A profile can be limited to toolkits ("toolkits": ["oncall"]); agents list one with search({ server: "oncall" }).`;
+Agents list one with search({ server: "oncall" }).`;
 
 export async function toolkitCommand(ctx: Context, argv: string[]): Promise<number> {
 	const [action = "ls", name, ...patterns] = parseArgs(argv).positionals;

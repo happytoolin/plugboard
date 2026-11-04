@@ -1,5 +1,5 @@
 import { parseLimit, slowRegex } from "../policy/tool-settings.ts";
-import { type AgentChanges, type ArgRule, DEFAULTS, EVENT_NAMES, type EventName, type UserPrompt, type PlugConfig, type PolicyLevel, type Profile, type ServerConfig, type ToolSettings } from "./types.ts";
+import { type AgentChanges, type ArgRule, DEFAULTS, EVENT_NAMES, type EventName, type UserPrompt, type PlugConfig, type PolicyLevel, type ServerConfig, type ToolSettings } from "./types.ts";
 
 export interface ValidationResult {
 	config: PlugConfig;
@@ -14,7 +14,6 @@ export interface ValidationResult {
 const SERVER_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,47}$/;
 const LEVELS: readonly string[] = ["allow", "ask", "deny"];
 const TOP_LEVEL = new Set(["$schema", "servers", "mcpServers", "policy", "codemode", "approvals", "port", "trace", "profiles", "tools", "agentChanges", "toolkits", "prompts", "events"]);
-const PROFILE_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,47}$/;
 /** Keys other clients put in `mcpServers` entries that mean nothing here. */
 const IGNORED_SERVER_KEYS = new Set(["type", "transport", "timeout", "autoApprove", "alwaysAllow", "description", "trust"]);
 
@@ -179,7 +178,7 @@ export function validateConfig(raw: unknown): ValidationResult {
 	}
 
 	const toolkits = validateToolkits(root.toolkits, errors);
-	const profiles = validateProfiles(root.profiles, servers, errors, warnings, toolkits);
+	if (root.profiles !== undefined) warnings.push("profiles are no longer supported and are ignored: every connection sees every tool. Remove the profiles section.");
 	const prompts = validatePrompts(root.prompts, errors);
 	const events: Partial<Record<EventName, string>> = {};
 	if (root.events !== undefined && !isRecord(root.events)) errors.push("events must map event names to shell commands");
@@ -215,7 +214,6 @@ export function validateConfig(raw: unknown): ValidationResult {
 	return {
 		config: {
 			servers,
-			profiles,
 			tools,
 			toolkits,
 			prompts,
@@ -244,64 +242,6 @@ export function validateConfig(raw: unknown): ValidationResult {
 		errors,
 		warnings,
 	};
-}
-
-/** `profiles`: what each agent connection sees. Unknown servers are warned about, not refused. */
-export function validateProfiles(raw: unknown, servers: Record<string, ServerConfig>, errors: string[], warnings: string[], toolkits: Record<string, string[]> = {}): Record<string, Profile> {
-	const profiles: Record<string, Profile> = {};
-	if (raw === undefined) return profiles;
-	if (!isRecord(raw)) {
-		errors.push("profiles must map profile names to settings");
-		return profiles;
-	}
-	const strings = (value: unknown, at: string): string[] | undefined => {
-		if (value === undefined) return undefined;
-		if (!Array.isArray(value) || !value.every((item) => typeof item === "string" && item.length > 0)) {
-			errors.push(`${at} must be a list of names`);
-			return undefined;
-		}
-		return value as string[];
-	};
-	for (const [name, entry] of Object.entries(raw)) {
-		const at = `profiles.${name}`;
-		if (!PROFILE_NAME.test(name)) {
-			errors.push(`Profile name "${name}" must start with a letter and use only letters, digits, "-" and "_"`);
-			continue;
-		}
-		if (!isRecord(entry)) {
-			errors.push(`${at} must be an object`);
-			continue;
-		}
-		for (const key of Object.keys(entry)) if (!["note", "servers", "hideTools", "readOnly", "policy", "maxOutputTokens", "tools", "toolkits"].includes(key)) warnings.push(`${at}.${key} is not a profile setting and is ignored`);
-		const list = strings(entry.servers, `${at}.servers`);
-		for (const server of list ?? []) if (!servers[server]) warnings.push(`${at}.servers names "${server}", which is not a configured server`);
-		if (entry.readOnly !== undefined && typeof entry.readOnly !== "boolean") errors.push(`${at}.readOnly must be true or false`);
-		const policy: Record<string, PolicyLevel> = {};
-		if (entry.policy !== undefined && !isRecord(entry.policy)) errors.push(`${at}.policy must map tool patterns to levels`);
-		for (const [pattern, level] of Object.entries(isRecord(entry.policy) ? entry.policy : {})) {
-			if (!LEVELS.includes(String(level))) errors.push(`${at}.policy["${pattern}"] must be "allow", "ask", or "deny"`);
-			else policy[pattern] = level as PolicyLevel;
-		}
-		const maxOutputTokens = entry.maxOutputTokens === undefined ? undefined : positiveInt(entry.maxOutputTokens, 1, `${at}.maxOutputTokens`, errors);
-		profiles[name] = {
-			...(typeof entry.note === "string" && entry.note.trim() ? { note: entry.note.trim() } : {}),
-			...(list ? { servers: list } : {}),
-			hideTools: strings(entry.hideTools, `${at}.hideTools`) ?? [],
-			readOnly: entry.readOnly === true,
-			policy,
-			...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
-			tools: validateTools(entry.tools, `${at}.tools`, errors, warnings),
-		};
-		const kits = strings(entry.toolkits, `${at}.toolkits`);
-		if (kits) {
-			const unknown = kits.filter((kit) => !toolkits[kit]);
-			if (unknown.length) errors.push(`${at}.toolkits names ${unknown.map((kit) => `"${kit}"`).join(", ")}, which ${unknown.length === 1 ? "is not a toolkit" : "are not toolkits"}`);
-			const profile = profiles[name] as Profile;
-			profile.toolkits = kits;
-			profile.onlyTools = [...new Set(kits.flatMap((kit) => toolkits[kit] ?? []))];
-		}
-	}
-	return profiles;
 }
 
 const CONDITION_KEYS = new Set(["in", "notIn", "not", "matches", "contains", "missing"]);

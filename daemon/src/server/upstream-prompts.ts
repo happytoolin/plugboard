@@ -1,6 +1,5 @@
 import type { Prompt } from "@plugboard/mcp";
 import type { PlugConfig } from "../config/types.ts";
-import { profileHides } from "../policy/policy.ts";
 import type { UpstreamPool } from "../upstream/pool.ts";
 
 /**
@@ -58,11 +57,11 @@ export class UpstreamPrompts {
 	}
 
 	/**
-	 * The prompts this connection can use. Servers never asked are asked now (waiting a moment for
-	 * them); stale lists are refreshed in the background.
+	 * The enabled servers' prompts. Servers never asked are asked now (waiting a moment for them);
+	 * stale lists are refreshed in the background.
 	 */
-	async list(profile?: PlugConfig["profiles"][string]): Promise<OfferedPrompt[]> {
-		const servers = this.servers(profile);
+	async list(): Promise<OfferedPrompt[]> {
+		const servers = this.servers();
 		const unseen = servers.filter((server) => !this.entries.has(server));
 		for (const server of servers) {
 			const entry = this.entries.get(server);
@@ -77,21 +76,21 @@ export class UpstreamPrompts {
 	}
 
 	/** Fetch one upstream prompt by its Plugboard name; undefined when there is no such prompt here. */
-	async get(name: string, args: Record<string, string> | undefined, profile: PlugConfig["profiles"][string] | undefined, signal?: AbortSignal): Promise<import("@plugboard/mcp").GetPromptResult | undefined> {
+	async get(name: string, args: Record<string, string> | undefined, signal?: AbortSignal): Promise<import("@plugboard/mcp").GetPromptResult | undefined> {
 		// After a restart the lists are empty: load them before saying no.
-		let found = this.resolve(name, profile);
+		let found = this.resolve(name);
 		if (!found) {
-			await this.list(profile);
-			found = this.resolve(name, profile);
+			await this.list();
+			found = this.resolve(name);
 		}
 		const connection = found ? this.pool()?.get(found.server) : undefined;
 		if (!found || !connection) return undefined;
 		return connection.getPrompt(found.prompt, args, signal ? { signal } : {});
 	}
 
-	/** Which server and prompt a `<server>__<prompt>` name means, if this connection can use it. */
-	resolve(name: string, profile?: PlugConfig["profiles"][string]): { server: string; prompt: string } | undefined {
-		for (const server of this.servers(profile)) {
+	/** Which server and prompt a `<server>__<prompt>` name means, if its server is enabled. */
+	resolve(name: string): { server: string; prompt: string } | undefined {
+		for (const server of this.servers()) {
 			if (!name.startsWith(`${server}__`)) continue;
 			const prompt = name.slice(server.length + 2);
 			if (this.entries.get(server)?.prompts.some((p) => p.name === prompt)) return { server, prompt };
@@ -99,9 +98,9 @@ export class UpstreamPrompts {
 		return undefined;
 	}
 
-	private servers(profile?: PlugConfig["profiles"][string]): string[] {
+	private servers(): string[] {
 		return Object.entries(this.config().servers)
-			.filter(([name, server]) => server.enabled && !profileHides(profile, { server: name, id: `${name}__prompts` }))
+			.filter(([, server]) => server.enabled)
 			.map(([name]) => name);
 	}
 }

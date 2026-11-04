@@ -76,27 +76,6 @@ make things stricter (ask before a tool runs), and never touch a tool you set a 
 the app, each server's page has a **Safety review** section with an Apply button per suggestion,
 and adding a server opens its page.
 
-## Profiles
-
-A profile decides what one agent sees and may call. Define them in the config:
-
-```jsonc
-"profiles": {
-  "desktop": { "servers": ["linear", "datadog"], "readOnly": true, "note": "Claude Desktop: look, don't touch." },
-  "codex": { "hideTools": ["vercel__delete_*", "plugboard__*"], "policy": { "linear__save_*": "ask" }, "maxOutputTokens": 6000 }
-}
-```
-
-- `servers`: the servers it sees (all when left out). `hideTools`: tool id patterns it doesn't see,
-  Plugboard's own tools and recipes included.
-- `readOnly`: tools not marked read-only ask first. `policy`: rules that can only tighten, since the
-  stricter of the global and the profile's decision wins.
-- `maxOutputTokens`: its own output budget. `note`: shown to the agent with the server list.
-
-Connect an agent with one: `plug connect claude-desktop --profile desktop`. Over HTTP, send the
-`x-plugboard-profile` header or add `?profile=desktop` to the URL. A connection without a profile
-sees everything; one naming a profile that doesn't exist gets no tools and a message saying so.
-
 ## Tool settings
 
 Settings for the tools matching an id pattern, in the config or with `plug set`:
@@ -117,8 +96,6 @@ plug settings
 - **mask** hides a key anywhere, a path, or text matching `/regex/`, as the result arrives, so neither
   scripts, the model, nor traces see it.
 - **limit** caps calls per second, minute, hour, or day. **description** replaces what agents read.
-
-Add `--profile NAME` to set them for one profile only; they apply on top of the global ones.
 
 **Hooks** are a few lines of JavaScript run around each call, in a sandbox with no network or files:
 
@@ -148,8 +125,7 @@ wins. An agent adding or changing one asks you first; removing one doesn't.
 ## Toolkits, prompts, and event commands
 
 - **Toolkits** group tools across servers: `plug toolkit set oncall "datadog__*" vercel__get_runtime_logs`.
-  A profile can be limited to toolkits (`"toolkits": ["oncall"]`), and agents list one with
-  `search({ query: "", server: "oncall" })`.
+  Agents list one with `search({ query: "", server: "oncall" })`.
 - **Your own prompts** show in agents as slash commands (`/mcp__plugboard__triage` in Claude Code):
   `plug prompt set triage '{"text": "Look at {{service}}\'s errors in the last hour.", "arguments": [{"name": "service", "required": true}]}'`.
 - **Event commands** run when an approval is waiting, a server goes down or comes back, or an agent
@@ -165,11 +141,11 @@ wins. An agent adding or changing one asks you first; removing one doesn't.
 
 ## Agents can configure Plugboard
 
-Agents change Plugboard's settings with its own tools: servers, tools, policies, profiles
-(`plugboard__set_profile`), tool settings (`plugboard__set_tool_settings`), toolkits, prompts, and
-proposals. Event commands are the exception: they run shell commands, so only you set them. Changes
+Agents change Plugboard's settings with its own tools: servers, tools, policies, tool settings
+(`plugboard__set_tool_settings`), toolkits, prompts, and proposals. A tool's description is yours:
+agents propose a note instead. Event commands are the exception: they run shell commands, so only you set them. Changes
 that only tighten happen at once. Anything that loosens (turning on, allowing, a new default, a
-dropped rule or mask, a raised limit, a profile that sees more) asks you first, showing the agent's
+dropped rule or mask, a raised limit, a new argument) asks you first, showing the agent's
 reason.
 
 Once things are set up, lock them: in the app, **Settings → Agents → Changes by agents**:

@@ -15,7 +15,7 @@ import type { ExecutionLog } from "../codemode/log.ts";
 import { computeInsights, findRuns, renderInsights, renderRuns, windowMs } from "../improve/insights.ts";
 import { ImprovementError, type Improvements, type Proposal, RECIPES_SERVER } from "../improve/store.ts";
 import type { UsageStore } from "../improve/usage.ts";
-import { looserProfile, looserPrompt, looserToolkit, looserToolSettings } from "./changes.ts";
+import { looserPrompt, looserToolSettings } from "./changes.ts";
 import { looksSecret } from "../secrets/names.ts";
 
 /**
@@ -133,12 +133,11 @@ export const BUILTIN_TOOLS: Tool[] = [
 		name: "set_tool_settings",
 		title: "Set how a tool is called",
 		description:
-			'Plugboard\'s settings for the tools matching an id pattern (or, with profile, for one profile): defaults (arguments filled in when a call leaves them out, e.g. {"team": "ENG"}), rules (e.g. [{"if": {"team": {"not": "ENG"}}, "then": "deny", "reason": "ENG only"}]; conditions: a value, or {in, notIn, not, matches, contains, missing}), mask (fields hidden in results before anyone sees them: a key name, a.path, or /regex/), limit ("20/h"), params (new arguments agents see on the tool), and before/after hooks. To add an argument the server lacks, set params and a before hook that turns it into the server\'s own arguments, e.g. params {"days": {"type": "integer", "description": "How many days back"}} with before "if (args.days) args.since = new Date(Date.now() - args.days * 86400000).toISOString(); return args". Plugboard drops added arguments before the call, so the server never sees them. To change what agents read about a tool, propose a note (propose_note) instead: descriptions are the user\'s. Fields you leave out stay as they are; null removes one. Adding rules, masks, and lower limits, and removing added arguments, happen at once; anything else asks the user.',
+			'Plugboard\'s settings for the tools matching an id pattern: defaults (arguments filled in when a call leaves them out, e.g. {"team": "ENG"}), rules (e.g. [{"if": {"team": {"not": "ENG"}}, "then": "deny", "reason": "ENG only"}]; conditions: a value, or {in, notIn, not, matches, contains, missing}), mask (fields hidden in results before anyone sees them: a key name, a.path, or /regex/), limit ("20/h"), params (new arguments agents see on the tool), and before/after hooks. To add an argument the server lacks, set params and a before hook that turns it into the server\'s own arguments, e.g. params {"days": {"type": "integer", "description": "How many days back"}} with before "if (args.days) args.since = new Date(Date.now() - args.days * 86400000).toISOString(); return args". Plugboard drops added arguments before the call, so the server never sees them. To change what agents read about a tool, propose a note (propose_note) instead: descriptions are the user\'s. Fields you leave out stay as they are; null removes one. Adding rules, masks, and lower limits, and removing added arguments, happen at once; anything else asks the user.',
 		inputSchema: {
 			type: "object",
 			properties: {
 				tool: { type: "string", description: 'A tool id, or a pattern with *, e.g. "supabase__*".' },
-				profile: { type: "string", description: "Only for this profile." },
 				defaults: { type: ["object", "null"] },
 				rules: { type: ["array", "null"], items: { type: "object" } },
 				mask: { type: ["array", "null"], items: { type: "string" } },
@@ -157,22 +156,10 @@ export const BUILTIN_TOOLS: Tool[] = [
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 	},
 	{
-		name: "set_profile",
-		title: "Set a profile",
-		description:
-			'Create, change, or remove (settings: null) a profile: what one agent connection sees. Settings: servers (names; all when left out), hideTools (id patterns), readOnly, policy (rules that only tighten), maxOutputTokens, note, tools (tool settings, as in set_tool_settings). A new profile is saved at once (no connection uses it yet); changes that let a profile see or do more, and removing one, ask the user. The user connects agents to it with plug connect <client> --profile <name>.',
-		inputSchema: {
-			type: "object",
-			properties: { name: { type: "string" }, settings: { type: ["object", "null"] }, reason: REASON },
-			required: ["name", "settings", "reason"],
-		},
-		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-	},
-	{
 		name: "set_toolkit",
 		title: "Set a toolkit",
 		description:
-			'A toolkit groups tools across servers under one name, e.g. "oncall": ["datadog__*", "vercel__get_runtime_logs", "linear__list_issues"]. Agents list one with search({ query: "", server: "oncall" }), and a profile can be limited to toolkits. tools: null removes it. Adding tools to a toolkit a profile uses asks the user.',
+			'A toolkit groups tools across servers under one name, e.g. "oncall": ["datadog__*", "vercel__get_runtime_logs", "linear__list_issues"]. Agents list one with search({ query: "", server: "oncall" }). tools: null removes it. It only groups tools for search, so it runs at once.',
 		inputSchema: {
 			type: "object",
 			properties: { name: { type: "string" }, tools: { type: ["array", "null"], items: { type: "string" }, description: "Tool ids or patterns with *." }, reason: REASON },
@@ -334,28 +321,15 @@ export class Builtin {
 				return run("only proposes: the user approves it later");
 			case "set_tool_settings": {
 				const pattern = str(args.tool);
-				const profile = typeof args.profile === "string" && args.profile ? args.profile : undefined;
-				const current = profile ? config.profiles[profile]?.tools[pattern] : config.tools[pattern];
+				const current = config.tools[pattern];
 				const looser = looserToolSettings(current, args);
-				return looser.length ? ask(`It ${looser.join(", and ")}, for ${pattern}${profile ? ` in profile ${profile}` : ""}.`) : run("only tightens");
+				return looser.length ? ask(`It ${looser.join(", and ")}, for ${pattern}.`) : run("only tightens");
 			}
-			case "set_toolkit": {
-				const name = str(args.name);
-				const looser = looserToolkit(name, args.tools, config);
-				return looser.length ? ask(`It ${looser.join(", and ")}.`) : run("no profile sees more");
-			}
+			case "set_toolkit":
+				return run("a toolkit only groups tools for search");
 			case "set_prompt": {
 				const looser = looserPrompt(str(args.name), args.prompt, config);
 				return looser.length ? ask(`It ${looser.join(", and ")}.`) : run("only removes or keeps a prompt");
-			}
-			case "set_profile": {
-				const name = str(args.name);
-				// Descriptions are the user's: an agent's profile may keep the ones there, not write new ones.
-				const nextTools = args.settings && typeof args.settings === "object" ? ((args.settings as { tools?: Record<string, { description?: unknown }> }).tools ?? {}) : {};
-				const rewritten = Object.entries(nextTools).filter(([pattern, settings]) => settings && typeof settings === "object" && settings.description !== undefined && settings.description !== config.profiles[name]?.tools[pattern]?.description);
-				if (rewritten.length) return { level: "deny", reason: `agents can't write tool descriptions (${rewritten.map(([pattern]) => pattern).join(", ")}); propose a note instead`, kind: "manage" };
-				const looser = looserProfile(config.profiles[name], args.settings, name, config, this.deps.catalog.tools());
-				return looser.length ? ask(`It ${looser.join(", and ")}.`) : run(config.profiles[name] ? "only tightens" : "a new profile changes no connection until one uses it");
 			}
 			case "sign_in":
 				return run("the user finishes it in the browser");
@@ -416,11 +390,6 @@ export class Builtin {
 			if (!/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(str(args.name))) return 'name must start with a letter and use letters, digits, "-" and "_".';
 			if (tool.name === "set_toolkit" && args.tools !== null && !(Array.isArray(args.tools) && args.tools.every((t) => typeof t === "string"))) return "tools must be a list of tool ids or patterns, or null to remove the toolkit.";
 			if (tool.name === "set_prompt" && args.prompt !== null && (typeof args.prompt !== "object" || Array.isArray(args.prompt))) return "prompt must be an object with text, or null to remove it.";
-			return undefined;
-		}
-		if (tool.name === "set_profile") {
-			if (!/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(str(args.name))) return 'name must start with a letter and use letters, digits, "-" and "_".';
-			if (args.settings !== null && (typeof args.settings !== "object" || Array.isArray(args.settings))) return "settings must be an object, or null to remove the profile.";
 			return undefined;
 		}
 		if (tool.name !== "add_server") return undefined;
@@ -552,19 +521,18 @@ export class Builtin {
 				return this.add(args);
 			case "set_tool_settings": {
 				const pattern = str(args.tool);
-				const profile = typeof args.profile === "string" && args.profile ? ["--profile", args.profile] : [];
 				const done: string[] = [];
 				for (const key of ["defaults", "rules", "mask", "limit", "params", "before", "after"] as const) {
 					if (!(key in args)) continue;
 					const value = args[key];
-					if (value === null) await this.plug(["unset", pattern, key, ...profile]);
-					else await this.plug(["set", pattern, key, JSON.stringify(value), ...profile]);
+					if (value === null) await this.plug(["unset", pattern, key]);
+					else await this.plug(["set", pattern, key, JSON.stringify(value)]);
 					done.push(value === null ? `${key} removed` : `${key} set`);
 				}
 				// Added arguments do nothing on their own: say so when no before hook will read them.
-				const after = await loadConfig(this.deps.configPath).then(({ config: next }) => (typeof args.profile === "string" && args.profile ? next.profiles[args.profile]?.tools : next.tools)?.[pattern]);
+				const after = await loadConfig(this.deps.configPath).then(({ config: next }) => next.tools[pattern]);
 				const unused = after?.params && !after.before ? " The added arguments are dropped before each call and no before hook here reads them yet: set one (before) that turns them into the server's arguments." : "";
-				return `${pattern}${profile.length ? ` (profile ${args.profile})` : ""}: ${done.join(", ")}.${unused}`;
+				return `${pattern}: ${done.join(", ")}.${unused}`;
 			}
 			case "set_toolkit": {
 				const name = str(args.name);
@@ -577,15 +545,6 @@ export class Builtin {
 				if (args.prompt === null) await this.plug(["prompt", "rm", name]);
 				else await this.plug(["prompt", "set", name, JSON.stringify(args.prompt)]);
 				return args.prompt === null ? `Removed the prompt ${name}.` : `Saved the prompt ${name}; it shows as /mcp__plugboard__${name} in Claude Code (after a reconnect).`;
-			}
-			case "set_profile": {
-				const name = str(args.name);
-				if (args.settings === null) {
-					await this.plug(["profile", "rm", name]);
-					return `Removed profile ${name}.`;
-				}
-				await this.plug(["profile", "set", name, JSON.stringify(args.settings)]);
-				return `Saved profile ${name}. The user connects an agent with it: plug connect <client> --profile ${name}.`;
 			}
 			case "change_server": {
 				const server = this.known(args.server);
