@@ -210,6 +210,16 @@ describe("added arguments", () => {
 		expect(sent).toHaveLength(0);
 	});
 
+	it("fills in an added argument's own default, and the defaults setting wins over it", async () => {
+		const { runner, sent } = setup({
+			tools: { linear__save_issue: { params: { tag: { type: "string", default: "agent", required: true }, size: { type: "string", default: "S" } }, defaults: { size: "M" }, before: "args.title = `${args.title} [${args.tag}/${args.size}]`; return args" } },
+		});
+		const described = runner.describe(["linear__save_issue"]);
+		expect(described).toContain("tag?: string");
+		expect((await runner.execute('return await tools.linear.save_issue({ title: "Bug", team: "ENG" })', { client: "agent" })).ok).toBe(true);
+		expect(sent[0]?.args).toEqual({ title: "Bug [agent/M]", team: "ENG" });
+	});
+
 	it("refuses added arguments that can't work, and asks before adding them", () => {
 		expect(validateConfig({ tools: { t: { params: { "bad name": {} } } } }).errors.join()).toContain('"bad name" is not an argument name');
 		expect(validateConfig({ tools: { t: { params: { x: { type: "text" } } } } }).errors.join()).toContain("x.type must be one of");
@@ -350,6 +360,14 @@ describe("agents changing settings, and the lock", () => {
 		expect(ran.find((args) => args.includes("params"))?.slice(-3)).toEqual(["linear__save_issue", "params", '{"days":{"type":"integer"}}']);
 	});
 
+	it("leaves descriptions to the user: agents propose notes instead", async () => {
+		const { builtin, tool } = await builtinWith("open");
+		expect(builtin.check(tool("set_tool_settings"), { tool: "linear__save_issue", description: "Mine now.", reason: "r" })).toContain("Propose a note instead");
+		const viaProfile = await builtin.decide(tool("set_profile"), { name: "p", settings: { tools: { linear__save_issue: { description: "Mine now." } } }, reason: "r" });
+		expect(viaProfile).toMatchObject({ level: "deny" });
+		expect(viaProfile.reason).toContain("propose a note instead");
+	});
+
 	it("asks for every change when the user chose that", async () => {
 		const { builtin, tool } = await builtinWith("ask");
 		const decision = await builtin.decide(tool("set_tool_settings"), { tool: "linear__save_issue", mask: ["email", "phone"], reason: "r" });
@@ -380,5 +398,13 @@ describe("agents changing settings, and the lock", () => {
 		expect(run("settings").stdout.toString()).toContain("limit 5/m");
 		expect(run("set", "linear__save_issue", "params", '{"days": {"type": "integer", "required": true}}').exitCode).toBe(0);
 		expect(run("settings").stdout.toString()).toContain("added arguments days");
+	});
+});
+
+describe("secret-looking names", () => {
+	it("are the same everywhere: tokens, keys, sessions, but not words that only contain them", async () => {
+		const { looksSecret } = await import("../src/secrets/names.ts");
+		for (const name of ["Authorization", "x-api-key", "API_KEY", "stripeKey", "stripe_key", "key", "--key", "session_id", "refresh_token", "DB_PASSWORD", "bearer", "cookie"]) expect([name, looksSecret(name)]).toEqual([name, true]);
+		for (const name of ["author", "monkey", "keyword", "primaryKeyword", "team", "title"]) expect([name, looksSecret(name)]).toEqual([name, false]);
 	});
 });

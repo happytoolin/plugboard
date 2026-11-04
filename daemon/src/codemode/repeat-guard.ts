@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { canonicalJson } from "../canonical.ts";
 
 /**
  * Stops an agent from sending the same failing call again and again. After `limit` failures of one
@@ -12,21 +13,9 @@ const WINDOW_MS = 10 * 60_000;
 const HOLD_MS = 2 * 60_000;
 const MAX_KEYS = 1_000;
 
-/** JSON with sorted keys, so `{a, b}` and `{b, a}` are the same call. */
-function canonical(value: unknown): string {
-	if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-	if (value && typeof value === "object") {
-		return `{${Object.keys(value as Record<string, unknown>)
-			.sort()
-			.map((key) => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`)
-			.join(",")}}`;
-	}
-	return JSON.stringify(value ?? null) ?? "null";
-}
-
 /** A short, stable fingerprint of a call's arguments (logged, so insights can find repeats). */
 export function argsHash(args: unknown): string {
-	return createHash("sha256").update(canonical(args)).digest("hex").slice(0, 10);
+	return createHash("sha256").update(canonicalJson(args)).digest("hex").slice(0, 10);
 }
 
 interface Entry {

@@ -4,6 +4,7 @@ import { migrate } from "../state/db.ts";
 import { VIA_META } from "../upstream/hub.ts";
 import { toolId } from "./ids.ts";
 import type { CatalogDiff, CatalogSearchHit, CatalogTool, ServerCatalogInfo, UpstreamTool } from "./types.ts";
+import { canonicalJson } from "../canonical.ts";
 
 const DEFAULT_LIMIT = 8;
 const MAX_LIMIT = 50;
@@ -70,19 +71,6 @@ export function words(text: string): string[] {
 		.split(/[^\p{L}\p{N}]+/u)
 		.filter(Boolean)
 		.map((word) => word.toLowerCase());
-}
-
-/** JSON with keys sorted recursively, so equal schemas hash equally whatever order the server used. */
-function canonicalJson(value: unknown): string {
-	if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item === undefined ? null : item)).join(",")}]`;
-	if (value && typeof value === "object") {
-		const entries = Object.entries(value as Record<string, unknown>)
-			.filter(([, item]) => item !== undefined)
-			.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-			.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`);
-		return `{${entries.join(",")}}`;
-	}
-	return JSON.stringify(value) ?? "null";
 }
 
 function hashTool(tool: UpstreamTool): string {

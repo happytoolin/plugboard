@@ -9,7 +9,7 @@ import type { CatalogTool } from "../catalog/types.ts";
 import type { PlugConfig, Profile } from "../config/types.ts";
 import { context, type Span, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import { type Approver, decide, matchesPattern, PolicyBlockedError, profileHides, tightenForProfile, toolOffBy } from "../policy/policy.ts";
-import { addedParamsTool, applyDefaults, maskMessage, maskResult, presentTool, RateLimiter, ruleDecision, settingsFor, withoutAddedParams } from "../policy/tool-settings.ts";
+import { addedParamsTool, applyDefaults, defaultsFor, maskMessage, maskResult, presentTool, RateLimiter, ruleDecision, settingsFor, withoutAddedParams } from "../policy/tool-settings.ts";
 import { HookBlocked, replaceResult, runHook } from "../policy/hooks.ts";
 import { jsonBytes, payloadPreview } from "../trace/redact.ts";
 import {
@@ -509,7 +509,7 @@ export class CodeRunner {
 		if (problem) return { content: [{ type: "text", text: problem }], isError: true };
 		// The user's settings for this tool: defaults fill in what the call left out.
 		const settings = builtin ? undefined : settingsFor(this.deps.config(), tool, scope);
-		if (settings) args = applyDefaults(args, settings.defaults);
+		if (settings) args = applyDefaults(args, defaultsFor(tool, settings));
 		// Arguments the user added to this tool: checked as given, before a hook turns them into the server's own.
 		const added = settings ? addedParamsTool(tool, settings) : undefined;
 		if (added && (args === undefined || args === null || (typeof args === "object" && !Array.isArray(args)))) {
@@ -666,7 +666,7 @@ export class CodeRunner {
 	private manageNote(): string {
 		if (!this.deps.builtin) return "";
 		if (this.deps.config().agentChanges === "locked") return "\n\nThe user locked Plugboard's settings: agents can read them (plugboard__list_servers, review_server, insights) but not change them.";
-		return "\n\nTo change Plugboard itself, call its own tools with call: plugboard__change_tool turns one tool on or off (enable, disable) or sets allow, ask, or deny; plugboard__change_server turns a whole server on or off or makes it read-only; plugboard__set_tool_settings sets defaults, new arguments (with a hook that maps them), argument rules, masks, limits, and descriptions per tool; plugboard__set_profile shapes what one agent connection sees; plugboard__list_servers, review_server, search_registry, add_server, remove_server, and sign_in do the rest. Changes that tighten happen at once; enabling, allowing, adding, and anything that loosens ask the user.";
+		return "\n\nTo change Plugboard itself, call its own tools with call: plugboard__change_tool turns one tool on or off (enable, disable) or sets allow, ask, or deny; plugboard__change_server turns a whole server on or off or makes it read-only; plugboard__set_tool_settings sets defaults, new arguments (with a hook that maps them), argument rules, masks, and limits per tool; plugboard__propose_note adds a note to a tool's description, once the user approves; plugboard__set_profile shapes what one agent connection sees; plugboard__list_servers, review_server, search_registry, add_server, remove_server, and sign_in do the rest. Changes that tighten happen at once; enabling, allowing, adding, and anything that loosens ask the user.";
 	}
 
 	/**

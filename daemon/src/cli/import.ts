@@ -12,6 +12,7 @@ import type { MovedSecret } from "./literal-secrets.ts";
 import { emit, table } from "./output.ts";
 import { addServerEntry, describeRefresh, moveEntrySecrets, type RefreshOutcome, refreshServer } from "./servers.ts";
 import { c, heading, hint, plural, spinner, sym, truncate } from "./style.ts";
+import { looksSecret } from "../secrets/names.ts";
 
 /**
  * `plug import`: find MCP servers already set up in other clients (read-only) and add them here.
@@ -314,7 +315,6 @@ function sameTarget(a: Target, b: Target): boolean {
 // --- Masking what is shown ----------------------------------------------------------------------------
 
 /** Words that mark a key or flag as holding a credential. Like the list in literal-secrets.ts, plus "bearer". */
-const SECRET_WORD = /(authorization|token|secret|password|passwd|api[-_]?key|access[-_]?key|private[-_]?key|cookie|credential|bearer)/i;
 /** Prefixes of common API keys and JWTs. */
 const TOKEN_SHAPE = /^(sk-|ghp_|gho_|ghs_|github_pat_|xox[abposr]-|AKIA|AIza|pk_|rk_|glpat-|eyJ)/;
 const MASK = "***";
@@ -343,7 +343,7 @@ function maskCommand(command: string, args: string[]): string {
 		const pair = /^([^=:\s]+)(\s*[=:]\s*)([\s\S]*)$/.exec(arg);
 		if (pair) {
 			const [, key, sep, value] = pair as unknown as [string, string, string, string];
-			if (SECRET_WORD.test(key)) return value ? `${key}${sep}${MASK}` : arg;
+			if (looksSecret(key)) return value ? `${key}${sep}${MASK}` : arg;
 			if (key.startsWith("-")) return `${key}${sep}${mask(value)}`;
 		}
 		if (TOKEN_SHAPE.test(arg)) return MASK;
@@ -354,7 +354,7 @@ function maskCommand(command: string, args: string[]): string {
 			maskNext = false;
 			return MASK;
 		}
-		maskNext = /^--?[\w-]+$/.test(arg) && SECRET_WORD.test(arg) && args[i + 1] !== undefined && !(args[i + 1] as string).startsWith("-");
+		maskNext = /^--?[\w-]+$/.test(arg) && looksSecret(arg) && args[i + 1] !== undefined && !(args[i + 1] as string).startsWith("-");
 		return mask(arg);
 	});
 	return [command, ...shown].join(" ");

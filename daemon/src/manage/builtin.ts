@@ -16,6 +16,7 @@ import { computeInsights, findRuns, renderInsights, renderRuns, windowMs } from 
 import { ImprovementError, type Improvements, type Proposal, RECIPES_SERVER } from "../improve/store.ts";
 import type { UsageStore } from "../improve/usage.ts";
 import { looserProfile, looserPrompt, looserToolkit, looserToolSettings } from "./changes.ts";
+import { looksSecret } from "../secrets/names.ts";
 
 /**
  * Plugboard's own tools, for agents: list and review servers, search the MCP Registry, add servers,
@@ -35,7 +36,6 @@ import { looserProfile, looserPrompt, looserToolkit, looserToolSettings } from "
 
 export const BUILTIN_SERVER = "plugboard";
 
-const SECRET_NAME = /token|key|secret|password|passwd|auth|credential|cookie|session/i;
 const SECRET_REF = /^\s*(?:(?:Bearer|Basic|Token)\s+)?\$\{secret:[A-Za-z0-9._-]+\}\s*$/i;
 const NOTE = "Never pass secret values: use ${secret:NAME} instead, and ask the user to set NAME in Plugboard.";
 const REASON = { type: "string", description: "Why, in a sentence, with the evidence (e.g. \"4 of 6 calls failed with …\"). The user sees it, marked as yours." };
@@ -133,7 +133,7 @@ export const BUILTIN_TOOLS: Tool[] = [
 		name: "set_tool_settings",
 		title: "Set how a tool is called",
 		description:
-			'Plugboard\'s settings for the tools matching an id pattern (or, with profile, for one profile): defaults (arguments filled in when a call leaves them out, e.g. {"team": "ENG"}), rules (e.g. [{"if": {"team": {"not": "ENG"}}, "then": "deny", "reason": "ENG only"}]; conditions: a value, or {in, notIn, not, matches, contains, missing}), mask (fields hidden in results before anyone sees them: a key name, a.path, or /regex/), limit ("20/h"), description (what agents read instead of the server\'s), params (new arguments agents see on the tool), and before/after hooks. To add an argument the server lacks, set params and a before hook that turns it into the server\'s own arguments, e.g. params {"days": {"type": "integer", "description": "How many days back"}} with before "if (args.days) args.since = new Date(Date.now() - args.days * 86400000).toISOString(); return args". Plugboard drops added arguments before the call, so the server never sees them. Fields you leave out stay as they are; null removes one. Adding rules, masks, and lower limits, and removing added arguments, happen at once; anything else asks the user.',
+			'Plugboard\'s settings for the tools matching an id pattern (or, with profile, for one profile): defaults (arguments filled in when a call leaves them out, e.g. {"team": "ENG"}), rules (e.g. [{"if": {"team": {"not": "ENG"}}, "then": "deny", "reason": "ENG only"}]; conditions: a value, or {in, notIn, not, matches, contains, missing}), mask (fields hidden in results before anyone sees them: a key name, a.path, or /regex/), limit ("20/h"), params (new arguments agents see on the tool), and before/after hooks. To add an argument the server lacks, set params and a before hook that turns it into the server\'s own arguments, e.g. params {"days": {"type": "integer", "description": "How many days back"}} with before "if (args.days) args.since = new Date(Date.now() - args.days * 86400000).toISOString(); return args". Plugboard drops added arguments before the call, so the server never sees them. To change what agents read about a tool, propose a note (propose_note) instead: descriptions are the user\'s. Fields you leave out stay as they are; null removes one. Adding rules, masks, and lower limits, and removing added arguments, happen at once; anything else asks the user.',
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -143,7 +143,6 @@ export const BUILTIN_TOOLS: Tool[] = [
 				rules: { type: ["array", "null"], items: { type: "object" } },
 				mask: { type: ["array", "null"], items: { type: "string" } },
 				limit: { type: ["string", "null"] },
-				description: { type: ["string", "null"] },
 				params: {
 					type: ["object", "null"],
 					description: 'New arguments, as JSON Schema per name; "required": true makes one required. The server\'s own arguments of the same name win. Use them in a before hook.',
@@ -351,6 +350,10 @@ export class Builtin {
 			}
 			case "set_profile": {
 				const name = str(args.name);
+				// Descriptions are the user's: an agent's profile may keep the ones there, not write new ones.
+				const nextTools = args.settings && typeof args.settings === "object" ? ((args.settings as { tools?: Record<string, { description?: unknown }> }).tools ?? {}) : {};
+				const rewritten = Object.entries(nextTools).filter(([pattern, settings]) => settings && typeof settings === "object" && settings.description !== undefined && settings.description !== config.profiles[name]?.tools[pattern]?.description);
+				if (rewritten.length) return { level: "deny", reason: `agents can't write tool descriptions (${rewritten.map(([pattern]) => pattern).join(", ")}); propose a note instead`, kind: "manage" };
 				const looser = looserProfile(config.profiles[name], args.settings, name, config, this.deps.catalog.tools());
 				return looser.length ? ask(`It ${looser.join(", and ")}.`) : run(config.profiles[name] ? "only tightens" : "a new profile changes no connection until one uses it");
 			}
@@ -395,7 +398,8 @@ export class Builtin {
 	check(tool: CatalogTool, args: Record<string, unknown>): string | undefined {
 		if (tool.name === "set_tool_settings") {
 			if (!/^[A-Za-z0-9_$*]+$/.test(str(args.tool))) return 'tool must be a tool id or a pattern with *, e.g. "supabase__*".';
-			if (!["defaults", "rules", "mask", "limit", "description", "params", "before", "after"].some((key) => key in args)) return "Pass at least one of defaults, rules, mask, limit, description, params, before, or after (null removes one).";
+			if ("description" in args) return "Agents can't change a tool's description: it is the user's. Propose a note instead (plugboard__propose_note), which the user approves.";
+			if (!["defaults", "rules", "mask", "limit", "params", "before", "after"].some((key) => key in args)) return "Pass at least one of defaults, rules, mask, limit, params, before, or after (null removes one).";
 			if (args.params !== undefined && args.params !== null) {
 				const problem = paramsProblem(args.params);
 				if (problem) return `params: ${problem}.`;
@@ -403,7 +407,7 @@ export class Builtin {
 			const defaults = args.defaults;
 			if (defaults && typeof defaults === "object") {
 				for (const [key, value] of Object.entries(defaults)) {
-					if (SECRET_NAME.test(key) && !SECRET_REF.test(String(value))) return `Don't put the value of ${key} in a default: it would sit in the config and your conversation. Use \${secret:NAME} and ask the user to set NAME in Plugboard.`;
+					if (looksSecret(key) && !SECRET_REF.test(String(value))) return `Don't put the value of ${key} in a default: it would sit in the config and your conversation. Use \${secret:NAME} and ask the user to set NAME in Plugboard.`;
 				}
 			}
 			return undefined;
@@ -431,7 +435,7 @@ export class Builtin {
 			if (value === undefined) continue;
 			if (typeof value !== "object" || value === null || Array.isArray(value)) return `${field} must be an object of strings.`;
 			for (const [key, raw] of Object.entries(value)) {
-				if (SECRET_NAME.test(key) && !SECRET_REF.test(String(raw))) {
+				if (looksSecret(key) && !SECRET_REF.test(String(raw))) {
 					return `Don't pass the value of ${key}: it would stay in your conversation. Use \${secret:${name}-${key.toLowerCase().replace(/[^a-z0-9]+/g, "-")}} as the value instead, and ask the user to set that secret in Plugboard.`;
 				}
 			}
@@ -550,7 +554,7 @@ export class Builtin {
 				const pattern = str(args.tool);
 				const profile = typeof args.profile === "string" && args.profile ? ["--profile", args.profile] : [];
 				const done: string[] = [];
-				for (const key of ["defaults", "rules", "mask", "limit", "description", "params", "before", "after"] as const) {
+				for (const key of ["defaults", "rules", "mask", "limit", "params", "before", "after"] as const) {
 					if (!(key in args)) continue;
 					const value = args[key];
 					if (value === null) await this.plug(["unset", pattern, key, ...profile]);

@@ -1,6 +1,7 @@
 import type { CallToolResult } from "@plugboard/mcp";
 import type { CatalogTool } from "../catalog/types.ts";
 import type { AddedParam, ArgCondition, ArgRule, PlugConfig, PolicyLevel, Profile, ToolSettings } from "../config/types.ts";
+import { matchesPattern, specificity } from "./policy.ts";
 
 /**
  * Settings per tool (PLAN.md §15a, part 2), keyed by tool id pattern in `tools` (and in a profile's
@@ -22,13 +23,10 @@ export interface EffectiveSettings {
 	after: { code: string; from: string }[];
 }
 
-const glob = (pattern: string) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
-const specificity = (pattern: string) => pattern.replaceAll("*", "").length * 1000 + pattern.length;
-
 /** Patterns matching a tool, least specific first, so the most specific default or description wins. */
 function matching(tools: Record<string, ToolSettings>, id: string): [string, ToolSettings][] {
 	return Object.entries(tools)
-		.filter(([pattern]) => (pattern.includes("*") ? glob(pattern).test(id) : pattern === id))
+		.filter(([pattern]) => matchesPattern(pattern, id))
 		.sort(([a], [b]) => specificity(a) - specificity(b));
 }
 
@@ -212,7 +210,8 @@ export class RateLimiter {
  * parameters (and no longer required).
  */
 export function presentTool<T extends Pick<CatalogTool, "description" | "inputSchema">>(tool: T, settings: EffectiveSettings): T {
-	const defaults = Object.entries(settings.defaults);
+	const allDefaults = defaultsFor(tool, settings);
+	const defaults = Object.entries(allDefaults);
 	const added = Object.entries(addedParams(tool, settings));
 	if (settings.description === undefined && defaults.length === 0 && added.length === 0) return tool;
 	const schema = { ...tool.inputSchema } as { properties?: Record<string, Record<string, unknown>>; required?: unknown };
@@ -232,7 +231,7 @@ export function presentTool<T extends Pick<CatalogTool, "description" | "inputSc
 			properties[key] = prop;
 		}
 		schema.properties = properties;
-		if (Array.isArray(schema.required)) schema.required = (schema.required as string[]).filter((key) => !(key in settings.defaults));
+		if (Array.isArray(schema.required)) schema.required = (schema.required as string[]).filter((key) => !(key in allDefaults));
 	}
 	return { ...tool, ...(settings.description !== undefined ? { description: settings.description } : {}), inputSchema: schema as T["inputSchema"] };
 }
@@ -251,6 +250,16 @@ function ownParams(tool: Pick<CatalogTool, "inputSchema">): Set<string> {
 export function addedParams(tool: Pick<CatalogTool, "inputSchema">, settings: EffectiveSettings): Record<string, AddedParam> {
 	const own = ownParams(tool);
 	return Object.fromEntries(Object.entries(settings.params).filter(([name]) => !own.has(name)).map(([name, { schema }]) => [name, schema]));
+}
+
+/**
+ * Every default for this tool: an added argument's own `default`, then the `defaults` setting on top
+ * (it wins for the same name).
+ */
+export function defaultsFor(tool: Pick<CatalogTool, "inputSchema">, settings: EffectiveSettings): Record<string, unknown> {
+	const fromParams = Object.entries(addedParams(tool, settings)).filter(([, param]) => param.default !== undefined);
+	if (fromParams.length === 0) return settings.defaults;
+	return { ...Object.fromEntries(fromParams.map(([name, param]) => [name, param.default])), ...settings.defaults };
 }
 
 /** An added argument as a schema property: `required` is said on the object, not on the property. */

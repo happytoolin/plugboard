@@ -3,6 +3,7 @@ import type { CatalogTool } from "../catalog/types.ts";
 import { validateProfiles } from "../config/validate.ts";
 import { decide, profileHides } from "../policy/policy.ts";
 import { parseLimit } from "../policy/tool-settings.ts";
+import { canonicalJson } from "../canonical.ts";
 
 /**
  * Which way a settings change goes, for Plugboard's own tools (PLAN.md §15a): a change that only
@@ -12,18 +13,6 @@ import { parseLimit } from "../policy/tool-settings.ts";
 
 const STRICTNESS: Record<PolicyLevel, number> = { allow: 0, ask: 1, deny: 2 };
 
-/** JSON with sorted keys, so equal rules compare equal whatever order they were written in. */
-function canonical(value: unknown): string {
-	if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-	if (value && typeof value === "object") {
-		return `{${Object.keys(value as Record<string, unknown>)
-			.sort()
-			.map((key) => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`)
-			.join(",")}}`;
-	}
-	return JSON.stringify(value ?? null);
-}
-
 const short = (value: unknown, max = 120) => {
 	const text = typeof value === "string" ? value : JSON.stringify(value);
 	return text.length > max ? `${text.slice(0, max - 1)}…` : text;
@@ -32,12 +21,12 @@ const short = (value: unknown, max = 120) => {
 /** What a `set_tool_settings` call loosens: fields it leaves out stay as they are; `null` removes one. */
 export function looserToolSettings(current: ToolSettings | undefined, change: Record<string, unknown>): string[] {
 	const out: string[] = [];
-	if ("defaults" in change && change.defaults !== null && canonical(change.defaults) !== canonical(current?.defaults ?? {})) {
+	if ("defaults" in change && change.defaults !== null && canonicalJson(change.defaults) !== canonicalJson(current?.defaults ?? {})) {
 		out.push(`sets default arguments ${short(change.defaults)}, which calls then send when they leave them out`);
 	}
 	if ("rules" in change) {
-		const next = Array.isArray(change.rules) ? (change.rules as unknown[]).map(canonical) : [];
-		const dropped = (current?.rules ?? []).filter((rule) => !next.includes(canonical(rule)));
+		const next = Array.isArray(change.rules) ? (change.rules as unknown[]).map((rule) => canonicalJson(rule)) : [];
+		const dropped = (current?.rules ?? []).filter((rule) => !next.includes(canonicalJson(rule)));
 		if (dropped.length) out.push(`removes or changes ${dropped.length === 1 ? "an argument rule" : `${dropped.length} argument rules`} (${dropped.map((rule) => short(rule, 80)).join("; ")})`);
 	}
 	if ("mask" in change) {
@@ -56,7 +45,7 @@ export function looserToolSettings(current: ToolSettings | undefined, change: Re
 	if ("description" in change && change.description === null && current?.description) out.push(`removes the user's description (“${short(current.description)}”), so agents read the server's own again`);
 	// New arguments change what agents send and read; dropping them only takes something away.
 	if ("params" in change && change.params && typeof change.params === "object") {
-		const changed = Object.entries(change.params as Record<string, unknown>).filter(([name, schema]) => canonical(schema) !== canonical(current?.params?.[name]));
+		const changed = Object.entries(change.params as Record<string, unknown>).filter(([name, schema]) => canonicalJson(schema) !== canonicalJson(current?.params?.[name]));
 		if (changed.length) out.push(`adds or changes arguments agents see on it: ${changed.map(([name, schema]) => `${name} ${short(schema, 100)}`).join("; ")}`);
 	}
 	// Regular expressions run on every call; new ones from agents are the user's call.

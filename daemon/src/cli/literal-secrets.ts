@@ -1,12 +1,12 @@
 import { hasReferences, secretAccount } from "../secrets/resolve.ts";
 import { vault } from "../secrets/vault.ts";
+import { looksSecret } from "../secrets/names.ts";
 
 /**
  * Keep credentials out of the config file: header and env values that look like secrets are moved to
  * the vault and replaced with `${secret:NAME}`. A `Bearer ` or `Basic ` prefix stays in the config.
  */
 
-const SECRET_KEY = /(authorization|token|secret|password|passwd|api[-_]?key|access[-_]?key|private[-_]?key|cookie|credential)/i;
 const SCHEME = /^(Bearer|Basic|Token)\s+(.+)$/i;
 
 export interface MovedSecret {
@@ -33,7 +33,7 @@ export async function moveUrlSecrets(server: string, raw: string): Promise<{ url
 	const moved: MovedSecret[] = [];
 	const replacements: [string, string][] = [];
 	for (const [key, value] of url.searchParams) {
-		if (!SECRET_KEY.test(key) || !value) continue;
+		if (!looksSecret(key) || !value) continue;
 		const name = secretNameFor(server, key);
 		await vault().set(secretAccount(name), value);
 		replacements.push([key, `\${secret:${name}}`]);
@@ -55,7 +55,7 @@ export async function moveLiteralSecrets(server: string, record: Record<string, 
 	const out: Record<string, string> = {};
 	const moved: MovedSecret[] = [];
 	for (const [key, value] of Object.entries(record)) {
-		if (!SECRET_KEY.test(key) || hasReferences(value) || value.trim() === "") {
+		if (!looksSecret(key) || hasReferences(value) || value.trim() === "") {
 			out[key] = value;
 			continue;
 		}

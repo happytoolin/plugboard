@@ -29,7 +29,7 @@ function globToRegExp(pattern: string): RegExp {
 }
 
 /** More literal characters means more specific; ties go to the longer pattern. */
-function specificity(pattern: string): number {
+export function specificity(pattern: string): number {
 	return pattern.replaceAll("*", "").length * 1000 + pattern.length;
 }
 
