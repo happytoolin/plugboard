@@ -138,6 +138,8 @@ Mean input tokens, 2 reps per task:
 | --- | --- | --- |
 | Claude Code, Sonnet | 23.4k → 23.0k (−2%) | 23.0k → 20.3k (−12%) |
 | Claude Code, Haiku | | 35.0k → 27.6k (−21%) |
+| Pi (GLM) | | 11.1k → 11.4k mean (+2%), median 11.4k → 10.4k (−8%) |
+| Codex (gpt-6-luna, low; 1 rep) | | 86.5k → 89.6k (+4%) |
 
 - On v2 the recipes went unused: agents searched one server (`server: "github"`), and recipes are
   their own server, named only in an empty search's overview.
@@ -146,7 +148,13 @@ Mean input tokens, 2 reps per task:
 - The view on list_pull_requests cut what direct calls return (Haiku: 1.8k → 0.8k tokens per run;
   that task −22%). Scripts still get the full result.
 - The note on pull_request_read (method and pullNumber): Haiku −15% on that task.
-- Pi and Codex runs of this comparison were lost to a reboot (results lived in /tmp).
+- Pi got cheaper on four questions (brief −37%, merged −36%, docs −19%, PR files −12%) but read
+  past the recipe on the snapshot question: it saw recipes__repo_snapshot in a search and wrote
+  the script itself anyway (10.2k → 17.0k). With two reps on GLM, single tasks swing a lot.
+- Codex used the snapshot recipe (96k → 70k, −27%); elsewhere one more or one fewer request
+  decides it, at about 24k tokens of Codex's own prompt each.
+- Every run passed. Codex's merged-PR question now takes 72k tokens where it took 340k before the
+  structuredContent fix.
 
 ## Also fixed this round
 

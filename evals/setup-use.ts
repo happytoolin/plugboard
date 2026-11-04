@@ -3,14 +3,14 @@
 //   /tmp/pb-eval/iso/variants/improved   recipes (one server and across servers), views, a note
 // Then: bun evals/run.ts --taskset use --variant plain=SRC@/tmp/pb-eval/iso/variants/plain --variant improved=SRC@/tmp/pb-eval/iso/variants/improved
 //
-//   bun evals/setup-use.ts [daemon/src dir]   (the recipes' code is in /tmp/pb-eval/iso/variants/recipes)
+//   bun evals/setup-use.ts [daemon/src dir]   (the recipes are in evals/recipes)
 import { Database } from "bun:sqlite";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const src = process.argv[2] ?? join(import.meta.dir, "..", "daemon", "src");
 const ROOT = "/tmp/pb-eval/iso";
-const RECIPES = join(ROOT, "variants", "recipes");
+const RECIPES = join(import.meta.dir, "recipes");
 const config = JSON.parse(readFileSync(join(import.meta.dir, "popular.config.jsonc"), "utf8").replace(/^\s*\/\/.*$/gm, ""));
 
 const REPO = { type: "object", properties: { owner: { type: "string", description: "e.g. github" }, repo: { type: "string", description: "e.g. github-mcp-server" } }, required: ["owner", "repo"] };
