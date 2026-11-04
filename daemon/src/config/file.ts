@@ -1,6 +1,6 @@
 import { randomInt } from "node:crypto";
 import { watch } from "node:fs";
-import { chmod, mkdir, rename, stat } from "node:fs/promises";
+import { chmod, mkdir, open, rename, stat, unlink } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -129,13 +129,45 @@ function serversKey(text: string): "servers" | "mcpServers" {
  * file that would not validate, so a bad `plug add` cannot break a working setup.
  */
 export async function editConfig(path: string, change: (text: string) => string): Promise<LoadedConfig> {
-	const file = Bun.file(path);
-	const before = (await file.exists()) ? await file.text() : TEMPLATE;
-	const after = change(before);
-	const loaded = parseConfig(after, path);
-	if (loaded.errors.length > 0) throw new ConfigError(path, loaded.errors);
-	await writeAtomically(path, after);
-	return loaded;
+	return withLock(path, async () => {
+		const file = Bun.file(path);
+		const before = (await file.exists()) ? await file.text() : TEMPLATE;
+		const after = change(before);
+		const loaded = parseConfig(after, path);
+		if (loaded.errors.length > 0) throw new ConfigError(path, loaded.errors);
+		await writeAtomically(path, after);
+		return loaded;
+	});
+}
+
+/** A lock older than this was left by a process that died mid-edit (an edit takes milliseconds). */
+const STALE_LOCK_MS = 5_000;
+
+/**
+ * One edit at a time, across processes (the daemon, each `plug` command): two agents turning off two
+ * tools at once must both land, not have the second write the file the first had read.
+ */
+async function withLock<T>(path: string, work: () => Promise<T>): Promise<T> {
+	const lock = `${path}.lock`;
+	await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+	const deadline = Date.now() + 15_000;
+	for (;;) {
+		try {
+			await (await open(lock, "wx", 0o600)).close();
+			break;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			const since = await stat(lock).then((info) => Date.now() - info.mtimeMs, () => 0);
+			if (since > STALE_LOCK_MS) await unlink(lock).catch(() => {});
+			else if (Date.now() > deadline) throw new Error(`Another edit of ${path} is taking too long (${lock}).`);
+			else await Bun.sleep(10 + Math.random() * 20);
+		}
+	}
+	try {
+		return await work();
+	} finally {
+		await unlink(lock).catch(() => {});
+	}
 }
 
 export function setServer(path: string, name: string, entry: Record<string, unknown>): Promise<LoadedConfig> {

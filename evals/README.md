@@ -41,6 +41,34 @@ lets Claude Code's ToolSearch defer them, `native-codemode` and `native-direct` 
 `--harness codex` runs Codex (`codex exec`) with its own servers, apps, plugins, and web search off
 for the run (its config and login are left alone); the model is `gpt-6-luna` at low effort.
 
+## Agents changing Plugboard
+
+`tasks-edit.ts` asks agents to change Plugboard itself: recipes that combine tools (on one server
+and across servers), changing an approved recipe, default arguments, an added argument with a hook,
+a view, a note, a toolkit, turning tools off, a mask, and a rule. `edit.ts` gives each run its own
+daemon over a copy of the eval-only Plugboard (Plugboard's own tools exist only in the daemon),
+approves what the agent asks for as the user would (through the daemon's API: `plug approve` wants a
+terminal), then checks the config and proposals it left: proposals are approved and tried (a recipe
+must return the right numbers, a hook must map its argument).
+
+```sh
+evals/batch-edit.sh /tmp/pb-eval/results/eN 1 base=/path/a/daemon/src new=/path/b/daemon/src
+bun evals/probe-manage.ts [daemon/src]   # what finding and reading Plugboard's own tools costs
+```
+
+`tasks-use.ts` asks questions that approved improvements answer more cheaply: recipes
+(`repo_snapshot` on GitHub, `repo_brief` across GitHub and DeepWiki, `library_docs` on Context7),
+views on two large GitHub results, and a note on a tool agents call wrong. `setup-use.ts` builds two
+eval-only Plugboards, `plain` and `improved` (with those approved), in `/tmp/pb-eval/iso/variants`:
+
+```sh
+bun evals/setup-use.ts
+bun evals/run.ts --taskset use --harness claude --variant plain=SRC@/tmp/pb-eval/iso/variants/plain --variant improved=SRC@/tmp/pb-eval/iso/variants/improved
+```
+
+A variant written `name=src@dir` serves the Plugboard in `dir` (its `config.jsonc`,
+`improvements.json`, and `home`).
+
 To compare a change, freeze the old tree in a worktree (`git worktree add --detach /tmp/pb-eval/wt/base HEAD`,
 then symlink `node_modules`, `daemon/node_modules`, and `packages/mcp/node_modules` from the main
 checkout), and pass both trees to `batch.sh`.

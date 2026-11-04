@@ -94,6 +94,8 @@ describe("plug mcp", () => {
 			await client.connect(new StdioTransport({ command: process.execPath, args: [join(daemon, "src", "main.ts"), "mcp"], env, cwd: daemon }));
 			expect(client.era).toBe(negotiation === "auto" ? "modern" : "legacy");
 			expect(client.instructions).toContain("- echo (3 tools): Say please.");
+			// No daemon here, so none of Plugboard's own tools: the instructions don't offer them.
+			expect(client.instructions).not.toContain("plugboard__");
 			expect((await client.listTools()).map((t) => t.name)).toEqual(["search", "describe", "execute", "call"]);
 
 			const text = (result: Awaited<ReturnType<McpClient["callTool"]>>) => result.content.map((c) => (c.type === "text" ? c.text : "")).join("");
@@ -110,6 +112,10 @@ describe("plug mcp", () => {
 
 			const called = await client.callTool("call", { tool: "echo__echo", args: { text: "direct" } });
 			expect(text(called)).toBe("echo: direct");
+			// A server's structuredContent that isn't an object is left out, not passed on for the client to reject.
+			const listed = await client.callTool("call", { tool: "modern__add", args: { a: -1, b: 1 } });
+			expect(listed.isError).toBeUndefined();
+			expect(text(listed)).toContain("0");
 
 			const failed = await client.callTool("execute", { code: "throw new Error('boom')" });
 			expect(failed.isError).toBe(true);

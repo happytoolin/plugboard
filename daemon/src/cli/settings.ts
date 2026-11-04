@@ -1,3 +1,4 @@
+import { idPattern } from "../catalog/ids.ts";
 import { setConfigValue } from "../config/file.ts";
 import { type AgentChanges, EVENT_NAMES, type EventName, type ToolSettings } from "../config/types.ts";
 import { fireEvent } from "../server/events.ts";
@@ -56,7 +57,7 @@ function parseValue(setting: Setting, raw: string): unknown {
 export async function setCommand(ctx: Context, argv: string[]): Promise<number> {
 	const [pattern, setting, raw] = parseArgs(argv).positionals;
 	if (!pattern || !setting || raw === undefined || !SETTINGS.includes(setting as Setting)) throw new UsageError(SET_USAGE);
-	const keys = ["tools", pattern, setting];
+	const keys = ["tools", idPattern(pattern), setting];
 	const { path } = await ctx.config();
 	const value = await readValue(setting as Setting, raw);
 	ctx.reloadConfig(await setConfigValue(path, keys, value));
@@ -67,7 +68,7 @@ export async function setCommand(ctx: Context, argv: string[]): Promise<number> 
 export async function unsetCommand(ctx: Context, argv: string[]): Promise<number> {
 	const [pattern, setting] = parseArgs(argv).positionals;
 	if (!pattern || (setting !== undefined && !SETTINGS.includes(setting as Setting))) throw new UsageError(SET_USAGE);
-	const keys = ["tools", pattern, ...(setting ? [setting] : [])];
+	const keys = ["tools", idPattern(pattern), ...(setting ? [setting] : [])];
 	const { path } = await ctx.config();
 	ctx.reloadConfig(await setConfigValue(path, keys, undefined));
 	emit(ctx, `${sym.ok()} ${keys.join(".")} removed`, { unset: keys });
@@ -125,7 +126,7 @@ export async function toolkitCommand(ctx: Context, argv: string[]): Promise<numb
 		return 0;
 	}
 	if (!name || (action === "set" && patterns.length === 0) || !["set", "rm", "remove"].includes(action)) throw new UsageError(TOOLKIT_USAGE);
-	ctx.reloadConfig(await setConfigValue(path, ["toolkits", name], action === "set" ? patterns : undefined));
+	ctx.reloadConfig(await setConfigValue(path, ["toolkits", name], action === "set" ? patterns.map(idPattern) : undefined));
 	emit(ctx, `${sym.ok()} toolkit ${c.bold(name)} ${action === "set" ? "saved" : "removed"}`, { toolkit: name, ...(action === "set" ? { tools: patterns } : { removed: true }) });
 	return 0;
 }

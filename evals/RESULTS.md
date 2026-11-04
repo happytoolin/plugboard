@@ -91,3 +91,73 @@ Plugboard v3 against base on these tasks: Sonnet −13%, Haiku −19%, Pi −5% 
 - `structuredContent` on `execute` results, for clients that call Plugboard from their own code mode.
 - For Datadog: an `after` hook that unwraps `<JSON_DATA>`, and a default for its required
   `telemetry` argument (`plug set "datadog__*" defaults '{"telemetry": {"intent": "agent via Plugboard"}}'`).
+
+# Changing and combining tools, 2026-11-04
+
+Two questions, on the eval-only Plugboard with the popular servers:
+
+1. Can agents change Plugboard's tools through its own tools (`tasks-edit.ts`, 12 tasks): recipes
+   that combine tools (GitHub alone; GitHub with DeepWiki; Context7's two-step lookup), a new version
+   of an approved recipe, a default argument, an added argument with a hook, a view, a note, a
+   toolkit, turning tools off, a mask, and a rule. Each run gets its own daemon; the check approves
+   and tries what the agent proposed.
+2. Do approved improvements make later agents cheaper (`tasks-use.ts`, 6 questions): the same
+   Plugboard with and without three recipes, two views, and a note.
+
+## Agents changing Plugboard
+
+Every agent could do every kind of change; what failed was Plugboard. Base → v2, 1 rep per task:
+
+| Harness | Pass | Input tokens (mean) |
+| --- | --- | --- |
+| Claude Code (Sonnet and Haiku) | 96% → 100% | 55.2k → 51.9k |
+| Pi (GLM) | 92% → 92% | 28.8k → 38.8k (one rep each; two long runs) |
+
+What went wrong, and the fixes:
+
+| Problem | Seen | Fix |
+| --- | --- | --- |
+| A recipe written as search shows tools (`tools.github.search_repositories`) was refused: "calls tools that don't exist: github" | 4 runs, a retry each | Recipes accept `tools.<server>.<tool>`, as scripts do |
+| Toolkits, tool settings, and rules written with a server's own name (`microsoft-learn__*`) were refused, or for `policy.rules` silently matched nothing (ids are `microsoft_learn__…`) | every toolkit run | Patterns are read as ids are built, on load and when `plug` writes them |
+| Two changes at once (Pi turned off two tools in parallel calls) kept only the last: each edit read the config before the other wrote it | 2 of 2 Pi runs | Config edits take a lock file |
+| A daemon starting while a `plug` command ran crashed: "database is locked" switching to WAL, or "table already exists" when both migrated | 3 runs (the agent then had no Plugboard tools) | WAL switch retried; migrations re-read their version under the write lock |
+| `plug mcp --standalone` told agents about plugboard__change_tool, which only the daemon has: 6 turns hunting for it | smoke test | Instructions offer Plugboard's own tools only where they exist |
+| Agents couldn't test a recipe's body with `args` (execute has none) | 3 runs | propose_recipe says to put `const args = {…}` on top |
+| "block calls to a repository", "hide email addresses" didn't lead to set_tool_settings | probe | The note on Plugboard's own tools names masks, rules, recipes, views, and toolkits, and shows for those words |
+
+Agents also solved some tasks another way than expected (an `after` hook that rewrites emails
+instead of a mask; a toolkit of only the AWS and Svelte tools about documentation), so the checks
+accept anything that works.
+
+## Approved improvements, used
+
+Same tasks and code, without (plain) and with (improved) the approved recipes, views, and note.
+Mean input tokens, 2 reps per task:
+
+| Harness | v2 (recipes found only by an empty search) | v3 (recipes named in the instructions and in one server's search) |
+| --- | --- | --- |
+| Claude Code, Sonnet | 23.4k → 23.0k (−2%) | 23.0k → 20.3k (−12%) |
+| Claude Code, Haiku | | 35.0k → 27.6k (−21%) |
+
+- On v2 the recipes went unused: agents searched one server (`server: "github"`), and recipes are
+  their own server, named only in an empty search's overview.
+- On v3, "stars, latest release, open PRs" took one step: Sonnet 28.3k → 9.9k (−65%), Haiku −52%.
+  The agent read `repo_snapshot` in the instructions and called it without searching.
+- The view on list_pull_requests cut what direct calls return (Haiku: 1.8k → 0.8k tokens per run;
+  that task −22%). Scripts still get the full result.
+- The note on pull_request_read (method and pullNumber): Haiku −15% on that task.
+- Pi and Codex runs of this comparison were lost to a reboot (results lived in /tmp).
+
+## Also fixed this round
+
+- `call` passed on a server's `structuredContent` when it was a list (GitHub's list tools send
+  that); MCP wants an object, so the client's SDK refused the whole reply. Codex then read 30 pull
+  requests one by one: 340k tokens for one task. It also hit Haiku and Pi. A list there is now left
+  out (content has the same data).
+
+## Not done, worth trying
+
+- Search declares up to three close matches; for GitHub's pull request tools, with large result
+  types, that was 3.2k tokens in one search.
+- Recipes in the instructions are names only; a one-line description each could save the search
+  that brief and docs questions still made.

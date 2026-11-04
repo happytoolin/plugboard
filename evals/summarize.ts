@@ -12,8 +12,8 @@ const rows = dirs.flatMap((d) => {
 // --rescore own|popular: grade the saved answers again with the current checks and truth.
 const rescore = process.argv.find((a) => a.startsWith("--rescore="))?.split("=")[1];
 if (rescore) {
-	const { TASKS } = await import(rescore === "popular" ? "./tasks-popular.ts" : "./tasks.ts");
-	const truth = JSON.parse(readFileSync(`/tmp/pb-eval/${rescore === "popular" ? "truth-popular.json" : "truth.json"}`, "utf8"));
+	const { TASKS } = await import(rescore === "use" ? "./tasks-use.ts" : rescore === "popular" ? "./tasks-popular.ts" : "./tasks.ts");
+	const truth = JSON.parse(readFileSync(`/tmp/pb-eval/${rescore === "use" ? "truth-use.json" : rescore === "popular" ? "truth-popular.json" : "truth.json"}`, "utf8"));
 	for (const r of rows) {
 		const task = TASKS.find((t: any) => t.id === r.task);
 		try {

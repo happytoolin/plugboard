@@ -673,11 +673,16 @@ export class CodeRunner {
 		return serverStatuses(this.deps.config().servers, this.deps.catalog, (name) => this.deps.pool.get(name)?.health);
 	}
 
+	/** Whether Plugboard's own tools (server plugboard) are here: in the daemon, not `plug mcp --standalone`. */
+	get selfTools(): boolean {
+		return Boolean(this.deps.builtin);
+	}
+
 	/** Where an agent learns it can change Plugboard itself: the overview, and searches that sound like it. */
 	private manageNote(): string {
 		if (!this.deps.builtin) return "";
 		if (this.deps.config().agentChanges === "locked") return "\n\nThe user locked Plugboard's settings: agents can read them (plugboard__list_servers, review_server, insights) but not change them.";
-		return "\n\nTo change Plugboard itself, call its own tools with call: plugboard__change_tool turns one tool on or off (enable, disable) or sets allow, ask, or deny; plugboard__change_server turns a whole server on or off or makes it read-only; plugboard__set_tool_settings sets defaults, new arguments (with a hook that maps them), argument rules, masks, and limits per tool; plugboard__propose_note adds a note to a tool's description, once the user approves; plugboard__list_servers, review_server, search_registry, add_server, remove_server, and sign_in do the rest. Changes that tighten happen at once; enabling, allowing, adding, and anything that loosens ask the user.";
+		return "\n\nTo change Plugboard itself, call its own tools with call: plugboard__change_tool turns one tool on or off (enable, disable) or sets allow, ask, or deny; plugboard__change_server turns a whole server on or off or makes it read-only; plugboard__set_tool_settings sets, per tool id pattern, default arguments, new arguments (with a hook that maps them), rules that block calls by argument, masks that hide fields or text in results, limits, and hooks; plugboard__set_toolkit groups tools across servers; plugboard__propose_recipe saves a script (one tool or several, across servers) as a new tool; plugboard__propose_view trims a tool's large results; plugboard__propose_note adds a note to a tool's description. plugboard__list_servers, review_server, search_registry, add_server, remove_server, and sign_in do the rest. Changes that tighten happen at once; enabling, allowing, adding, and anything that loosens ask the user; proposals wait for the user.";
 	}
 
 	/**
@@ -734,15 +739,20 @@ export class CodeRunner {
 		}
 		// Ask for extra hits: turned-off tools are dropped after ranking.
 		const limit = options.limit ?? 8;
-		const hits = this.deps.catalog
-			.search(query, { ...(options.server && !toolkit ? { server: options.server } : {}), limit: toolkit ? 50 : limit + 20 })
-			.filter((hit) => this.visible(config, hit) && inKit(hit))
-			.slice(0, limit);
+		let found = this.deps.catalog.search(query, { ...(options.server && !toolkit ? { server: options.server } : {}), limit: toolkit ? 50 : limit + 20 });
+		// One server's tools, and the recipes that call them: a recipe is often the shorter way.
+		if (options.server && !toolkit && !isRecipes) {
+			const uses = new Map((this.deps.improvements?.recipes() ?? []).map((recipe) => [recipe.name, recipe.uses]));
+			const calls = (hit: CatalogTool) => uses.get(hit.name)?.some((id) => this.deps.catalog.get(id)?.server === options.server);
+			const recipes = this.deps.catalog.search(query, { server: RECIPES_SERVER, limit: 5 }).filter(calls);
+			if (recipes.length) found = [...found, ...recipes].sort((a, b) => b.score - a.score);
+		}
+		const hits = found.filter((hit) => this.visible(config, hit) && inKit(hit)).slice(0, limit);
 		try {
 			this.deps.usage?.recordSearch({ client: options.client ?? "unknown", query, ...(options.server ? { server: options.server } : {}), hits: hits.length });
 		} catch {}
 		// A search about changing settings gets pointed at Plugboard's own tools, whatever ranked first.
-		const aboutPlugboard = /\b(disabl|enabl|turn(ing)? (on|off)|hide|unhide|config|setting|plugboard|read.?only|writable|approv|permission|polic|insight|recipe|improv|(add|remov|install|uninstall|connect)\w* (a |an |the |new )?(mcp )?servers?|(allow|block|deny)\w* (a |the |this )?tools?)/i.test(query);
+		const aboutPlugboard = /\b(disabl|enabl|turn(ing)? (on|off)|hide|unhide|config|setting|plugboard|read.?only|writable|approv|permission|polic|insight|recipe|improv|(add|remov|install|uninstall|connect)\w* (a |an |the |new )?(mcp )?servers?|(allow|block|deny)\w* (a |the |this )?tools?|mask|redact|toolkit|hook|block\w* calls?)/i.test(query);
 		const note = aboutPlugboard ? this.manageNote() : "";
 		if (hits.length === 0) return `No tools match "${query}". Try other words, or search with an empty query to list servers.${note}`;
 		const tags = new Map(hits.map((hit) => [hit.id, tag(hit)]));

@@ -94,11 +94,19 @@ export function improvementsPath(configPath: string): string {
 
 const AsyncFunction = (async () => {}).constructor as new (...args: string[]) => unknown;
 
-/** Tool ids a script calls: `tools.<id>(…)`, `tools["<id>"]`, and `recipes.<name>` as `recipes__<name>`. */
+/**
+ * Tool ids a script calls: `tools.<id>(…)`, `tools["<id>"]`, by server as scripts may write them
+ * (`tools.<server>.<tool>`, `tools["<server>"]["<tool>"]`), and `recipes.<name>` as `recipes__<name>`.
+ */
 export function toolsUsed(code: string): string[] {
 	const found = new Set<string>();
-	for (const match of code.matchAll(/\btools\s*\.\s*([A-Za-z_$][\w$]*)/g)) found.add(match[1] as string);
-	for (const match of code.matchAll(/\btools\s*\[\s*["'`]([^"'`]+)["'`]\s*\]/g)) found.add(match[1] as string);
+	const key = String.raw`(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*(["'\`])([^"'\`]+)\2\s*\])`;
+	const access = new RegExp(String.raw`\btools\s*${key}(?:\s*${key.replace("\\2", "\\5")})?`, "g");
+	for (const match of code.matchAll(access)) {
+		const first = (match[1] ?? match[3]) as string;
+		const second = match[4] ?? match[6];
+		found.add(second !== undefined && !first.includes("__") ? `${first}__${second}` : first);
+	}
 	for (const match of code.matchAll(/\brecipes\s*\.\s*([A-Za-z_$][\w$]*)/g)) found.add(`${RECIPES_SERVER}__${match[1]}`);
 	return [...found].sort();
 }

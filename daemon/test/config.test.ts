@@ -3,7 +3,7 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs, pairs } from "../src/cli/args.ts";
-import { ConfigError, ensurePort, loadConfig, PORT_RANGE, parseConfig, pickPort, removeServer, requireConfig, setPolicyRule, setServer } from "../src/config/file.ts";
+import { ConfigError, ensurePort, loadConfig, PORT_RANGE, parseConfig, pickPort, removeServer, requireConfig, setConfigValue, setPolicyRule, setServer, setServerField } from "../src/config/file.ts";
 import { parseDuration, validateConfig } from "../src/config/validate.ts";
 import { SecretResolver } from "../src/secrets/resolve.ts";
 import { openStateDb } from "../src/state/db.ts";
@@ -57,6 +57,17 @@ describe("validateConfig", () => {
 		expect(errors.join("\n")).toMatch(/port/);
 	});
 
+	it("reads tool patterns written with a server's own name as id patterns", () => {
+		// Tool ids turn a server's "-" and "." into "_": microsoft-learn's tools are microsoft_learn__…
+		const { config, errors } = parseConfig(
+			JSON.stringify({ policy: { rules: { "microsoft-learn__*": "deny" } }, tools: { "cloudflare-docs__*": { mask: ["email"] } }, toolkits: { docs: ["aws-knowledge__*", "context7__*"] } }),
+		);
+		expect(errors).toEqual([]);
+		expect(config.policy.rules).toEqual({ "microsoft_learn__*": "deny" });
+		expect(Object.keys(config.tools)).toEqual(["cloudflare_docs__*"]);
+		expect(config.toolkits.docs).toEqual(["aws_knowledge__*", "context7__*"]);
+	});
+
 	it("parses durations", () => {
 		expect(parseDuration("10m")).toBe(600_000);
 		expect(parseDuration("1.5s")).toBe(1_500);
@@ -91,6 +102,14 @@ describe("config file", () => {
 		expect((await loadConfig(path)).config.servers.a).toBeDefined();
 		await expect(setServer(path, "b", { url: "nope" })).rejects.toBeInstanceOf(ConfigError);
 		expect((await loadConfig(path)).config.servers.b).toBeUndefined();
+	});
+
+	it("keeps every edit when several run at once", async () => {
+		const path = join(dir, "busy", "config.jsonc");
+		await setServer(path, "a", { url: "https://a.example/mcp" });
+		// As when an agent turns off two tools in parallel calls: each edit reads the file and writes it.
+		await Promise.all(Array.from({ length: 12 }, (_, i) => setServerField(path, "a", "disabledTools", undefined).then(() => setConfigValue(path, ["toolkits", `kit${i}`], [`a__t${i}`]))));
+		expect(Object.keys((await loadConfig(path)).config.toolkits).sort()).toHaveLength(12);
 	});
 
 	it("reports syntax errors with a position", () => {

@@ -120,8 +120,8 @@ describe("tool settings", () => {
 	});
 
 	it("refuses settings that can't work", () => {
-		const { errors } = validateConfig({ tools: { "bad id": {}, linear__x: { limit: "lots", rules: [{ if: { a: { matches: "(" } }, then: "deny" }], mask: ["/[/"] } } });
-		expect(errors.join("\n")).toContain('tools["bad id"]');
+		const { errors } = validateConfig({ tools: { " ": {}, linear__x: { limit: "lots", rules: [{ if: { a: { matches: "(" } }, then: "deny" }], mask: ["/[/"] } } });
+		expect(errors.join("\n")).toContain('tools[" "]');
 		expect(errors.join("\n")).toContain('limit must look like "20/h"');
 		expect(errors.join("\n")).toContain("matches is not a regular expression");
 		expect(errors.join("\n")).toContain('mask "/[/" is not a regular expression');

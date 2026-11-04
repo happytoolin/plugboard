@@ -222,7 +222,7 @@ export const BUILTIN_TOOLS: Tool[] = [
 	{
 		name: "propose_recipe",
 		title: "Propose a recipe",
-		description: `Propose a recipe: a script that keeps being written, saved under a name with typed params, so any agent runs it in one step (call, or recipes.<name>(args) in a script). The code is the body of an async function with \`args\` in scope; it calls tools like any script and returns the result. Test it with execute first. Its calls follow the same rules and approvals as any script. To change an approved recipe, read its code with describe and propose it again under the same name: once approved, the new version replaces the old one. To remove one, pass its name with remove: true. ${PROPOSED}`,
+		description: `Propose a recipe: a script that keeps being written, saved under a name with typed params, so any agent runs it in one step (call, or recipes.<name>(args) in a script). The code is the body of an async function with \`args\` in scope; it calls tools like any script and returns the result. Test it with execute first, with \`const args = { … };\` on top (execute has no args). Its calls follow the same rules and approvals as any script. To change an approved recipe, read its code with describe and propose it again under the same name: once approved, the new version replaces the old one. To remove one, pass its name with remove: true. ${PROPOSED}`,
 		inputSchema: {
 			type: "object",
 			properties: {

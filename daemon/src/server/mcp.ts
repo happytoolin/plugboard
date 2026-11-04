@@ -1,6 +1,7 @@
 import { inputRequired, Server, type ServerContext } from "@modelcontextprotocol/server";
 import type { ElicitRequestParams } from "@plugboard/mcp";
 import { context, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
+import { RECIPES_SERVER } from "../improve/store.ts";
 import pkg from "../../package.json" with { type: "json" };
 import {
 	ATTR_ERROR_TYPE,
@@ -120,21 +121,30 @@ export interface ServerDeps {
 }
 
 /** What agents read first: which servers exist, their notes, and how to use the four tools. */
-export function serverInstructions(config: PlugConfig, catalog: Catalog): string {
+export function serverInstructions(config: PlugConfig, catalog: Catalog, selfTools = true): string {
 	const counts = new Map(catalog.servers().map((s) => [s.server, s.toolCount]));
 	const lines = Object.entries(config.servers)
 		.filter(([, server]) => server.enabled)
 		.map(([name, server]) => `- ${name}${counts.has(name) ? ` (${counts.get(name)} tools)` : ""}${server.readOnly ? ", read-only" : ""}${server.note ? `: ${server.note}` : ""}`);
+	// Recipes: the user's own tools, each a saved script. Named here, since a search scoped to one
+	// server may not reach them.
+	const recipes = catalog.tools(RECIPES_SERVER).map((tool) => tool.name);
+	const recipeLine = recipes.length
+		? [`- recipes (${recipes.length} tools): saved scripts the user approved, each calling several tools in one step: ${recipes.slice(0, 12).join(", ")}${recipes.length > 12 ? ", …" : ""}`]
+		: [];
 	return [
 		"Plugboard is one entry point to these MCP servers:",
-		...(lines.length ? lines : ["- (none configured yet; the user can add them with `plug add`)"]),
+		...(lines.length ? [...lines, ...recipeLine] : ["- (none configured yet; the user can add them with `plug add`)"]),
 		"",
 		"Tool ids look like server__tool. Find tools with search, read their types with describe, then run them with execute (a script: many calls, filtering) or call (one call). Follow each server's note above; it comes from the user.",
-		config.agentChanges === "locked"
-			? "The user locked Plugboard's settings: you can read them (plugboard__list_servers, review_server, insights) but not change them."
-			: "Plugboard's own settings are tools too (plugboard__change_tool, change_server, list_servers, add_server, sign_in, …; search \"plugboard\"), run with call. Tightening applies at once; enabling, allowing, and adding ask the user. Never pass secret values.",
+		// Plugboard's own tools exist only where the daemon serves (not `plug mcp --standalone`).
+		...(!selfTools
+			? []
+			: config.agentChanges === "locked"
+				? ["The user locked Plugboard's settings: you can read them (plugboard__list_servers, review_server, insights) but not change them."]
+				: ["Plugboard's own settings are tools too (plugboard__change_tool, change_server, list_servers, add_server, sign_in, …; search \"plugboard\"), run with call. Tightening applies at once; enabling, allowing, and adding ask the user. Never pass secret values."]),
 		"When a server stops working (an expired sign-in, a missing secret), search with an empty query to see what the user must do; don't retry calls that failed for that reason.",
-		...(config.agentChanges === "locked"
+		...(!selfTools || config.agentChanges === "locked"
 			? []
 			: ["When a tool misleads you or keeps failing, propose a note on it (plugboard__propose_note); a script you keep writing can become a recipe (plugboard__propose_recipe). The user approves each."]),
 	].join("\n");
@@ -213,7 +223,7 @@ export function createPlugboardServer(deps: ServerDeps): Server {
 	const hasPrompts = Boolean(deps.broker) || Boolean(deps.upstreamPrompts) || Object.keys(userPrompts()).length > 0;
 	const server = new Server(
 		{ name: "plugboard", title: "Plugboard", version: pkg.version },
-		{ capabilities: { tools: {}, ...(hasPrompts ? { prompts: {} } : {}) }, instructions: serverInstructions(deps.config(), deps.catalog) },
+		{ capabilities: { tools: {}, ...(hasPrompts ? { prompts: {} } : {}) }, instructions: (deps.runner.syncRecipes(), serverInstructions(deps.config(), deps.catalog, deps.runner.selfTools)) },
 	);
 
 	// Prompts are slash commands in agents (Claude Code: /mcp__plugboard__<name>): Plugboard's own
@@ -390,9 +400,12 @@ async function callOne(deps: ServerDeps, args: Record<string, unknown>, options:
 		...(options.approver ? { approver: options.approver } : {}),
 		...(options.elicit ? { elicit: options.elicit } : {}),
 	});
+	// MCP's structuredContent is an object. Some servers send a list there (GitHub's list tools);
+	// passed on, it fails the whole reply in the client's SDK, so it is left out: content has it too.
+	const structured = result.structuredContent;
 	return {
 		content: agentContent(result.content) as never,
-		...(result.structuredContent !== undefined ? { structuredContent: result.structuredContent as never } : {}),
+		...(structured !== null && typeof structured === "object" && !Array.isArray(structured) ? { structuredContent: structured as never } : {}),
 		...(result.isError ? { isError: true } : {}),
 	};
 }

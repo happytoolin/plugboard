@@ -59,7 +59,7 @@ function setup(handlers: Record<string, Handler>, config: Record<string, unknown
 	const log = new ExecutionLog(db);
 	const runner = new CodeRunner({ catalog, pool, config: () => valid, log, shapes: new ShapeStore(db), improvements, usage });
 	const lookup = { exists: (id: string) => catalog.get(id) !== undefined, hash: (id: string) => catalog.get(id)?.hash };
-	return { runner, catalog, improvements, usage, log, sent, lookup, tool: (id: string) => catalog.get(id) as NonNullable<ReturnType<Catalog["get"]>> };
+	return { runner, catalog, config: valid, improvements, usage, log, sent, lookup, tool: (id: string) => catalog.get(id) as NonNullable<ReturnType<Catalog["get"]>> };
 }
 
 const textOf = (result: CallToolResult) => result.content.map((block) => (block.type === "text" ? block.text : "")).join("\n");
@@ -205,10 +205,12 @@ return issues.map((i) => ({ id: i.id, team: i.team, alert: alerts.find((a) => a.
 		await expect(improvements.propose({ kind: "recipe", name: "x", description: "d", code: "}; await tools.t__list_alerts({}); {" }, "agent", lookup)).rejects.toThrow("does not parse");
 		await expect(improvements.propose({ kind: "recipe", name: "Bad-Name", description: "d", code: "await tools.t__list_alerts({})" }, "agent", lookup)).rejects.toThrow("name must be");
 		expect(toolsUsed('tools.a__b(); tools["c__d"]({}); recipes.e(1)')).toEqual(["a__b", "c__d", "recipes__e"]);
+		// By server, as search declares them: tools.github.get_me() is github__get_me.
+		expect(toolsUsed('tools.github.get_me(); tools["microsoft_learn"].docs_search({}); tools.x["y"](); tools.a__b.then')).toEqual(["a__b", "github__get_me", "microsoft_learn__docs_search", "x__y"]);
 	});
 
 	it("runs an approved recipe in scripts and as a call, with its calls checked like any script's", async () => {
-		const { runner, improvements, lookup, sent, tool } = setup(handlers);
+		const { runner, catalog, config, improvements, lookup, sent, tool } = setup(handlers);
 		const recipe = await improvements.propose(
 			{ kind: "recipe", name: "issues_with_alerts", description: "A team's issues with their alert level.", params: { type: "object", properties: { team: { type: "string" } }, required: ["team"] }, code },
 			"agent",
@@ -218,6 +220,10 @@ return issues.map((i) => ({ id: i.id, team: i.team, alert: alerts.find((a) => a.
 		await improvements.approve(recipe.id, lookup);
 		const found = await runner.search("issues alerts", { client: "agent" });
 		expect(found).toContain("recipes__issues_with_alerts(team) [recipe]");
+		// A search within one server finds the recipes that call its tools too.
+		expect(await runner.search("issues alerts", { client: "agent", server: "t" })).toContain("recipes__issues_with_alerts(team) [recipe]");
+		const { serverInstructions } = await import("../src/server/mcp.ts");
+		expect(serverInstructions(config, catalog, false)).toContain("- recipes (1 tools): saved scripts the user approved, each calling several tools in one step: issues_with_alerts");
 		expect(runner.describe(["recipes__issues_with_alerts"])).toContain("await recipes.issues_with_alerts(args)");
 
 		const inScript = await runner.execute('const rows = await recipes.issues_with_alerts({ team: "ENG" }); return rows.length', { client: "agent" });

@@ -90,7 +90,8 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
 		text(`echo: ${params.arguments.text}`);
 	} else if (method === "tools/call" && params.name === "add") {
 		const sum = params.arguments.a + params.arguments.b;
-		reply({ content: [{ type: "text", text: String(sum) }], structuredContent: { sum } });
+		// a = -1: structuredContent as a list, as GitHub's server sends it (MCP wants an object).
+		reply({ content: [{ type: "text", text: String(sum) }], structuredContent: params.arguments.a === -1 ? [sum] : { sum } });
 	} else if (method === "tools/call" && params.name === "fail") {
 		reply({ content: [{ type: "text", text: "it failed" }], isError: true });
 	} else if (method === "tools/call" && params.name === "grow") {

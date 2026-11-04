@@ -1,3 +1,4 @@
+import { idPattern } from "../catalog/ids.ts";
 import { setPolicyDefault, setPolicyRule } from "../config/file.ts";
 import { decide } from "../policy/policy.ts";
 import { parseArgs, UsageError } from "./args.ts";
@@ -38,14 +39,16 @@ export async function policyCommand(ctx: Context, argv: string[]): Promise<numbe
 	}
 	if (action === "set") {
 		if (!pattern || !level || !["allow", "ask", "deny"].includes(level)) throw new UsageError(USAGE);
-		ctx.reloadConfig(await setPolicyRule(path, pattern, level));
+		ctx.reloadConfig(await setPolicyRule(path, idPattern(pattern), level));
 		emit(ctx, `${sym.ok()} ${c.bold(pattern)}  ${LEVEL[level] ? (LEVEL[level] as (t: string) => string)(level) : level}`, { pattern, level });
 		return 0;
 	}
 	if (action === "rm" || action === "remove") {
 		if (!pattern) throw new UsageError(USAGE);
-		if (!(pattern in config.policy.rules)) throw new UsageError(`No rule "${pattern}"`);
-		ctx.reloadConfig(await setPolicyRule(path, pattern, undefined));
+		if (!(idPattern(pattern) in config.policy.rules)) throw new UsageError(`No rule "${pattern}"`);
+		// The file may hold it as written (a server's name) or as an id pattern.
+		if (pattern !== idPattern(pattern)) await setPolicyRule(path, pattern, undefined);
+		ctx.reloadConfig(await setPolicyRule(path, idPattern(pattern), undefined));
 		emit(ctx, `${sym.ok()} Removed rule ${c.bold(pattern)}.`, { removed: pattern });
 		return 0;
 	}

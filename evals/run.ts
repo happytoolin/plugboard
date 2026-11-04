@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { TASKS as OWN_TASKS, type Task } from "./tasks.ts";
 import { TASKS as POPULAR_TASKS } from "./tasks-popular.ts";
+import { TASKS as USE_TASKS } from "./tasks-use.ts";
 
 const enc = getEncoding("o200k_base");
 const tok = (s: string) => enc.encode(s).length;
@@ -25,8 +26,10 @@ const opts = (name: string) => argv.flatMap((a, i) => (a === `--${name}` ? [argv
 
 const ROOT = "/tmp/pb-eval";
 // --taskset popular: GitHub and docs servers, in the eval-only Plugboard at /tmp/pb-eval/iso.
-const POPULAR = opt("taskset") === "popular";
-const TASKS = POPULAR ? POPULAR_TASKS : OWN_TASKS;
+// --taskset use: the same Plugboard, with and without approved improvements (tasks-use.ts).
+const TASKSET = opt("taskset", "own") as string;
+const POPULAR = TASKSET === "popular" || TASKSET === "use";
+const TASKS = TASKSET === "use" ? USE_TASKS : POPULAR ? POPULAR_TASKS : OWN_TASKS;
 const PLUG_ENV: Record<string, string> = POPULAR ? { PLUG_HOME: `${ROOT}/iso/home`, PLUG_CONFIG: join(import.meta.dir, "popular.config.jsonc"), PLUG_KEYCHAIN_SERVICE: "dev.plugboard.eval" } : {};
 /** The same servers connected directly, for `native-*` variants (Claude Code's mcp-config form). */
 const NATIVE_CONFIG = opt("native-config", join(import.meta.dir, "popular.native.json")) as string;
@@ -36,10 +39,9 @@ const tokenEnv = (): Record<string, string> => ({ GITHUB_TOKEN: Bun.spawnSync(["
 const MAIN_SRC = join(import.meta.dir, "..", "daemon", "src");
 const BUN = Bun.which("bun") as string;
 const out = opt("out", join(ROOT, "results", new Date().toISOString().replace(/[:.]/g, "-"))) as string;
-mkdirSync(out, { recursive: true });
 mkdirSync(join(ROOT, "cwd"), { recursive: true });
 
-async function sh(cmd: string[], options: { cwd?: string; env?: Record<string, string>; stdin?: string; timeoutMs?: number } = {}) {
+export async function sh(cmd: string[], options: { cwd?: string; env?: Record<string, string>; stdin?: string; timeoutMs?: number } = {}) {
 	const proc = Bun.spawn(cmd, { cwd: options.cwd, env: { ...process.env, ...options.env }, stdin: options.stdin ? new TextEncoder().encode(options.stdin) : "ignore", stdout: "pipe", stderr: "pipe" });
 	const timer = setTimeout(() => proc.kill(), options.timeoutMs ?? 600_000);
 	const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
@@ -48,7 +50,7 @@ async function sh(cmd: string[], options: { cwd?: string; env?: Record<string, s
 }
 
 // ---- ground truth ----
-const truthFile = join(ROOT, POPULAR ? "truth-popular.json" : "truth.json");
+const truthFile = join(ROOT, TASKSET === "use" ? "truth-use.json" : POPULAR ? "truth-popular.json" : "truth.json");
 async function refreshTruth(): Promise<Record<string, unknown>> {
 	const truth: Record<string, unknown> = {};
 	await Promise.all(
@@ -75,14 +77,14 @@ async function refreshTruth(): Promise<Record<string, unknown>> {
 }
 
 // ---- harnesses ----
-interface Call {
+export interface Call {
 	tool: string;
 	argTokens: number;
 	resultTokens: number;
 	error: boolean;
 	inner?: string; // for search/describe/call: what it asked for
 }
-interface RunResult {
+export interface RunResult {
 	harness: string;
 	variant: string;
 	task: string;
@@ -102,17 +104,26 @@ interface RunResult {
 
 const PLUG_TOOLS = ["search", "describe", "execute", "call"];
 
-function mcpServer(src: string) {
-	return { command: BUN, args: [join(src, "main.ts"), "mcp", "--standalone"], ...(Object.keys(PLUG_ENV).length ? { env: PLUG_ENV } : {}) };
+/** How an agent starts Plugboard: `plug mcp` from a source tree, standalone unless it should reach a daemon. */
+export interface PlugServer {
+	command: string;
+	args: string[];
+	env?: Record<string, string>;
+}
+
+export function mcpServer(src: string, env: Record<string, string> = PLUG_ENV, standalone = true): PlugServer {
+	return { command: BUN, args: [join(src, "main.ts"), "mcp", ...(standalone ? ["--standalone"] : [])], ...(Object.keys(env).length ? { env } : {}) };
 }
 
 /** A variant is a daemon source tree, or `native-all` / `native-search` / `native-codemode`: the servers connected directly. */
 const isNative = (src: string) => src.startsWith("native");
 
-async function runClaude(task: Task, variant: string, src: string, model: string, file: string): Promise<Omit<RunResult, "ok" | "harness" | "variant" | "task" | "rep">> {
-	const config = join(ROOT, `mcp-${variant}.json`);
+export type Run = Omit<RunResult, "ok" | "harness" | "variant" | "task" | "rep">;
+
+export async function runClaude(task: Pick<Task, "prompt">, variant: string, src: string, model: string, file: string, server = mcpServer(src)): Promise<Run> {
+	const config = `${file}.mcp.json`;
 	const native = isNative(src);
-	writeFileSync(config, native ? readFileSync(NATIVE_CONFIG) : JSON.stringify({ mcpServers: { plugboard: mcpServer(src) } }));
+	writeFileSync(config, native ? readFileSync(NATIVE_CONFIG) : JSON.stringify({ mcpServers: { plugboard: server } }));
 	const started = Date.now();
 	const r = await sh(
 		[
@@ -187,8 +198,8 @@ async function runClaude(task: Task, variant: string, src: string, model: string
 }
 
 /** Pi reads its agent dir from PI_CODING_AGENT_DIR: one per variant and exposure, sharing the user's sign-ins. */
-function piAgentDir(variant: string, src: string, exposure: string): string {
-	const dir = join(ROOT, `pi-${variant}-${exposure}`);
+function piAgentDir(variant: string, src: string, exposure: string, server = mcpServer(src), dirName = `pi-${variant}-${exposure}`): string {
+	const dir = join(ROOT, dirName);
 	mkdirSync(dir, { recursive: true });
 	const home = join(homedir(), ".pi", "agent");
 	if (!existsSync(join(dir, "auth.json"))) symlinkSync(join(home, "auth.json"), join(dir, "auth.json"));
@@ -196,13 +207,13 @@ function piAgentDir(variant: string, src: string, exposure: string): string {
 	// native-codemode, native-direct, native-deferred: the servers themselves, with Pi's exposure of that name.
 	const servers = isNative(src)
 		? Object.fromEntries(Object.entries(nativeServers()).map(([name, { type: _type, ...server }]) => [name, { ...server, ...(src === "native-codemode" ? {} : { exposure: src.slice("native-".length) }) }]))
-		: { plugboard: { ...mcpServer(src), ...(exposure === "codemode" ? {} : { exposure }) } };
+		: { plugboard: { ...server, ...(exposure === "codemode" ? {} : { exposure }) } };
 	writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: servers }));
 	return dir;
 }
 
-async function runPi(task: Task, variant: string, src: string, model: string | undefined, exposure: string, file: string): Promise<Omit<RunResult, "ok" | "harness" | "variant" | "task" | "rep">> {
-	const dir = piAgentDir(variant, src, exposure);
+export async function runPi(task: Pick<Task, "prompt">, variant: string, src: string, model: string | undefined, exposure: string, file: string, server?: PlugServer, dirName?: string): Promise<Run> {
+	const dir = piAgentDir(variant, src, exposure, server, dirName);
 	const started = Date.now();
 	// No built-in tools: only Plugboard (pi's codemode tool, or the four tools directly).
 	const r = await sh(["pi", "-p", "--mode", "json", "--no-session", "--no-context-files", "--no-skills", "--no-builtin-tools", ...(model ? ["--model", model] : []), task.prompt], { cwd: join(ROOT, "cwd"), env: { PI_CODING_AGENT_DIR: dir, ...(isNative(src) ? tokenEnv() : {}) } });
@@ -258,7 +269,7 @@ function codexIsolation(): string[] {
 const toml = (value: unknown): string => (typeof value === "string" ? JSON.stringify(value) : Array.isArray(value) ? `[${value.map(toml).join(",")}]` : `{${Object.entries(value as object).map(([k, v]) => `${JSON.stringify(k)}=${toml(v)}`).join(",")}}`);
 
 /** The servers for Codex as -c flags: Plugboard, or (native) the remote servers themselves. */
-function codexServers(src: string): string[] {
+function codexServers(src: string, server = mcpServer(src)): string[] {
 	const servers: Record<string, Record<string, unknown>> = isNative(src)
 		? Object.fromEntries(
 				Object.entries(nativeServers()).map(([name, { url, headers = {} }]) => {
@@ -266,14 +277,14 @@ function codexServers(src: string): string[] {
 					return [name, { url, ...(auth ? { bearer_token_env_var: "GITHUB_TOKEN" } : {}), ...(Object.keys(rest).length ? { http_headers: rest } : {}) }];
 				}),
 			)
-		: { plugboard: mcpServer(src) };
+		: { plugboard: server };
 	return Object.entries(servers).flatMap(([name, server]) => Object.entries(server).flatMap(([key, value]) => ["-c", `mcp_servers.${name.replaceAll("-", "_")}.${key}=${toml(value)}`]));
 }
 
 /** Codex keeps its shell (it has no switch for it), so both of its modes get the same hint to use MCP. */
-async function runCodex(task: Task, variant: string, src: string, model: string, file: string): Promise<Omit<RunResult, "ok" | "harness" | "variant" | "task" | "rep">> {
+export async function runCodex(task: Pick<Task, "prompt">, variant: string, src: string, model: string, file: string, server?: PlugServer): Promise<Run> {
 	const started = Date.now();
-	const r = await sh(["codex", "exec", "--json", "--skip-git-repo-check", "-s", "read-only", "-m", model, "-c", "model_reasoning_effort=low", ...codexIsolation(), ...codexServers(src), `${task.prompt}\n\n(The local workspace is empty: answer with the MCP tools connected to you.)`], {
+	const r = await sh(["codex", "exec", "--json", "--skip-git-repo-check", "-s", "read-only", "-m", model, "-c", "model_reasoning_effort=low", ...codexIsolation(), ...codexServers(src, server), `${task.prompt}\n\n(The local workspace is empty: answer with the MCP tools connected to you.)`], {
 		cwd: join(ROOT, "cwd"),
 		...(isNative(src) ? { env: tokenEnv() } : {}),
 	});
@@ -303,7 +314,7 @@ async function runCodex(task: Task, variant: string, src: string, model: string,
 	return { answer, turns: calls.length + 1, inputTokens: input, freshInput: input - cached, cacheRead: cached, outputTokens: output, costUsd: 0, wallMs: Date.now() - started, calls, ...(r.code !== 0 ? { error: r.stderr.slice(0, 500) } : {}) };
 }
 
-function summarizeArgs(name: string, input: any): string {
+export function summarizeArgs(name: string, input: any): string {
 	const n = String(name).replace(/^mcp__plugboard__/, "");
 	if (n === "search") return `q=${JSON.stringify(input?.query ?? "")}${input?.server ? ` s=${input.server}` : ""}`;
 	if (n === "describe") return (input?.tools ?? []).join(",");
@@ -313,7 +324,7 @@ function summarizeArgs(name: string, input: any): string {
 }
 
 // ---- main ----
-async function pool<T>(items: (() => Promise<T>)[], n: number): Promise<T[]> {
+export async function pool<T>(items: (() => Promise<T>)[], n: number): Promise<T[]> {
 	const results: T[] = [];
 	let next = 0;
 	await Promise.all(
@@ -327,6 +338,10 @@ async function pool<T>(items: (() => Promise<T>)[], n: number): Promise<T[]> {
 	return results;
 }
 
+if (import.meta.main) await main();
+
+async function main() {
+mkdirSync(out, { recursive: true });
 if (argv.includes("--truth")) {
 	console.log(JSON.stringify(await refreshTruth(), null, 2));
 	process.exit(0);
@@ -345,15 +360,18 @@ const truth: Record<string, unknown> = existsSync(truthFile) && !argv.includes("
 // Variants interleave (task, rep, then variant), so live data drifting during a batch hits all of them alike.
 const jobs = tasks.flatMap((task) =>
 	Array.from({ length: reps }, (_, rep) =>
-		variants.map(([variant, src]) => async (): Promise<RunResult> => {
+		variants.map(([variant, spec]) => async (): Promise<RunResult> => {
+			// src@dir: the tree, serving the Plugboard in dir (its config.jsonc, improvements.json, and home).
+			const [src, plugDir] = spec.split("@") as [string, string | undefined];
+			const server = plugDir ? mcpServer(src, { PLUG_HOME: join(plugDir, "home"), PLUG_CONFIG: join(plugDir, "config.jsonc"), PLUG_KEYCHAIN_SERVICE: "dev.plugboard.eval" }) : undefined;
 			const label = `${harness}${harness === "pi" ? `-${exposure}` : ""}-${variant}-${task.id}-${rep}`;
 			const file = join(out, `${label}.jsonl`);
 			const r =
 				harness === "pi"
-					? await runPi(task, variant, src, model, exposure, file)
+					? await runPi(task, variant, src, model, exposure, file, server)
 					: harness === "codex"
-						? await runCodex(task, variant, src, model ?? "gpt-6-luna", file)
-						: await runClaude(task, variant, src, model ?? "sonnet", file);
+						? await runCodex(task, variant, src, model ?? "gpt-6-luna", file, server)
+						: await runClaude(task, variant, src, model ?? "sonnet", file, server);
 			const ok = (() => {
 				try {
 					return task.check(r.answer, truth[task.id]);
@@ -372,3 +390,4 @@ const jobs = tasks.flatMap((task) =>
 const results = await pool(jobs, parallel);
 writeFileSync(join(out, "results.json"), JSON.stringify(results, null, 2));
 console.log(`\nwrote ${join(out, "results.json")}`);
+}

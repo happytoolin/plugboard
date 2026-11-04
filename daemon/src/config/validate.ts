@@ -1,3 +1,4 @@
+import { idPattern } from "../catalog/ids.ts";
 import { parseLimit, slowRegex } from "../policy/tool-settings.ts";
 import { type AgentChanges, type ArgRule, DEFAULTS, EVENT_NAMES, type EventName, type UserPrompt, type PlugConfig, type PolicyLevel, type ServerConfig, type ToolSettings } from "./types.ts";
 
@@ -174,7 +175,7 @@ export function validateConfig(raw: unknown): ValidationResult {
 	if (policy.rules !== undefined && !isRecord(policy.rules)) errors.push("policy.rules must map tool patterns to levels");
 	for (const [pattern, level] of Object.entries(isRecord(policy.rules) ? policy.rules : {})) {
 		if (!LEVELS.includes(String(level))) errors.push(`policy.rules["${pattern}"] must be "allow", "ask", or "deny"`);
-		else rules[pattern] = level as PolicyLevel;
+		else rules[idPattern(pattern)] = level as PolicyLevel;
 	}
 
 	const toolkits = validateToolkits(root.toolkits, errors);
@@ -263,10 +264,11 @@ export function validateTools(raw: unknown, at: string, errors: string[], warnin
 		errors.push(`${at} must map tool id patterns to settings`);
 		return tools;
 	}
-	for (const [pattern, entry] of Object.entries(raw)) {
-		const where = `${at}["${pattern}"]`;
-		if (!/^[A-Za-z0-9_$*]+$/.test(pattern)) {
-			errors.push(`${where}: a tool id or pattern uses letters, digits, "_", and "*"`);
+	for (const [written, entry] of Object.entries(raw)) {
+		const where = `${at}["${written}"]`;
+		const pattern = idPattern(written);
+		if (!pattern) {
+			errors.push(`${where}: a tool id or pattern, e.g. "github__*"`);
 			continue;
 		}
 		if (!isRecord(entry)) {
@@ -352,8 +354,8 @@ function validateToolkits(raw: unknown, errors: string[]): Record<string, string
 	}
 	for (const [name, patterns] of Object.entries(raw)) {
 		if (!NAME.test(name)) errors.push(`Toolkit name "${name}" must start with a letter and use letters, digits, "-" and "_"`);
-		else if (!Array.isArray(patterns) || !patterns.every((p) => typeof p === "string" && /^[A-Za-z0-9_$*]+$/.test(p))) errors.push(`toolkits.${name} must be a list of tool ids or patterns with *`);
-		else toolkits[name] = patterns as string[];
+		else if (!Array.isArray(patterns) || !patterns.every((p) => typeof p === "string" && idPattern(p))) errors.push(`toolkits.${name} must be a list of tool ids or patterns with *`);
+		else toolkits[name] = (patterns as string[]).map(idPattern);
 	}
 	return toolkits;
 }

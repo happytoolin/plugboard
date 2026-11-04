@@ -22,6 +22,14 @@ function shortName(server: string, toolName: string): string {
 	return rest.length > 0 ? rest : toolName;
 }
 
+/**
+ * A tool id pattern written the way ids are built, so a server's own name works in it:
+ * `microsoft-learn__*` becomes `microsoft_learn__*`, which matches `microsoft_learn__docs_search`.
+ */
+export function idPattern(pattern: string): string {
+	return pattern.trim().replace(/[^A-Za-z0-9_$*]/g, "_");
+}
+
 /** `${server}__${short}`, with `_2`, `_3`, … appended until it is not in `taken`. */
 export function toolId(server: string, toolName: string, taken: ReadonlySet<string>): string {
 	const base = `${identifier(server)}__${identifier(shortName(server, toolName))}`;
