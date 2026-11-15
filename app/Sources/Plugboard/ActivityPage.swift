@@ -496,6 +496,7 @@ struct RunInspector: View {
 					CodeBlock(text: run.kind == "call" ? PrettyJSON.call(run.code) : run.code, language: .javascript)
 				}
 				if let output = run.outputPreview, !output.isEmpty {
+					if let gist = PrettyJSON.gist(output) { ReplyGist(text: gist) }
 					Collapsible("Output", detail: plural(output.count, "character")) {
 						CodeBlock(text: PrettyJSON.readable(output))
 					}

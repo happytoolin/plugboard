@@ -420,6 +420,7 @@ struct SpanInspector: View {
 			}
 			if let result {
 				Text("Result").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+				if let gist = PrettyJSON.gist(result) { ReplyGist(text: gist) }
 				CodeBlock(text: PrettyJSON.readable(result), maxHeight: 260)
 			}
 			DisclosureGroup(isExpanded: $details) {
@@ -488,5 +489,21 @@ private struct OfferedWidth: Layout {
 
 	func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
 		subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+	}
+}
+
+/// A reply's own words about what happened (`PrettyJSON.gist`), above the reply. Plain, not red: the
+/// server said it, and only its `isError` says whether the call failed.
+struct ReplyGist: View {
+	let text: String
+
+	var body: some View {
+		Label {
+			Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+		} icon: {
+			Image(systemName: "quote.bubble").foregroundStyle(.secondary)
+		}
+		.font(.callout)
+		.help("What the reply itself says")
 	}
 }

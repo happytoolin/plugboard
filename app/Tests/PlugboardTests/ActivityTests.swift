@@ -100,4 +100,19 @@ struct ActivityTests {
 		#expect(tree.depth == 50_000)
 		#expect(tree.allNodes.first { $0.span.id == "d0" }?.selfTime == 2)
 	}
+
+	@Test func `JSON inside a string is unpacked, and a reply's own words are its gist`() {
+		// ClickHouse's reply: not isError, its error in a message, with the HTTP body as escaped JSON.
+		func json(_ value: Any) -> String { String(decoding: try! JSONSerialization.data(withJSONObject: value), as: UTF8.self) }
+		let body = json(["requestId": "r1", "error": "FORBIDDEN: Service does not allow MCP calls", "status": 403])
+		let text = json(["result": ["message": "Failed to retrieve service details: HTTP 403: \(body)", "status": "error"]])
+		let reply = json([["type": "text", "text": text]])
+		#expect(PrettyJSON.gist(reply) == "Failed to retrieve service details: HTTP 403: FORBIDDEN: Service does not allow MCP calls")
+		#expect(PrettyJSON.gist(#"{"error":{"code":5,"message":"Not found"}}"#) == "Not found")
+		#expect(PrettyJSON.gist(#"{"rows":[1,2]}"#) == nil)
+		#expect(PrettyJSON.gist("plain text") == nil)
+		#expect(PrettyJSON.gist(#"[{"message":"a"},{"message":"b"}]"#) == nil)
+		// A string that is wholly JSON is indented with the rest; words around JSON stay as they are.
+		#expect(PrettyJSON.format(#"{"body":"{\"a\":1}","note":"x {\"b\":2}"}"#) == "{\n  \"body\" : {\n    \"a\" : 1\n  },\n  \"note\" : \"x {\\\"b\\\":2}\"\n}")
+	}
 }
