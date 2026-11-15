@@ -1,414 +1,109 @@
 # Plugboard
 
-One local hub for all your MCP servers. Connect each server once, and every agent
-(Claude Code, Cursor, Codex, Pi, Claude Desktop) gets one endpoint with Pi-style
-code mode. Includes a small CLI (`plug`) and a native Mac app.
+**One home for all your MCP servers, on your Mac.** Connect GitHub, Datadog, ClickHouse, Linear,
+and the rest once. Every agent you use (Claude Code, Codex, Cursor, Pi, Claude Desktop) gets them
+all through one connection, writes small scripts instead of dozens of tool calls, and asks you
+before anything risky.
 
-Status: early. See [PLAN.md](PLAN.md) for the design and milestones.
+![Plugboard's Overview: tokens saved, runs, the servers used most, and what needs you](docs/screenshots/overview.png)
 
-## Layout
+## Why
 
-- `daemon/`: the `plug` daemon and CLI (TypeScript, Bun, compiled to one binary).
-- `app/`: the Mac app (SwiftUI, a Swift package wrapped into Plugboard.app by `build.sh`).
-- `packages/`: forked libraries (the pi-mcp fork lands here in M1).
-- `spikes/`: throwaway experiments and their findings.
+- **Connect once.** Sign in to each server once, in Plugboard. Every agent shares it: no copying
+  URLs and keys into five config files.
+- **Agents spend fewer tokens.** Instead of loading hundreds of tool definitions, agents see four
+  tools: search, describe, call, and execute. They write a short script that calls your servers and
+  returns only what matters, so a 100 KB log search reaches the agent as a few lines.
+- **You stay in charge.** Mark a server read-only, ask before a tool runs, or block it. Risky calls
+  wait for your answer in the agent's window or in Plugboard.
+- **See what happened.** Every run, every call, what was sent and what came back, in plain words.
 
-## Install (macOS)
+## What it looks like
+
+**Activity** shows each run as steps: the calls in order, what was sent, the reply's own message,
+and how many tokens the run saved.
+
+![A run in Activity: five calls across Datadog, Sentry, GitHub, and Linear](docs/screenshots/activity.png)
+
+**Approvals** come to you, with the agent's arguments and the script that made the call. The first
+answer wins, here or in the agent's own window.
+
+<p align="center"><img src="docs/screenshots/approval.png" width="480" alt="An approval: Claude Code wants to merge a pull request on GitHub"></p>
+
+**Servers** are added by URL, command, or import from the agents you already use, each with its
+own sign-in, status, and tools you can turn off or set to ask first.
+
+![Servers: GitHub, Datadog, ClickHouse, Linear, Supabase, Sentry, PostHog, and Notion needing a sign-in](docs/screenshots/servers.png)
+
+![A server's page: its URL, accounts, and each tool with its policy](docs/screenshots/server.png)
+
+## Install
+
+Plugboard runs on macOS 15 or later. It is a small daemon with a CLI (`plug`) and a Mac app.
 
 ```sh
 bun install
-cd daemon && bun run install-local   # builds, installs ~/.local/bin/plug, restarts the daemon if installed
-plug daemon install                  # run the daemon at login (launchd)
-plug add linear https://mcp.linear.app/mcp --auth oauth
-plug auth linear                     # sign in in the browser
-plug connect claude-code             # or: codex, cursor, pi, claude-desktop
-plug import                          # list servers already set up in other clients; plug import --all adds them
+cd daemon && bun run install-local   # builds and installs ~/.local/bin/plug
+plug daemon install                  # start Plugboard at login
+app/build.sh --install               # the Mac app, in ~/Applications
 ```
 
-Find servers in the official MCP Registry with `plug discover [query]`, and add one with `plug discover add <registry name>`. Plugboard keeps the popular list for a day and each search for an hour, and shows the last copy while the registry can't be reached; `--refresh` asks again.
+Or download the latest release: `plug-X.Y.Z-macos-universal.tar.gz` for the CLI and
+`Plugboard-X.Y.Z.zip` for the app (see [the reference](docs/reference.md#install-a-release)).
 
-`install-local` replaces the binary by renaming a new file over it. Copying onto the installed
-binary in place makes macOS kill every later run of it (its code signature is cached per file).
-
-### Install a release
-
-Each release on GitHub has `plug-X.Y.Z-macos-universal.tar.gz` (the CLI, for Apple silicon and
-Intel), `Plugboard-X.Y.Z.zip` (the app), and `SHA256SUMS`.
+## Get started
 
 ```sh
-mkdir -p ~/.local/bin && tar -xzf plug-*-macos-universal.tar.gz -C ~/.local/bin
-unzip -q Plugboard-*.zip -d ~/Applications
+plug add github https://api.githubcopilot.com/mcp/ --auth oauth
+plug auth github                    # sign in, in your browser
+plug discover datadog               # find servers in the official MCP Registry
+plug import                         # list servers your agents already set up; --all moves them in
+plug connect claude-code            # or codex, cursor, pi, claude-desktop
 ```
 
-Releases are signed ad hoc until a Developer ID certificate is set up, so macOS blocks them the
-first time. Allow them once with `xattr -d com.apple.quarantine ~/.local/bin/plug` and
-`xattr -dr com.apple.quarantine ~/Applications/Plugboard.app` (or open the app with Control-click,
-Open).
+Everything here is also in the app: **Servers → Add**, **Import**, and **Agents → Connect**.
 
-### Release a version
+## How agents use it
 
-```sh
-scripts/release.sh 0.2.0   # sets the version, commits, tags v0.2.0, pushes
-```
-
-The tag starts `.github/workflows/release.yml`: it runs the tests (`ci.yml`), builds both, and
-publishes the release. Run the workflow by hand (`gh workflow run release.yml`) to build without
-publishing; the files are kept as the run's artifact. With the `MACOS_CERTIFICATE`,
-`MACOS_CERTIFICATE_PASSWORD`, and `MACOS_SIGN_IDENTITY` secrets it signs with a Developer ID, and
-with `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD` too it notarizes (see the comment at the
-top of the workflow).
-
-## Mac app
-
-```sh
-app/build.sh --install   # builds, signs ad hoc, installs ~/Applications/Plugboard.app, opens it
-```
-
-`--universal` builds for Apple silicon and Intel in one binary, as releases do.
-
-The icon (`app/AppIcon.icon`) opens in Icon Composer. Building it needs Xcode's `actool`.
-
-- **Overview:** the first page. What needs you (requests waiting, servers that need a sign-in or a
-  secret), then the last 24 hours in four cards: runs, failed calls, the slowest tool, and agents.
-  A card opens Activity showing what it counts.
-- **Servers:** each with its own icon, status, and a Sign In or Set Secret button; add a server
-  by URL, command, or pasted JSON; import the ones your agents already use.
-- **Activity:** filters by agent, server, or failures, and a timeline grouped by day and agent session, with
-  runs that repeat the same calls folded together. A run opens beside the list with its trace, after
-  Datadog's and Jaeger's trace views:
-  - three views: a waterfall (spans as a tree with bars on one time axis, the critical path drawn
-    on them), a flame graph, and a span list grouped by operation with each one's share of the time;
-  - each service's share of the time (a click picks out its spans), and the errors (a click picks
-    out the failed spans);
-  - a minimap to drag across and zoom in, and Zoom to Span on any span;
-  - a span opens to tabs: overview (timing, self time, critical path, status, arguments, result),
-    attributes, and events.
-
-  Plumbing shows the agent bridge and the requests around the run; Find dims the spans that don't
-  match. Then its script and output. Up and Down move through runs; Escape
-  closes one.
-- **Agents:** connect Claude Code, Codex, Cursor, Pi, or Claude Desktop with one button.
-- **Menu bar:** every server with its icon and status. Settings (⌘,) has **Show in Dock**: turn
-  it off and Plugboard lives in the menu bar only.
-
-## Safety review
-
-Every server gets a review of its tools, with no AI involved: what the server's labels say
-(reads only, changes data, can delete, no label), and what labels miss:
-
-- tools that run any code, SQL, or command, or make any API request, whatever their label;
-- tools whose names suggest they reveal or change secrets;
-- labels that disagree with the tool's name.
-
-`plug add` prints a one-line review once the tools load. `plug review [server]` shows the
-details and suggestions, and `plug review <server> --apply` applies them. Suggestions only
-make things stricter (ask before a tool runs), and never touch a tool you set a rule for. In
-the app, each server's page has a **Safety review** section with an Apply button per suggestion,
-and adding a server opens its page.
-
-## Tool settings
-
-Settings for the tools matching an id pattern, in the config or with `plug set`:
-
-```sh
-plug set linear__save_issue defaults '{"team": "ENG"}'
-plug set linear__save_issue rules '[{"if": {"team": {"not": "ENG"}}, "then": "deny", "reason": "ENG only"}]'
-plug set "supabase__*" mask '["email", "user.phone", "/sk-[A-Za-z0-9]+/"]'
-plug set "slack__send_*" limit 20/h
-plug set vercel__get_runtime_logs description "Logs of one deployment. Pass the deployment id, not the URL."
-plug settings
-```
-
-- **defaults** are filled in when a call leaves them out, and shown to agents as defaults.
-- **rules** look at the arguments: a value, or `in`, `notIn`, `not`, `matches`, `contains`, `missing`.
-  The first rule that matches decides, and rules only tighten (they can't allow what the policy asks
-  or blocks).
-- **mask** hides a key anywhere, a path, or text matching `/regex/`, as the result arrives, so neither
-  scripts, the model, nor traces see it.
-- **limit** caps calls per second, minute, hour, or day. **description** replaces what agents read.
-
-**Hooks** are a few lines of JavaScript run around each call, in a sandbox with no network or files:
-
-```sh
-plug set linear__save_issue before 'if (!args.labels) args.labels = ["from-agent"]; return args'
-plug set "slack__send_*" before 'if (/#general/.test(args.channel)) block("Not in #general"); return args'
-plug set vercel__list_deployments after 'return result.deployments.slice(0, 10)'
-plug set linear__save_issue before @hooks/linear.js
-```
-
-`before` gets `args` and returns new ones (or nothing to keep them), or calls `block("why")`. `after`
-gets `result` and `args` and returns a new result. They run inside scripts too, rules and masks still
-apply after them, and an agent changing a hook always asks you first.
-
-**New arguments** (`params`) add arguments the server doesn't have. Agents see them on the tool; a
-before hook turns them into the server's own; Plugboard drops them before the call, so the server
-never sees them. Argument rules and after hooks see them too.
-
-```sh
-plug set datadog__search_logs params '{"hours": {"type": "integer", "description": "How many hours back", "required": true}}'
-plug set datadog__search_logs before 'args.from = new Date(Date.now() - args.hours * 3600000).toISOString(); return args'
-```
-
-They're checked as given (required, type, `enum`), and the server's own argument of the same name
-wins. An agent adding or changing one asks you first; removing one doesn't.
-
-## Toolkits, prompts, and event commands
-
-- **Toolkits** group tools across servers: `plug toolkit set oncall "datadog__*" vercel__get_runtime_logs`.
-  Agents list one with `search({ query: "", server: "oncall" })`.
-- **Your own prompts** show in agents as slash commands (`/mcp__plugboard__triage` in Claude Code):
-  `plug prompt set triage '{"text": "Look at {{service}}\'s errors in the last hour.", "arguments": [{"name": "service", "required": true}]}'`.
-- **Event commands** run when an approval is waiting, a server goes down or comes back, or an agent
-  proposes something, then `plug event test approval.waiting` tries it:
-
-  ```sh
-  plug event set approval.waiting 'osascript -e "on run argv" -e "display notification (item 1 of argv) with title \"Plugboard\"" -e "end run" "$PLUG_MESSAGE"'
-  ```
-
-  The command gets the event as JSON on stdin, and `$PLUG_EVENT`, `$PLUG_SERVER`, `$PLUG_TOOL`,
-  `$PLUG_CLIENT`, `$PLUG_MESSAGE`. Treat those as untrusted text (an agent's name, a server's error):
-  pass them as arguments, never paste them into script source. Only you set these.
-
-## Agents can configure Plugboard
-
-Agents change Plugboard's settings with its own tools: servers, tools, policies, tool settings
-(`plugboard__set_tool_settings`), toolkits, prompts, and proposals. A tool's description is yours:
-agents propose a note instead. Event commands are the exception: they run shell commands, so only you set them. Changes
-that only tighten happen at once. Anything that loosens (turning on, allowing, a new default, a
-dropped rule or mask, a raised limit, a new argument) asks you first, showing the agent's
-reason.
-
-Once things are set up, lock them: in the app, **Settings → Agents → Changes by agents**:
-
-- **Tightening at once, loosening asks** (the default).
-- **Ask me for every change.**
-- **Locked:** agents can read settings but not change them, and the tools that change things are
-  hidden from them.
-
-Only the app changes this; there is no CLI command, so an agent can't unlock it by running one. Making
-it looser asks for Touch ID or your password. It covers what agents do through Plugboard; an agent
-with an unrestricted shell can still edit files as you, which its own sandbox or permissions should
-prevent.
-
-## Connecting agents
-
-`plug connect <client>` adds Plugboard to Claude Code, Codex, Cursor, Pi, or Claude Desktop as the
-stdio command `plug mcp`. Claude Desktop reads its settings only when it starts: if it was
-already open, `plug connect` says "restart to load", and `plug connect claude-desktop --restart`
-(or the Restart button in the app) quits and reopens it. Pi gets Plugboard's four tools directly
-(`"exposure": "direct"`): inside Pi's own code mode, agents nested one script in another and, in
-evals, took twice the turns and nearly three times the tokens.
-
-Clients that connect by URL use the daemon directly. `plug connect --url` prints:
-
-- the URL, `http://127.0.0.1:<port>/mcp`, with the header `Authorization: Bearer <key>`;
-- for clients that only take a URL, `http://127.0.0.1:<port>/mcp/<key>`.
-
-The port is picked at random (30000–49151) the first time Plugboard runs and saved as `"port"`
-in the config. Change it there if you need a specific one. Agents connected with `plug connect`
-follow the change on their own; a URL you pasted somewhere needs pasting again.
-
-The key is the token in `~/Library/Application Support/Plugboard/token`. Treat it like a
-password. It never appears in traces: those record the path as `/mcp/{token}`. Only this Mac can
-reach the daemon, so Claude's custom connectors (which connect from the internet) can't use it.
-
-## Agents managing Plugboard
-
-Agents get Plugboard's own tools, found with search like any other: `plugboard__list_servers`,
-`review_server`, `search_registry`, `add_server`, `change_server`, `change_tool`,
-`remove_server`, and `sign_in`. What decides is the direction of the change:
-
-- Reading, and changes that only tighten (turn off, read-only, ask, block), run at once.
-- Adding or removing a server, and anything that loosens (turn on, writable, allow, a new note),
-  asks you in the approval panel every time, with no "Always Allow". The panel says where a new
-  server connects or which program it runs, and shows the agent's reason marked as its claim.
-- Secret values never pass through an agent: it uses `${secret:NAME}` and asks you to set it.
-
-In Claude Code, `/mcp__plugboard__review <server>` asks the agent for a second opinion on a
-server's tools: it reads the review and the tool descriptions, tightens what should ask, and
-asks you before loosening anything.
-
-## Scripts
-
-Agents write scripts against your servers as if each were a library:
+Agents find tools with search, then write a script against your servers as if each were a library:
 
 ```js
-const [issues, monitors] = await Promise.all([
-  tools.linear.list_issues({ team: "ENG", state: "open" }),
-  tools.datadog.list_monitors({ status: "alert" }),
+const [errors, issues] = await Promise.all([
+  tools.datadog.search_datadog_logs({ query: "service:checkout status:error", from: "now-1h" }),
+  tools.sentry.search_issues({ organizationSlug: "acme", query: "is:unresolved checkout" }),
 ]);
-return issues.filter((issue) => monitors.some((m) => m.name.includes(issue.identifier)));
+const pr = await tools.github.get_pull_request({ owner: "acme", repo: "storefront", pullNumber: 482 });
+return { errors: errors.length, topIssue: issues[0].title, suspect: pr.title };
 ```
 
-- `tools.<server>.<tool>(args)`, or the flat id `tools.linear__list_issues(args)`. A misspelled
-  tool gets "did you mean" within its server.
-- Arguments are checked against the tool's schema before the call is sent: a missing or misspelled
-  argument, a wrong type, or a value outside its list fails at once and says what to change.
-- Results are typed. For tools that declare no result type, Plugboard learns one from real results
-  (fields seen only sometimes become optional) and shows it in `describe`.
-- Errors name the tool (`linear__get_issue: Entity not found`), and a script that misreads a result
-  ("cannot read properties of undefined") is shown the shapes it actually got.
+Arguments are checked against each tool's schema before anything is sent, errors say which tool
+failed and why, and only what the script returns reaches the agent.
 
-## Hubs and servers with code mode of their own
+## Staying in control
 
-Some MCP servers are hubs themselves. Plugboard recognizes two kinds:
+- **Policies:** allow, ask first, or block, per server or per tool. Tools a server marks as able to
+  change or delete data ask first.
+- **Read-only servers:** only tools marked read-only run.
+- **A safety review** of every server's tools, with no AI involved: what can run any code or SQL,
+  touch secrets, or is mislabelled.
+- **Rules, masks, and limits** per tool: block certain arguments, hide fields like emails before
+  anyone sees them, cap calls per hour.
+- **Agents can tune Plugboard, but not loosen it.** Tightening happens at once; anything looser asks
+  you first, and you can lock settings entirely.
 
-- **Gateways** (Executor in passthrough mode: `integrations`, `search`, `invoke`). `plug edit
-  executor --unwrap` lists every tool behind it as a Plugboard tool (`executor__linear__list_issues`),
-  each called through Executor's `invoke`, with your policies, approvals, notes, and views like any
-  other tool. Accounts that don't answer are left out with a warning. `--no-unwrap` goes back.
-  Better still, move what Executor connects to into Plugboard (`plug import`, below).
+## Private by default
 
-## Moving your agents' MCP servers into Plugboard
+Plugboard listens only on your Mac. Sign-ins and secrets stay in your keychain-backed vault, agents
+never see secret values, and the activity log and traces stay in
+`~/Library/Application Support/Plugboard` unless you point them at your own OpenTelemetry endpoint.
 
-`plug import` lists the MCP servers your agents (Claude Code, Codex, Cursor, Claude Desktop, Pi,
-Windsurf, VS Code) set up themselves, and the sources behind Executor. `plug import <name>…` or
-`--all` adds them to Plugboard; add `--move` to also turn them off where they came from, so no agent
-loads a server twice:
+## Learn more
 
-- Codex (`enabled = false`) and Windsurf (`"disabled": true`) keep the entry, switched off.
-- Claude Code, Cursor, Claude Desktop, Pi, and VS Code have no off switch, so the entry is removed.
-- Servers that come with an agent (Codex's `computer-use` and `node_repl`) stay where they are.
-- Executor is replaced by its sources: each becomes a Plugboard server (one per account), signing in
-  with `plug auth <name>` or a key set with `plug secret set`, since sign-ins can't be copied out of
-  Executor. Executor itself is switched off only once all its sources are in Plugboard.
+- [Reference](docs/reference.md): every CLI command, tool settings and hooks, toolkits, approvals,
+  connecting agents by URL, and debugging with traces.
+- [Design notes](PLAN.md) and [evals](evals/README.md) for contributors.
 
-Every changed file is backed up first, and `plug import --restore [name…]` puts it back.
-- **Code-mode tools** (an `execute` that takes a script: Executor's code mode, Cloudflare's, another
-  Plugboard). Search tags them and `describe` tells the agent to send its script straight to the
-  tool with `call`, with what the server says about its own script API, instead of nesting one
-  script inside another.
-
-`describe` also shows what each server says about itself (its MCP instructions).
-
-## Improving tools
-
-Plugboard records every script and call. Your own agent reads those records and proposes fixes;
-you approve them. Plugboard itself runs no AI.
-
-- `plug insights` shows what keeps going wrong: failing tools and their errors, the same call
-  failing again and again, slow tools, large results and which of their fields scripts read,
-  scripts that keep repeating, searches that found nothing, and how approved changes worked out.
-- In Claude Code, `/mcp__plugboard__improve` asks the agent to study these and propose, with
-  evidence: **notes** on a tool ("`project` takes the slug, not the id"), **recipes** (a script that
-  keeps being written, saved under a name with typed params), and **views** (the fields a direct
-  call returns from a tool with large results).
-- `plug improve` lists proposals; `plug improve show <id>`, `approve`, `reject`, and `rm` do the rest.
-  Nothing changes for agents until you approve it. Each approved change shows how it did since,
-  against the week before.
-
-Approved notes appear next to the tool in search and describe, and after its error when a call
-fails. Recipes are found by search and run with `call` or `recipes.<name>(args)` in a script; every
-call inside one follows your policies and approvals. An agent changes a recipe by proposing it again
-under the same name (approving the new version replaces the old one), and proposes removing one
-with `remove: true`; `plug improve show` says which it is. A view trims direct calls only; scripts still
-get everything.
-
-Plugboard also keeps agents out of trouble on its own:
-
-- The same call (same tool, same arguments) that failed 3 times in 10 minutes is held for 2
-  minutes and fails at once with its last error. Changed arguments go through.
-- A result too large for the agent's context comes back as an overview: its shape, how long each
-  list is, a sample, and a one-line script that reads it. The full result is kept for 30 minutes;
-  the agent reads the parts it needs with `execute` and `input_ref`, or `loadRef(ref)`.
-
-## Approvals
-
-When a call needs your answer (a tool that changes data, a tool on a server you marked read-only
-that isn't labeled read-only, or a rule set to `ask`), the agent's call waits and Plugboard asks
-you:
-
-- **The agent's own window**, when its client can show questions (MCP elicitation): a 2026-07-28
-  client gets the question and sends the call again with your answer, while the script waits in the
-  daemon; `plug mcp` does the same for 2025 clients. **Accept** runs the call once; **Decline**
-  blocks it. Set `approvals.channel` to `"app"` or `"cli"` to keep questions out of agents' windows.
-- **The Mac app** shows a panel with the agent, the tool, why it asks, the arguments, and the
-  script that made the call: **Allow Once**, **Always Allow** (saves a rule for that tool), or
-  **Deny**. A notification appears too, and the menu bar icon becomes a raised hand.
-- **The CLI:** `plug approvals` lists what is waiting; `plug approve <id> [--always]` and
-  `plug deny <id>` answer. Approving only works in a terminal you type in.
-
-The first answer wins. With no answer in 2 minutes (`approvals.timeoutMs`), the call is denied
-and the agent is told so. Agents never get a way to approve: they only hear whether they may go
-ahead. An agent that can run any shell command as you can also edit Plugboard's config, so keep
-your agent's own permission prompts on for shell commands.
-
-**Questions from servers.** A server can ask you something during a call: a short form (confirm a
-payment, pick a project) or a link to visit (a sign-in). It goes to the agent's window when its
-client can show it, and to the app's panel and `plug approvals` either way; `plug answer <id>
-[field=value…]` fills in a form, opens a link, or says no with `--decline`. Questions go to you,
-never to the model, and links are shown with their host so a lookalike stands out.
-
-**Long calls, live tool lists, resources, and prompts.**
-- A long `execute` tells the agent how far it got (MCP progress: "3 calls done; last: …").
-- A server that runs a slow call as a task (the 2026-07-28 Tasks extension) is followed until the
-  result is ready; cancelling the call cancels the task.
-- A server that says its tools changed is reloaded at once, not at the next check.
-- Scripts read servers' resources with `await listResources(server?)` and
-  `await readResource(server, uri)`.
-- Servers' own prompts appear as Plugboard's, named `<server>__<prompt>` (in Claude Code:
-  `/mcp__plugboard__linear__triage`).
-
-- **Shortcuts:** ⌘1–⌘5 for Overview, Servers, Activity, Agents, and Discover; ⌘N adds a server, ⇧⌘I
-  imports, ⌘R refreshes. The window reopens on the page you left it on. Back and Forward (⌘[ and ⌘]) retrace the pages and server pages you visited, as in System Settings.
-- **Links:** `plugboard://servers/<name>`, `plugboard://activity/<run id>`, `plugboard://agents`,
-  `plugboard://discover?q=<search>`, `plugboard://approvals`, `plugboard://settings`. A run's
-  context menu copies its link.
-- **When something fails,** a banner at the bottom says what and why, with Try Again when it
-  helps; a list that didn't load says so in place. Nothing blocks the window.
-- **Logs:** the app writes to the system log (Console.app, subsystem `dev.plugboard.app`), or
-  `/usr/bin/log stream --level info --predicate 'subsystem == "dev.plugboard.app"'` (zsh has its own `log`).
-- **Tests:** `swift test --package-path app`.
-
-Sign-ins start on a Plugboard page that shows where you are going and what is asked, then
-continue to the provider; the redirect back shows the result and an Open Plugboard button.
-The app talks to the daemon's control API with the same token check as the CLI, and uses `plug`
-to add servers, save secrets, connect agents, and import. It needs macOS 15 or later.
-
-## Debugging with traces
-
-Every Plugboard process records OpenTelemetry spans and events in
-`~/Library/Application Support/Plugboard/traces.db`. Nothing leaves your Mac unless you set an
-OTLP endpoint.
-
-```sh
-plug trace                       # recent traces (--server linear, --errors, --slow 2s, --since 1h)
-plug trace show <id>             # one trace as a tree: trace id, span id, or execution id from plug log
-plug trace events -f             # follow health changes, approvals, reloads, sign-ins
-plug trace stats                 # calls, errors, p50 and p95 per tool
-plug trace inflight              # spans still open, and spans whose process died
-plug trace timeline --since 2m   # every process, in time order (for races)
-plug trace sql "select name, duration_us from spans order by start_us desc limit 5"
-```
-
-Config (`~/.config/plugboard/config.jsonc`):
-
-```jsonc
-"trace": {
-  "enabled": true,
-  "payloads": "preview",                    // none | preview (2 KB, masked) | full (64 KB, masked)
-  "retentionDays": 7,
-  "otlpEndpoint": "http://localhost:4318"   // optional: also send to Jaeger, Grafana, Honeycomb
-}
-```
-
-The standard `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, and `OTEL_SDK_DISABLED` variables
-work too. Agents that send `_meta.traceparent` get Plugboard's spans inside their own trace.
-
-## Evals
-
-`evals/` measures what agents spend getting real work done through Plugboard: a search ranking
-benchmark, token costs of search and describe, and end-to-end runs in Claude Code and Pi against
-your servers (read-only tasks). See [evals/README.md](evals/README.md).
-
-## Develop
-
-```sh
-bun install
-bun run dev -- --help   # run the CLI from source
-bun run build           # compile daemon/dist/plug
-bun test                # from daemon/ (uses its own keychain item, never the real one)
-```
+The screenshots use made-up data: `scripts/screenshots.sh` regenerates them.
 
 ## License
 

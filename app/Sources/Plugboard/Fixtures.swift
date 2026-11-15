@@ -1,6 +1,7 @@
 import AppKit
 
-/// Development aid. `PLUGBOARD_FIXTURES=stress` fills the window with made-up data at a scale and
+/// Development aid. `PLUGBOARD_FIXTURES=demo` shows a small, believable setup (FixturesDemo.swift).
+/// `PLUGBOARD_FIXTURES=stress` fills the window with made-up data at a scale and
 /// strangeness real setups rarely reach, instead of talking to the daemon: hundreds of servers with
 /// odd names, a server with thousands of tools, runs with huge scripts and thousands of calls, and
 /// traces that are huge, deep, or broken. The data goes through the app's own decoding, as JSON.
@@ -22,6 +23,10 @@ enum Fixtures {
 		var agents: [AgentClient] = []
 		var reviews: [String: ServerReview] = [:]
 		var icons: [String: Data] = [:]
+		/// What the daemon would add: the last day's totals, its insights, and runs in progress.
+		var stats: ActivityStats?
+		var insights: Insights?
+		var running: [LiveRun] = []
 	}
 
 	static var requested: Bool { ProcessInfo.processInfo.environment["PLUGBOARD_FIXTURES"] != nil }
@@ -224,7 +229,7 @@ enum Fixtures {
 		return rep.representation(using: .png, properties: [:]) ?? Data()
 	}
 
-	private static func decode<T: Decodable>(_ type: T.Type, _ object: Any) -> T? {
+	static func decode<T: Decodable>(_ type: T.Type, _ object: Any) -> T? {
 		guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
 		do {
 			return try decodeJSON(T.self, from: data)

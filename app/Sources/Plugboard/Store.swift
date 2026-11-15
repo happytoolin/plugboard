@@ -333,7 +333,7 @@ final class Store {
 	func start() {
 		guard loop == nil else { return }
 		if Fixtures.requested {
-			load(Fixtures.stress())
+			load(ProcessInfo.processInfo.environment["PLUGBOARD_FIXTURES"] == "demo" ? Fixtures.demo() : Fixtures.stress())
 			return
 		}
 		Notifier.setUp()
@@ -936,7 +936,9 @@ final class Store {
 		}
 		approvals = fixtures.approvals
 		questions = fixtures.questions
-		activityStats = ActivityStats(runs: fixtures.runs)
+		activityStats = fixtures.stats ?? ActivityStats(runs: fixtures.runs)
+		insights = fixtures.insights
+		running = fixtures.running
 		if waitingCount > 0 { ApprovalPanel.shared.show() }
 	}
 }

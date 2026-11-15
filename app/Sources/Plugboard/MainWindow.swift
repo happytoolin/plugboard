@@ -4,13 +4,16 @@ struct MainWindow: View {
 	@Environment(Store.self) private var store
 	/// The sidebar's search, as in System Settings: it narrows the pages by name and by what's on them.
 	@State private var search = ""
+	/// Snapshots can't draw the sidebar's glass: PLUGBOARD_SNAPSHOT_SIDEBAR=hidden leaves it out (the README's screenshots).
+	@State private var columns: NavigationSplitViewVisibility = ProcessInfo.processInfo.environment["PLUGBOARD_SNAPSHOT_SIDEBAR"] == "hidden" ? .detailOnly : .automatic
 
 	var body: some View {
 		@Bindable var store = store
-		NavigationSplitView {
+		NavigationSplitView(columnVisibility: $columns) {
 			Sidebar(search: search)
 				.searchable(text: $search, placement: .sidebar, prompt: "Search")
 				.navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
+
 		} detail: {
 			Group {
 				switch store.daemon {
