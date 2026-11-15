@@ -21,6 +21,8 @@ struct ActivityStats: Decodable, Sendable, Equatable {
 	var savings: Savings?
 	/// The upstream tools' definitions, which agents never load through Plugboard.
 	var definitions: Definitions?
+	/// Every tool called in the window, once each.
+	var usedTools: [String] = []
 
 	struct Savings: Decodable, Sendable, Equatable {
 		/// Runs that recorded how much their servers sent back.
@@ -65,7 +67,7 @@ struct ActivityStats: Decodable, Sendable, Equatable {
 }
 
 extension ActivityStats {
-	private enum Keys: String, CodingKey { case since, runs, failedRuns, calls, failedCalls, agents, slowest, hourly, failedHourly, tools, previous, savings, definitions }
+	private enum Keys: String, CodingKey { case since, runs, failedRuns, calls, failedCalls, agents, slowest, hourly, failedHourly, tools, previous, savings, definitions, usedTools }
 
 	/// The fields an older daemon doesn't send default to empty.
 	init(from decoder: Decoder) throws {
@@ -83,7 +85,8 @@ extension ActivityStats {
 			tools: (try? c.decodeIfPresent([ToolUse].self, forKey: .tools)) ?? [],
 			previous: try? c.decodeIfPresent(Totals.self, forKey: .previous),
 			savings: try? c.decodeIfPresent(Savings.self, forKey: .savings),
-			definitions: try? c.decodeIfPresent(Definitions.self, forKey: .definitions)
+			definitions: try? c.decodeIfPresent(Definitions.self, forKey: .definitions),
+			usedTools: (try? c.decodeIfPresent([String].self, forKey: .usedTools)) ?? []
 		)
 	}
 }

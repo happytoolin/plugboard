@@ -1,10 +1,8 @@
-import Charts
 import SwiftUI
 
-/// Overview: the first page. What is running now; what Plugboard kept out of the agents' context;
-/// the last 24 hours in four cards, each against the 24 hours before (a
-/// card opens Activity, filtered to what it counts); runs by the hour, failures in red; what needs
-/// the user; and the most used tools beside the latest failures.
+/// Overview: the day in a few sentences. What is running now; what agents did in the last 24 hours
+/// and what Plugboard kept out of their context; what needs the user; and up to three things worth a
+/// look, each a link to the runs behind it. The detail lives in Activity and Servers.
 struct OverviewView: View {
 	@Environment(Store.self) private var store
 
@@ -13,34 +11,16 @@ struct OverviewView: View {
 			RunningStrip()
 			RowsSection(title: "Last 24 hours") {
 				if let stats = store.activityStats {
-					SavingsSummary(stats: stats).padding(.top, 8)
-					OverviewCards(stats: stats).padding(.vertical, 8)
+					Briefing(stats: stats).padding(.vertical, 8)
 				} else {
 					ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 86)
 				}
 			}
-			if let stats = store.activityStats, stats.runs > 0 {
-				RowsSection(title: "Runs by hour") {
-					HourlyChart(stats: stats).padding(.vertical, 8)
-				}
-			}
 			RowsSection(title: "Needs you") { NeedsYou() }
-			if let stats = store.activityStats, !stats.tools.isEmpty || !failures.isEmpty {
-				HStack(alignment: .top, spacing: 24) {
-					Panel(title: "Most used tools") {
-						if stats.tools.isEmpty {
-							Text("No calls yet.").foregroundStyle(.secondary).pageRow()
-						} else {
-							ForEach(stats.tools.prefix(6)) { ToolRow(use: $0, most: stats.tools.first?.calls ?? 1).pageRow(8) }
-						}
-					}
-					Panel(title: "Latest failures") {
-						if failures.isEmpty {
-							Label("Nothing failed lately.", systemImage: "checkmark.circle").foregroundStyle(.secondary).pageRow()
-						} else {
-							ForEach(failures) { FailureRow(run: $0).pageRow(8) }
-						}
-					}
+			let looks = WorthALook.items(store: store)
+			if !looks.isEmpty {
+				RowsSection(title: "Worth a look") {
+					ForEach(looks) { LookRow(item: $0).pageRow(8) }
 				}
 			}
 		}
@@ -49,246 +29,215 @@ struct OverviewView: View {
 		.task {
 			while !Task.isCancelled {
 				await store.loadActivityStats()
+				await store.loadInsights()
 				try? await Task.sleep(for: .seconds(30))
 			}
 		}
 	}
-
-	/// The newest runs that failed or had a failed call.
-	private var failures: [Execution] {
-		Array(store.activity.filter { !$0.ok || $0.failedCalls > 0 }.prefix(5))
-	}
 }
 
-/// A titled column of rows, for two side by side.
-private struct Panel<Content: View>: View {
-	let title: String
-	@ViewBuilder let content: () -> Content
+// MARK: - The day in sentences
 
-	var body: some View {
-		VStack(alignment: .leading, spacing: 0) {
-			Text(title)
-				.font(.subheadline.weight(.semibold))
-				.foregroundStyle(.secondary)
-				.padding(.top, 18)
-				.padding(.bottom, 4)
-			content()
-		}
-		.frame(maxWidth: .infinity, alignment: .topLeading)
-	}
-}
-
-// MARK: - Cards
-
-/// The last 24 hours in four cards: runs, failed calls, the slowest tool, and the agents at work.
-/// Runs and failed calls say how they compare with the 24 hours before.
-private struct OverviewCards: View {
+/// What happened, in words: who ran how much and where, what Plugboard kept out of their context
+/// (with the bar Activity shows for each run), and what failed.
+private struct Briefing: View {
 	@Environment(Store.self) private var store
 	let stats: ActivityStats
 
 	var body: some View {
-		HStack(alignment: .top, spacing: 10) {
-			Button {
-				show(ActivityFilter())
-			} label: {
-				Card(title: "Runs") {
-					Text(stats.runs.formatted()).font(.title2.weight(.semibold)).monospacedDigit()
-					Change(now: stats.runs, before: stats.previous?.runs, worseWhenUp: false)
-				}
+		VStack(alignment: .leading, spacing: 10) {
+			if stats.runs == 0 {
+				Text("Nothing ran in the last 24 hours.").font(.title3)
+			} else {
+				Text(activity).font(.title3).fixedSize(horizontal: false, vertical: true)
 			}
-			.buttonStyle(.plain)
-			.help("Open Activity")
-			Button {
-				show(ActivityFilter(failedOnly: true))
-			} label: {
-				Card(title: "Failed calls") {
-					HStack(alignment: .firstTextBaseline, spacing: 6) {
-						Text(stats.failedCalls.formatted()).font(.title2.weight(.semibold)).monospacedDigit()
-							.foregroundStyle(stats.failedCalls > 0 ? .red : .primary)
-						Text("of \(plural(stats.calls, "call"))").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-					}
-					Change(now: stats.failedCalls, before: stats.previous?.failedCalls, worseWhenUp: true)
-				}
+			if let savings = stats.savings, savings.sentBytes > 0 {
+				let share = Int((savings.keptOut / savings.sentBytes * 100).rounded())
+				(Text("Plugboard kept ") + Text("\(tokens(savings.keptOut)) tokens").foregroundStyle(.green).bold() + Text(" out of their context (\(share)% of what servers sent back)."))
+					.font(.title3)
+					.fixedSize(horizontal: false, vertical: true)
+				SavingsBar(sent: savings.sentBytes, read: savings.readChars).frame(maxWidth: 460)
 			}
-			.buttonStyle(.plain)
-			.help("Show the runs with failures")
-			Button {
-				if let slowest = stats.slowest, let server = store.server(forTool: slowest.tool)?.name {
-					show(ActivityFilter(server: server))
-				}
-			} label: {
-				Card(title: "Slowest tool") {
-					if let slowest = stats.slowest {
-						Text(toolName(slowest.tool, store: store)).font(.headline).lineLimit(1).minimumScaleFactor(0.85)
-						Text("\(formatMicroseconds(slowest.avgMs * 1000)) avg · \(plural(slowest.calls, "call"))").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-					} else {
-						Text("–").font(.title2.weight(.semibold)).foregroundStyle(.secondary)
-					}
-				}
+			if stats.runs > 0 {
+				failures.font(.title3).fixedSize(horizontal: false, vertical: true)
 			}
-			.buttonStyle(.plain)
-			.disabled(stats.slowest == nil)
-			.help(stats.slowest.map { "\($0.tool): show the runs on its server" } ?? "")
-			Button {
-				store.navigate(to: .agents)
-			} label: {
-				Card(title: "Agents") {
-					Text(stats.agents.count.formatted()).font(.title2.weight(.semibold)).monospacedDigit()
-					Text(stats.agents.prefix(3).map { AgentIcon.name($0.client, in: store) }.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-				}
+			if !details.isEmpty {
+				Text(details.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
 			}
-			.buttonStyle(.plain)
-			.help("Open Agents")
 		}
+		.frame(maxWidth: 760, alignment: .leading)
 	}
 
-	/// Activity, showing what the card counts.
-	private func show(_ filter: ActivityFilter) {
-		store.activityFilter = filter
-		store.navigate(to: .activity(nil))
+	/// "Claude Code made 314 runs across 6 servers."
+	private var activity: AttributedString {
+		let agents = stats.agents.map { AgentIcon.name($0.client, in: store) }
+		let who = agents.isEmpty ? "Agents" : agents.count <= 2 ? agents.joined(separator: " and ") : "\(agents.prefix(2).joined(separator: ", ")) and \(plural(agents.count - 2, "more agent"))"
+		var servers = Set<String>()
+		for tool in stats.usedTools where !tool.hasPrefix("plugboard__") {
+			servers.insert(store.server(forTool: tool)?.name ?? tool.components(separatedBy: "__").first ?? tool)
+		}
+		var text = AttributedString(who)
+		text.font = .title3.bold()
+		var runs = AttributedString(plural(stats.runs, "run"))
+		runs.font = .title3.bold()
+		text += AttributedString(" made ") + runs
+		if !servers.isEmpty { text += AttributedString(" across \(plural(servers.count, "server"))") }
+		return text + AttributedString(".")
+	}
+
+	/// "70 of 1,478 calls failed, most of them Analyze datadog logs (24). The rest worked."
+	private var failures: Text {
+		guard stats.failedCalls > 0 else { return Text("No calls failed.") }
+		var sentence = Text("\(stats.failedCalls.formatted()) of \(plural(stats.calls, "call")) failed").foregroundStyle(.orange)
+		if let worst = stats.tools.max(by: { $0.failedCalls < $1.failedCalls }), worst.failedCalls > 1, worst.failedCalls * 3 >= stats.failedCalls {
+			sentence = sentence + Text(", most of them \(toolName(worst.tool)) (\(worst.failedCalls))")
+		}
+		return sentence + Text(". The rest worked.")
+	}
+
+	private var details: [String] {
+		[
+			stats.savings.flatMap { $0.runs > 0 && $0.keptOut > 0 ? "\(tokens($0.keptOut / Double($0.runs))) tokens per run" : nil },
+			stats.definitions.map { "\($0.tools.formatted()) tool definitions (\(tokens($0.chars)) tokens) never loaded" },
+			stats.savings.flatMap { $0.caught > 0 ? "\(plural($0.caught, "bad call")) caught before sending" : nil },
+		].compactMap { $0 }
+	}
+
+	private func toolName(_ tool: String) -> String {
+		guard let server = store.server(forTool: tool) else { return Readable.tool(tool) }
+		return Readable.tool(String(tool.dropFirst(server.toolPrefix.count)))
 	}
 }
 
-/// "▲ 12% from the day before", in red when the change is for the worse, else quiet.
-private struct Change: View {
-	let now: Int
-	let before: Int?
-	/// Failures: more is worse. Runs: more is only more.
-	let worseWhenUp: Bool
+// MARK: - Worth a look
 
-	var body: some View {
-		if let text {
-			Text(text)
-				.font(.caption)
-				.foregroundStyle(worse ? Color.red : Color.secondary)
-				.lineLimit(1)
-		} else {
-			// Holds the line, so the cards stay the same height.
-			Text(" ").font(.caption)
-		}
-	}
-
-	private var worse: Bool { worseWhenUp && before.map { now > $0 } == true }
-
-	private var text: String? {
-		guard let before else { return nil }
-		if now == before { return now == 0 ? "None the day before either" : "Same as the day before" }
-		if before == 0 { return "▲ \(now.formatted()) from none the day before" }
-		let percent = Int((Double(now - before) / Double(before) * 100).rounded())
-		if percent == 0 { return "About the same as the day before" }
-		return "\(percent > 0 ? "▲" : "▼") \(abs(percent).formatted())% from the day before"
-	}
-}
-
-private struct Card<Content: View>: View {
+/// The insights in a sentence each, with the runs behind them a click away. At most three, the most
+/// telling first: replies that say they failed, tools that keep failing, the same failing call sent
+/// again and again, and tools whose replies are large.
+struct WorthALook: Identifiable {
+	let id: String
+	let symbol: String
+	let tint: Color
+	let server: String?
 	let title: String
-	@ViewBuilder let content: () -> Content
-	@State private var hovering = false
+	let detail: String?
+	let filter: ActivityFilter
 
-	var body: some View {
-		VStack(alignment: .leading, spacing: 4) {
-			Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-			content()
+	@MainActor static func items(store: Store) -> [WorthALook] {
+		var items: [WorthALook] = []
+		func serverName(_ tool: String) -> String? { store.server(forTool: tool)?.name }
+		func toolName(_ tool: String) -> String {
+			guard let server = store.server(forTool: tool) else { return Readable.tool(tool) }
+			return Readable.tool(String(tool.dropFirst(server.toolPrefix.count)))
 		}
-		.padding(12)
-		.frame(maxWidth: .infinity, minHeight: 86, alignment: .topLeading)
-		.background(Color.primary.opacity(hovering ? 0.07 : 0.04), in: RoundedRectangle(cornerRadius: 10))
-		.overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08)))
-		.contentShape(RoundedRectangle(cornerRadius: 10))
-		.onHover { hovering = $0 }
-		.animation(Motion.quick, value: hovering)
+		// Replies that say something went wrong, though the call went through.
+		let day = Date().addingTimeInterval(-86_400)
+		var said: [String: (count: Int, text: String)] = [:]
+		for run in store.activity where run.date > day && run.mentionsError {
+			guard let tool = run.callGroups.first?.tool, let server = serverName(tool), let text = run.outputGist?.text else { continue }
+			said[server] = ((said[server]?.count ?? 0) + 1, said[server]?.text ?? text)
+		}
+		for (server, found) in said.sorted(by: { $0.value.count > $1.value.count }) {
+			items.append(WorthALook(id: "said-\(server)", symbol: "quote.bubble", tint: .orange, server: server, title: "\(server)’s replies say something went wrong (\(plural(found.count, "run")))", detail: shortened(found.text, to: 140), filter: ActivityFilter(server: server)))
+		}
+		guard let insights = store.insights else { return Array(items.prefix(3)) }
+		for failing in insights.failing where failing.failed >= 3 && Double(failing.failed) / Double(max(failing.calls, 1)) >= 0.03 {
+			let reason = failing.errors.first.map(\.message).flatMap(Self.readable)
+			items.append(WorthALook(id: "failing-\(failing.tool)", symbol: "exclamationmark.triangle", tint: .red, server: serverName(failing.tool), title: "\(toolName(failing.tool)) failed \(failing.failed) of \(plural(failing.calls, "time"))", detail: reason, filter: ActivityFilter(server: serverName(failing.tool), failedOnly: true)))
+		}
+		for repeat_ in insights.repeats where repeat_.failures >= 3 {
+			items.append(WorthALook(id: "repeat-\(repeat_.tool)-\(repeat_.args)", symbol: "arrow.clockwise", tint: .orange, server: serverName(repeat_.tool), title: "The same failing \(toolName(repeat_.tool)) call was sent \(repeat_.failures) times", detail: Self.readable(repeat_.message), filter: ActivityFilter(server: serverName(repeat_.tool), failedOnly: true)))
+		}
+		for large in insights.large where large.avgBytes >= 20_000 {
+			let read = large.fieldsRead.isEmpty ? nil : "Scripts read \(plural(large.fieldsRead.count, "field")) of it"
+			items.append(WorthALook(id: "large-\(large.tool)", symbol: "shippingbox", tint: .blue, server: serverName(large.tool), title: "\(toolName(large.tool)) replies are \(bytes(large.avgBytes)) on average", detail: read, filter: ActivityFilter(server: serverName(large.tool))))
+		}
+		return Array(items.prefix(3))
+	}
+
+	/// An error in words: without the tool id it starts with, and left out when it is mostly JSON.
+	static func readable(_ message: String) -> String? {
+		var text = message
+		if let colon = text.range(of: ": "), !text[..<colon.lowerBound].contains(" ") { text = String(text[colon.upperBound...]) }
+		guard !text.contains("{\""), !text.isEmpty else { return nil }
+		return shortened(text, to: 140)
 	}
 }
 
-// MARK: - Runs by hour
-
-/// Runs in each of the last 24 hours as stacked bars: the ones that worked in a quiet gray, the ones
-/// with a failure in red on top. Hovering an hour says its numbers.
-private struct HourlyChart: View {
-	let stats: ActivityStats
-	@State private var hovered: Date?
-
-	fileprivate struct Hour: Identifiable {
-		let start: Date
-		let worked: Int
-		let failed: Int
-		var id: Date { start }
-	}
-
-	private var hours: [Hour] {
-		let since = Date(timeIntervalSince1970: stats.since / 1000)
-		return stats.hourly.enumerated().map { index, total in
-			let failed = min(total, index < stats.failedHourly.count ? stats.failedHourly[index] : 0)
-			return Hour(start: since.addingTimeInterval(Double(index) * 3600), worked: total - failed, failed: failed)
-		}
-	}
+private struct LookRow: View {
+	@Environment(Store.self) private var store
+	let item: WorthALook
 
 	var body: some View {
-		let hours = hours
-		let shown = hovered.flatMap { date in hours.first { $0.start == date } }
-		Chart {
-			ForEach(hours) { hour in
-				BarMark(x: .value("Hour", hour.start, unit: .hour), y: .value("Runs", hour.worked), width: .ratio(0.7))
-					.foregroundStyle(by: .value("Runs", "Worked"))
-					.clipShape(UnevenRoundedRectangle(topLeadingRadius: hour.failed == 0 ? 3 : 0, topTrailingRadius: hour.failed == 0 ? 3 : 0))
-				BarMark(x: .value("Hour", hour.start, unit: .hour), y: .value("Runs", hour.failed), width: .ratio(0.7))
-					.foregroundStyle(by: .value("Runs", "Failed"))
-					.clipShape(UnevenRoundedRectangle(topLeadingRadius: 3, topTrailingRadius: 3))
-			}
-			if let shown {
-				RuleMark(x: .value("Hour", shown.start, unit: .hour))
-					.foregroundStyle(Color.primary.opacity(0.12))
-					.lineStyle(StrokeStyle(lineWidth: 18))
-					.zIndex(-1)
-					.annotation(position: .top, spacing: 4, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
-						HourTooltip(hour: shown)
-					}
-			}
-		}
-		.chartForegroundStyleScale(["Worked": Color.secondary.opacity(0.45), "Failed": Color.red])
-		.chartLegend(position: .top, alignment: .trailing, spacing: 8)
-		.chartXAxis {
-			AxisMarks(values: .stride(by: .hour, count: 3)) { _ in
-				AxisValueLabel(format: .dateTime.hour(), centered: true)
-			}
-		}
-		.chartYAxis {
-			AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { _ in
-				AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-				AxisValueLabel()
-			}
-		}
-		.chartOverlay { proxy in
-			Rectangle().fill(.clear).contentShape(Rectangle())
-				.onContinuousHover { phase in
-					switch phase {
-					case let .active(point):
-						let date: Date? = proxy.value(atX: point.x)
-						hovered = date.flatMap { date in hours.last { $0.start <= date }?.start }
-					case .ended:
-						hovered = nil
-					}
+		Button {
+			store.activityFilter = item.filter
+			store.navigate(to: .activity(nil))
+		} label: {
+			HStack(alignment: .firstTextBaseline, spacing: 10) {
+				if let server = item.server, let known = store.server(named: server) {
+					ServerIcon(name: known.name, kind: known.kind, size: 18).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 4 }
+				} else {
+					Image(systemName: item.symbol).foregroundStyle(item.tint).frame(width: 18)
 				}
+				VStack(alignment: .leading, spacing: 2) {
+					Text(item.title).fontWeight(.medium)
+					if let detail = item.detail { Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
+				}
+				Spacer(minLength: 8)
+				Text("See runs").font(.callout).foregroundStyle(Color.accentColor)
+				Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+			}
+			.contentShape(Rectangle())
 		}
-		.frame(height: 150)
-		.accessibilityLabel("Runs in each of the last 24 hours, and how many had a failure")
+		.buttonStyle(.plain)
+		.help("Open these runs in Activity")
 	}
 }
 
-/// One hour's numbers, over its bar.
-private struct HourTooltip: View {
-	let hour: HourlyChart.Hour
+/// What the daemon found in the last 24 hours' runs (`/api/insights`): only the parts Overview shows.
+struct Insights: Decodable, Sendable, Equatable {
+	var failing: [Failing] = []
+	var repeats: [Repeat] = []
+	var large: [Large] = []
 
-	var body: some View {
-		VStack(alignment: .leading, spacing: 2) {
-			Text(hour.start.formatted(.dateTime.hour().minute())).font(.caption.weight(.semibold))
-			Text(plural(hour.worked + hour.failed, "run")).font(.caption)
-			if hour.failed > 0 { Text("\(hour.failed.formatted()) with a failure").font(.caption).foregroundStyle(.secondary) }
-		}
-		.padding(.horizontal, 8)
-		.padding(.vertical, 5)
-		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
-		.overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.1)))
+	struct Failing: Decodable, Sendable, Equatable {
+		let tool: String
+		let calls: Int
+		let failed: Int
+		var errors: [ErrorCount] = []
+	}
+
+	struct ErrorCount: Decodable, Sendable, Equatable {
+		let message: String
+		let count: Int
+	}
+
+	struct Repeat: Decodable, Sendable, Equatable {
+		let tool: String
+		let args: String
+		let failures: Int
+		let message: String
+	}
+
+	struct Large: Decodable, Sendable, Equatable {
+		let tool: String
+		let calls: Int
+		let avgBytes: Double
+		var fieldsRead: [Field] = []
+	}
+
+	struct Field: Decodable, Sendable, Equatable {
+		let path: String
+	}
+
+	private enum Keys: String, CodingKey { case failing, repeats, large }
+
+	/// Each list on its own: one that doesn't read leaves the others.
+	init(from decoder: Decoder) throws {
+		let c = try decoder.container(keyedBy: Keys.self)
+		failing = (try? c.decode(Lossy<Failing>.self, forKey: .failing))?.items ?? []
+		repeats = (try? c.decode(Lossy<Repeat>.self, forKey: .repeats))?.items ?? []
+		large = (try? c.decode(Lossy<Large>.self, forKey: .large))?.items ?? []
 	}
 }
 
@@ -363,81 +312,4 @@ private struct NeedsYou: View {
 		let ready = store.servers.filter { $0.enabled && !$0.needsUser }.count
 		return ready == 0 ? "No servers yet" : "\(plural(ready, "server")) ready"
 	}
-}
-
-// MARK: - Tools and failures
-
-/// One of the most used tools: its server's icon, its name, a bar for its share of calls, and the
-/// numbers. A click shows the runs on its server.
-private struct ToolRow: View {
-	@Environment(Store.self) private var store
-	let use: ActivityStats.ToolUse
-	let most: Int
-
-	var body: some View {
-		let server = store.server(forTool: use.tool)
-		Button {
-			if let name = server?.name {
-				store.activityFilter = ActivityFilter(server: name)
-				store.navigate(to: .activity(nil))
-			}
-		} label: {
-			HStack(spacing: 10) {
-				ServerIcon(name: server?.name ?? use.tool, kind: server?.kind ?? "http", size: 22)
-				VStack(alignment: .leading, spacing: 4) {
-					HStack(spacing: 6) {
-						Text(toolName(use.tool, store: store)).lineLimit(1)
-						Spacer(minLength: 4)
-						if use.failedCalls > 0 {
-							Text("\(use.failedCalls.formatted()) failed").font(.caption).foregroundStyle(.red)
-						}
-						Text("\(use.calls.formatted()) · \(formatMicroseconds(use.avgMs * 1000))").font(.caption).foregroundStyle(.secondary).monospacedDigit()
-					}
-					GeometryReader { geometry in
-						Capsule().fill(Color.secondary.opacity(0.45))
-							.frame(width: max(3, geometry.size.width * CGFloat(use.calls) / CGFloat(max(1, most))))
-					}
-					.frame(height: 3)
-				}
-			}
-			.contentShape(Rectangle())
-		}
-		.buttonStyle(.plain)
-		.help("\(use.tool): \(plural(use.calls, "call")), \(formatMicroseconds(use.avgMs * 1000)) on average. Click to show the runs on its server.")
-	}
-}
-
-/// A run that failed: when, which agent, and why. A click opens it in Activity.
-private struct FailureRow: View {
-	@Environment(Store.self) private var store
-	let run: Execution
-
-	var body: some View {
-		Button {
-			store.navigate(to: .activity(run.id))
-		} label: {
-			HStack(alignment: .top, spacing: 10) {
-				Image(systemName: "xmark.octagon.fill").foregroundStyle(.red).font(.callout)
-				VStack(alignment: .leading, spacing: 2) {
-					HStack(spacing: 6) {
-						Text(run.headline).lineLimit(1)
-						Spacer(minLength: 4)
-						Text(run.date, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
-					}
-					Text("\(AgentIcon.name(run.client, in: store))\(run.detailLine(in: store).map { " · \($0)" } ?? "")")
-						.font(.caption).foregroundStyle(.secondary).lineLimit(1)
-				}
-			}
-			.contentShape(Rectangle())
-		}
-		.buttonStyle(.plain)
-		.help("Open this run in Activity")
-	}
-}
-
-/// A tool's name without its server's prefix, when the server is known.
-/// A tool by its name in words, without its server's prefix.
-@MainActor private func toolName(_ tool: String, store: Store) -> String {
-	guard let server = store.server(forTool: tool) else { return Readable.tool(tool) }
-	return Readable.tool(String(tool.dropFirst(server.toolPrefix.count)))
 }

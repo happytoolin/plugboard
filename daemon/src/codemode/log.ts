@@ -63,6 +63,8 @@ export interface ActivityStats {
 	 * send because their arguments were wrong ("Not sent: …").
 	 */
 	savings: { runs: number; sentBytes: number; readChars: number; keptOut: number; caught: number };
+	/** Every tool called in the window, once each: the app names their servers. */
+	usedTools: string[];
 }
 
 /** Tools in the stats' list. */
@@ -204,6 +206,7 @@ export class ExecutionLog {
 			tools: busiest,
 			previous: this.totals(since - Math.max(0, now - since), since),
 			savings,
+			usedTools: [...tools.keys()].sort(),
 		};
 	}
 

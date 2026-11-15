@@ -148,6 +148,19 @@ final class Store {
 	}
 
 	/// Load the last 24 hours' totals for Overview's cards.
+	/// What keeps failing, repeating, or returning too much in the last 24 hours (`/api/insights`), for Overview.
+	private(set) var insights: Insights?
+
+	func loadInsights() async {
+		guard let client else { return }
+		do {
+			let found = try await client.get("api/insights", query: [URLQueryItem(name: "since", value: "24h")]) as Insights
+			if found != insights { insights = found }
+		} catch {
+			Log.daemon.error("Insights failed: \(describe(error), privacy: .public)")
+		}
+	}
+
 	func loadActivityStats() async {
 		guard let client else { return }
 		// On the hour, so each bar of the chart is one whole hour.
