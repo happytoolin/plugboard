@@ -168,8 +168,8 @@ final class TraceTree {
 		for node in allNodes { node.items.removeAll() }
 	}
 
-	/// Runs of more than four identical leaf calls, or identical events, keep two and fold the rest,
-	/// like the CLI.
+	/// Runs of more than 500 identical leaf calls, or more than four identical events, keep two and
+	/// fold the rest.
 	static func fold(_ items: [TraceItem], under parent: String) -> [TraceItem] {
 		var out: [TraceItem] = []
 		var i = 0
@@ -188,7 +188,8 @@ final class TraceTree {
 			let k = key(items[i])
 			var j = i + 1
 			while let k, j < items.count, key(items[j]) == k { j += 1 }
-			if j - i > 4, case let .span(first) = items[i] {
+			// Every call shows; only a run of hundreds of identical calls folds, to keep the page light.
+			if j - i > 500, case let .span(first) = items[i] {
 				out.append(items[i])
 				out.append(items[i + 1])
 				let rest = items[(i + 2)..<j].compactMap { if case let .span(node) = $0 { node.span.duration_us ?? 0 } else { nil } }

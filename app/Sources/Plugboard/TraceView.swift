@@ -11,6 +11,8 @@ struct TraceView: View {
 	@State private var tree: TraceTree?
 	@State private var collapsed: Set<String> = []
 	@State private var opened: Set<String> = []
+	/// For each call, the argument that tells it apart from the calls of the same tool beside it.
+	@State private var telling: [String: String] = [:]
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 10) {
@@ -28,6 +30,7 @@ struct TraceView: View {
 	private func build() {
 		let built = TraceTree(trace: trace, showAll: plumbing)
 		tree = built
+		telling = Self.tellingFields(built.allNodes)
 		var first = built.allNodes.first { $0.span.failed && $0.span.server != nil }
 		// PLUGBOARD_EXPAND=2 opens the first call (for snapshots of a call's detail).
 		if first == nil, ProcessInfo.processInfo.environment["PLUGBOARD_EXPAND"] == "2" {
@@ -103,6 +106,7 @@ struct TraceView: View {
 							start: tree.start,
 							opened: opened.contains(id),
 							collapsed: collapsed.contains(id),
+							telling: telling[id],
 							toggle: { toggle(id, $opened) },
 							toggleChildren: { toggle(id, $collapsed) }
 						)
@@ -125,6 +129,27 @@ struct TraceView: View {
 				}
 			}
 		}
+	}
+
+	/// Calls of one tool side by side (under the same parent) mostly share their arguments: five log
+	/// searches in one project differ only in the query. The first argument whose values differ is the
+	/// one worth showing on each closed card.
+	nonisolated static func tellingFields(_ nodes: [SpanNode]) -> [String: String] {
+		var groups: [String: [Trace.Span]] = [:]
+		for node in nodes where node.span.server != nil {
+			groups["\(node.span.parent_span_id ?? "")\u{0}\(node.span.name)", default: []].append(node.span)
+		}
+		var telling: [String: String] = [:]
+		for spans in groups.values where spans.count > 1 {
+			let fields = spans.map { span in span.attributes?["gen_ai.tool.call.arguments"]?.string.flatMap(Readable.fields) ?? [] }
+			guard let labels = fields.first?.map(\.label) else { continue }
+			let differing = labels.first { label in
+				Set(fields.map { $0.first { $0.label == label }?.value ?? "" }).count > 1
+			}
+			guard let differing else { continue }
+			for span in spans { telling[span.span_id] = differing }
+		}
+		return telling
 	}
 
 	private func toggle(_ id: String, _ set: Binding<Set<String>>) {
@@ -153,6 +178,8 @@ private struct StepCard: View {
 	let start: Double
 	let opened: Bool
 	let collapsed: Bool
+	/// The argument that tells this call apart from its neighbours (see `TraceView.tellingFields`).
+	let telling: String?
 	let toggle: () -> Void
 	let toggleChildren: () -> Void
 	@State private var hovering = false
@@ -243,14 +270,17 @@ private struct StepCard: View {
 		.contentShape(Rectangle())
 	}
 
-	/// Closed, a hint of the call: why it failed, the reply's own words, or what it was asked first.
+	/// Closed, a hint of the call: why it failed, an error its reply reports, what sets it apart from
+	/// the calls beside it, the reply's own words, or what it was asked first.
 	private func hint(_ gist: PrettyJSON.Gist?) -> (text: String, color: Color)? {
 		if span.failed { return (shortened(span.status_message ?? span.error_type ?? "Failed", to: 160), .red) }
-		if let gist { return (gist.text, gist.error ? .orange : .secondary) }
-		if let arguments = span.attributes?["gen_ai.tool.call.arguments"]?.string,
-		   let first = Readable.fields(arguments)?.first {
-			return ("\(first.label) \(shortened(first.value, to: 80))", .secondary)
+		if let gist, gist.error { return (gist.text, .orange) }
+		let fields = span.attributes?["gen_ai.tool.call.arguments"]?.string.flatMap(Readable.fields) ?? []
+		if let telling, let field = fields.first(where: { $0.label == telling }) {
+			return ("\(field.label): \(shortened(field.value, to: 100))", .secondary)
 		}
+		if let gist { return (gist.text, .secondary) }
+		if let first = fields.first { return ("\(first.label): \(shortened(first.value, to: 100))", .secondary) }
 		return nil
 	}
 }

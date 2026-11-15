@@ -205,7 +205,7 @@ extension Execution {
 			} else {
 				text = "\(value ?? "null")"
 			}
-			return "\(key): \(text.prefix(80))"
+			return "\(Readable.field(key)): \(text.prefix(80))"
 		}
 		return String(parts.joined(separator: ", ").prefix(200))
 	}

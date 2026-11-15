@@ -64,7 +64,7 @@ struct ActivityTests {
 		#expect(ActivityFilter(failedOnly: true).matches(failed, serverOf: serverOf))
 		#expect(!ActivityFilter(failedOnly: true).matches(fine, serverOf: serverOf))
 		#expect(failed.timelineDetail == "1 of 1 call failed")
-		#expect(Execution.arguments(of: #"datadog__search_logs({"query":"status:error","limit":5,"tags":["a"]})"#) == #"limit: 5, query: status:error, tags: ["a"]"#)
+		#expect(Execution.arguments(of: #"datadog__search_logs({"query":"status:error","limit":5,"tags":["a"]})"#) == #"Limit: 5, Query: status:error, Tags: ["a"]"#)
 		#expect(Execution.arguments(of: "Vercel__list_teams({})") == nil)
 		// Cut short by the log, so not JSON: tidied all the same.
 		#expect(Execution.arguments(of: #"dd__logs({"filter":"service:a","from":"now-1h","query":"sel)"#) == #"filter: service:a, from: now-1h, query: sel"#)
@@ -136,5 +136,16 @@ struct ActivityTests {
 		#expect(fields?.map(\.label) == ["Service ID", "Limit", "Tags", "Dry"])
 		#expect(fields?.map(\.value) == ["s1", "5", #"["a"]"#, "yes"])
 		#expect(Readable.fields(#"{"cut": "x"#) == nil)
+	}
+
+	@Test func `calls of one tool are told apart by the argument that differs`() throws {
+		func call(_ id: String, _ query: String) -> String {
+			let args = #"{\"projectId\":\"prj_1\",\"query\":\"\#(query)\",\"limit\":5}"#
+			return #"{"span_id":"\#(id)","parent_span_id":"script","name":"tools/call get_runtime_logs","server":"Vercel","kind":2,"start_us":1,"end_us":2,"duration_us":1,"status_code":0,"attributes":{"gen_ai.tool.call.arguments":"\#(args)"}}"#
+		}
+		let spans = [#"{"span_id":"script","name":"codemode execute","kind":0,"start_us":0,"end_us":3,"duration_us":3,"status_code":0}"#, call("a", "napi"), call("b", "argon2"), call("c", "napi")]
+		let trace = try JSONDecoder().decode(Trace.self, from: Data(#"{"traceId":"t","spans":[\#(spans.joined(separator: ","))],"events":[]}"#.utf8))
+		let telling = TraceView.tellingFields(TraceTree(trace: trace, showAll: false).allNodes)
+		#expect(telling == ["a": "Query", "b": "Query", "c": "Query"])
 	}
 }

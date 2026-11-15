@@ -64,8 +64,11 @@ struct ActivityView: View {
 			filter = wanted
 		}
 		.onChange(of: runs.isEmpty, initial: true) { _, empty in
-			// PLUGBOARD_EXPAND opens a run with several calls (for snapshots of the detail).
-			if !empty, selected == nil, ProcessInfo.processInfo.environment["PLUGBOARD_EXPAND"] != nil {
+			// PLUGBOARD_EXPAND opens a run with several calls, PLUGBOARD_RUN=<id> that run (for snapshots of the detail).
+			let environment = ProcessInfo.processInfo.environment
+			if !empty, selected == nil, let id = environment["PLUGBOARD_RUN"] {
+				selected = id
+			} else if !empty, selected == nil, environment["PLUGBOARD_EXPAND"] != nil {
 				selected = (runs.first { $0.calls.count > 1 } ?? runs.first)?.id
 			}
 		}
@@ -238,7 +241,7 @@ private struct FilterBar: View {
 				Pill(text: "Failed", symbol: "xmark.octagon", on: filter.failedOnly) { filter.failedOnly.toggle() }
 				Divider().frame(height: 14)
 				ForEach(agents, id: \.self) { agent in
-					Pill(text: agent, symbol: "sparkles", on: filter.agent == agent) { filter.agent = filter.agent == agent ? nil : agent }
+					Pill(text: AgentIcon.name(agent, in: store), agent: agent, on: filter.agent == agent) { filter.agent = filter.agent == agent ? nil : agent }
 				}
 				if !servers.isEmpty { Divider().frame(height: 14) }
 				ForEach(servers, id: \.self) { server in
@@ -272,6 +275,7 @@ private struct Pill: View {
 	let text: String
 	var symbol: String?
 	var server: String?
+	var agent: String?
 	let on: Bool
 	let action: () -> Void
 
@@ -279,6 +283,7 @@ private struct Pill: View {
 		Button(action: action) {
 			HStack(spacing: 4) {
 				if let server { ServerIcon(name: server, kind: store.server(named: server)?.kind ?? "http", size: 13) }
+				if let agent { AgentIcon(id: agent, size: 13) }
 				if let symbol { Image(systemName: symbol) }
 				Text(text).lineLimit(1)
 			}
@@ -297,14 +302,15 @@ private struct Pill: View {
 // MARK: - The timeline
 
 private struct SessionHeader: View {
+	@Environment(Store.self) private var store
 	let session: Timeline.Session
 
 	var body: some View {
 		let start = session.start.formatted(date: .omitted, time: .shortened)
 		let end = session.end.formatted(date: .omitted, time: .shortened)
 		HStack(spacing: 5) {
-			Image(systemName: "sparkles").foregroundStyle(.purple)
-			Text(session.client).fontWeight(.semibold)
+			AgentIcon(id: session.client, size: 15)
+			Text(AgentIcon.name(session.client, in: store)).fontWeight(.semibold)
 			Text("· \(start == end ? start : "\(start) – \(end)") · \(plural(session.runs.count, "run"))").foregroundStyle(.secondary)
 		}
 		.font(.caption)
@@ -453,12 +459,12 @@ private struct BurstLine: View {
 						.frame(width: 64, alignment: .leading)
 				}
 				StatusDot(ok: failed == 0, failedCalls: 0, mentionsError: runs.contains(where: \.mentionsError))
-				if !compact { RunIcon(run: first) }
+				RunIcon(run: first)
 				Text(first.toolsHeadline).fontWeight(.medium).lineLimit(1).layoutPriority(1)
 				HStack(spacing: 3) {
 					Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).rotationEffect(.degrees(open ? 90 : 0))
-					// The calls too, when some runs made more than one: "2 runs · 5 calls".
-					Text(calls > runs.count ? "\(runs.count) runs · \(calls) calls" : "\(runs.count) runs")
+					// The calls too, when some runs made more than one and there is room: "2 runs · 5 calls".
+					Text(calls > runs.count && !compact ? "\(runs.count) runs · \(calls) calls" : "\(runs.count) runs")
 				}
 				.font(.caption)
 				.padding(.horizontal, 7)
@@ -470,7 +476,9 @@ private struct BurstLine: View {
 				Text(formatMicroseconds(total))
 					.font(.callout.monospacedDigit())
 					.foregroundStyle(.secondary)
-					.frame(width: compact ? nil : 64, alignment: .trailing)
+					.lineLimit(1)
+					.fixedSize()
+					.frame(minWidth: compact ? nil : 64, alignment: .trailing)
 			}
 			.font(.callout)
 			.padding(.vertical, compact ? 6 : 7)
@@ -544,7 +552,7 @@ struct RunInspector: View {
 			Image(systemName: status.0).font(.title2).foregroundStyle(status.1)
 			VStack(alignment: .leading, spacing: 6) {
 				Text(run.headline).font(.title3.weight(.semibold)).lineLimit(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-				let client = Text(run.client).foregroundStyle(.purple)
+				let client = Text(AgentIcon.name(run.client, in: store)).foregroundStyle(.purple)
 				let duration = Text(formatMicroseconds(run.durationMs * 1000)).foregroundStyle(durationColor(run.durationMs * 1000))
 				let failed = run.failedCalls > 0 ? Text(" · \(run.failedCalls) failed").foregroundStyle(.red) : Text("")
 				let servers = run.servers(in: store)

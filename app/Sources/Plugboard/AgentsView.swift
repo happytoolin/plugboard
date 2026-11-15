@@ -108,8 +108,17 @@ struct AgentIcon: View {
 	let id: String
 	var size: CGFloat = 28
 
-	/// Bundle ids of the agents that are Mac apps (Claude Code shows the Claude app's icon).
-	static let bundles = ["cursor": "com.todesktop.230313mzl4w4u92", "claude-desktop": "com.anthropic.claudefordesktop", "claude-code": "com.anthropic.claudefordesktop", "codex": "com.openai.codex"]
+	/// Bundle ids of the agents that are Mac apps (Claude Code, claude.ai and the Claude app's local
+	/// agent mode show the Claude app's icon).
+	static let bundles = ["cursor": "com.todesktop.230313mzl4w4u92", "claude-desktop": "com.anthropic.claudefordesktop", "claude-code": "com.anthropic.claudefordesktop", "claude-ai": "com.anthropic.claudefordesktop", "local-agent-mode-plugboard": "com.anthropic.claudefordesktop", "codex": "com.openai.codex"]
+
+	/// What agents call themselves when they connect, said as people say them.
+	static let names = ["claude-code": "Claude Code", "claude-ai": "claude.ai", "claude-desktop": "Claude", "local-agent-mode-plugboard": "Claude (local agent)", "codex": "Codex", "cursor": "Cursor", "pi": "Pi", "cli": "plug CLI"]
+
+	/// An agent's name for showing: a known one, else the label Plugboard's agent list gives, else the id.
+	@MainActor static func name(_ id: String, in store: Store) -> String {
+		names[id] ?? store.agents.first { $0.id == id }?.label ?? id
+	}
 
 	var body: some View {
 		if let bundle = Self.bundles[id], let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) {
