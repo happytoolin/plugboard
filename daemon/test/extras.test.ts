@@ -70,6 +70,7 @@ describe("the activity log", () => {
 		// No run recorded its reply sizes.
 		expect(stats.savings).toEqual({ runs: 0, sentBytes: 0, readChars: 0, keptOut: 0, caught: 0 });
 		expect(stats.usedTools).toEqual(["dd__logs", "ln__list", "vc__get"]);
+		expect(stats.usage).toEqual([{ tool: "dd__logs", calls: 2, failedCalls: 1 }, { tool: "ln__list", calls: 1, failedCalls: 0 }, { tool: "vc__get", calls: 1, failedCalls: 0 }]);
 	});
 
 	it("counts what stayed out of the agent's context, and the calls caught before sending", () => {

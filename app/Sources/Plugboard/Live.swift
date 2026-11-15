@@ -142,31 +142,3 @@ struct SavingsBar: View {
 		.clipShape(Capsule())
 	}
 }
-
-/// The Overview's savings, in a sentence: what Plugboard kept out of the agents' context, the share
-/// of what servers sent, and the details under a bar.
-struct SavingsSummary: View {
-	let stats: ActivityStats
-
-	var body: some View {
-		let savings = stats.savings
-		VStack(alignment: .leading, spacing: 8) {
-			if let savings, savings.sentBytes > 0 {
-				let share = Int((savings.keptOut / savings.sentBytes * 100).rounded())
-				(Text("Plugboard kept ") + Text("\(tokens(savings.keptOut)) tokens").foregroundStyle(.green).bold() + Text(" out of your agents’ context, which is ") + Text("\(share)%").bold() + Text(" of what servers sent back."))
-					.font(.title3)
-					.fixedSize(horizontal: false, vertical: true)
-				SavingsBar(sent: savings.sentBytes, read: savings.readChars).frame(maxWidth: 520)
-			}
-			let details = [
-				savings.flatMap { $0.runs > 0 && $0.keptOut > 0 ? "\(tokens($0.keptOut / Double($0.runs))) tokens per run" : nil },
-				stats.definitions.map { "\($0.tools.formatted()) tool definitions (\(tokens($0.chars)) tokens) never loaded" },
-				savings.flatMap { $0.caught > 0 ? "\(plural($0.caught, "bad call")) caught before sending" : nil },
-			].compactMap { $0 }
-			if !details.isEmpty {
-				Text(details.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
-			}
-		}
-		.help("Tokens are estimated from size, about four characters to a token. Direct calls hand the reply back whole, so most of this comes from scripts.")
-	}
-}

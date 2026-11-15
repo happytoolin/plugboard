@@ -23,6 +23,14 @@ struct ActivityStats: Decodable, Sendable, Equatable {
 	var definitions: Definitions?
 	/// Every tool called in the window, once each.
 	var usedTools: [String] = []
+	/// Calls to every tool in the window, most first.
+	var usage: [Usage] = []
+
+	struct Usage: Decodable, Sendable, Equatable {
+		let tool: String
+		let calls: Int
+		let failedCalls: Int
+	}
 
 	struct Savings: Decodable, Sendable, Equatable {
 		/// Runs that recorded how much their servers sent back.
@@ -67,7 +75,7 @@ struct ActivityStats: Decodable, Sendable, Equatable {
 }
 
 extension ActivityStats {
-	private enum Keys: String, CodingKey { case since, runs, failedRuns, calls, failedCalls, agents, slowest, hourly, failedHourly, tools, previous, savings, definitions, usedTools }
+	private enum Keys: String, CodingKey { case since, runs, failedRuns, calls, failedCalls, agents, slowest, hourly, failedHourly, tools, previous, savings, definitions, usedTools, usage }
 
 	/// The fields an older daemon doesn't send default to empty.
 	init(from decoder: Decoder) throws {
@@ -86,7 +94,8 @@ extension ActivityStats {
 			previous: try? c.decodeIfPresent(Totals.self, forKey: .previous),
 			savings: try? c.decodeIfPresent(Savings.self, forKey: .savings),
 			definitions: try? c.decodeIfPresent(Definitions.self, forKey: .definitions),
-			usedTools: (try? c.decodeIfPresent([String].self, forKey: .usedTools)) ?? []
+			usedTools: (try? c.decodeIfPresent([String].self, forKey: .usedTools)) ?? [],
+			usage: (try? c.decodeIfPresent([Usage].self, forKey: .usage)) ?? []
 		)
 	}
 }

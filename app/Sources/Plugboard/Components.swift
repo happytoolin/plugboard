@@ -372,3 +372,40 @@ func durationColor(_ us: Double) -> Color {
 	NSPasteboard.general.clearContents()
 	NSPasteboard.general.setString(text, forType: .string)
 }
+
+/// Views in rows, each row as full as it fits.
+struct FlowLayout: Layout {
+	var spacing: CGFloat = 8
+	var lineSpacing: CGFloat = 4
+
+	func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+		arrange(subviews, in: proposal.width ?? .infinity).size
+	}
+
+	func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+		for (view, point) in zip(subviews, arrange(subviews, in: bounds.width).points) {
+			view.place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: .unspecified)
+		}
+	}
+
+	private func arrange(_ subviews: Subviews, in width: CGFloat) -> (points: [CGPoint], size: CGSize) {
+		var points: [CGPoint] = []
+		var x: CGFloat = 0
+		var y: CGFloat = 0
+		var line: CGFloat = 0
+		var widest: CGFloat = 0
+		for view in subviews {
+			let size = view.sizeThatFits(.unspecified)
+			if x > 0, x + size.width > width {
+				x = 0
+				y += line + lineSpacing
+				line = 0
+			}
+			points.append(CGPoint(x: x, y: y))
+			x += size.width + spacing
+			line = max(line, size.height)
+			widest = max(widest, x - spacing)
+		}
+		return (points, CGSize(width: widest, height: y + line))
+	}
+}

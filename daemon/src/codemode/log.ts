@@ -65,6 +65,8 @@ export interface ActivityStats {
 	savings: { runs: number; sentBytes: number; readChars: number; keptOut: number; caught: number };
 	/** Every tool called in the window, once each: the app names their servers. */
 	usedTools: string[];
+	/** Calls to every tool in the window, most first: the app adds them up by server. */
+	usage: { tool: string; calls: number; failedCalls: number }[];
 }
 
 /** Tools in the stats' list. */
@@ -207,6 +209,7 @@ export class ExecutionLog {
 			previous: this.totals(since - Math.max(0, now - since), since),
 			savings,
 			usedTools: [...tools.keys()].sort(),
+			usage: [...ranked].sort((a, b) => b.calls - a.calls || a.tool.localeCompare(b.tool)).map(({ tool, calls, failedCalls }) => ({ tool, calls, failedCalls })),
 		};
 	}
 

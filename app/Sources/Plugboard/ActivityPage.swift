@@ -562,11 +562,11 @@ struct RunInspector: View {
 					.font(.caption)
 					.foregroundStyle(.secondary)
 					.fixedSize(horizontal: false, vertical: true)
-				// What stayed out of the agent's context: shown only when something did.
+				// Tokens saved: what the servers sent that the agent never read. Shown only when there were some.
 				if let footprint = run.footprint, footprint.sent > footprint.read {
 					HStack(spacing: 10) {
 						SavingsBar(sent: footprint.sent, read: footprint.read).frame(width: 180)
-						(Text("\(tokens(footprint.sent - footprint.read)) tokens kept out").foregroundStyle(.green).bold() + Text(" · read \(bytes(footprint.read)) of \(bytes(footprint.sent))").foregroundStyle(.secondary))
+						(Text("\(tokens(footprint.sent - footprint.read)) tokens saved").foregroundStyle(.green).bold() + Text(" · the agent read \(bytes(footprint.read)) of \(bytes(footprint.sent))").foregroundStyle(.secondary))
 							.font(.caption)
 					}
 					.padding(.top, 2)
