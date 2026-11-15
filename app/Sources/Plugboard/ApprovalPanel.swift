@@ -109,7 +109,6 @@ private struct ApprovalCard: View {
 				// panel sizes itself to its content, and a line-limited text can answer a different height on
 				// each pass, which resizes the window in a loop until AppKit gives up.
 				.help(shortened(approval.why, to: 4_000))
-			if let askedIn = approval.askedIn { AlsoAsked(agent: askedIn) }
 
 			VStack(alignment: .leading, spacing: 6) {
 				Text("Arguments").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -191,7 +190,6 @@ private struct QuestionCard: View {
 				Text(shortened(question.message, to: 600)).font(.callout).fixedSize(horizontal: false, vertical: true)
 					.help(shortened(question.message, to: 4_000))
 			}
-			if let askedIn = question.askedIn { AlsoAsked(agent: askedIn) }
 
 			switch question.mode {
 			case .form: form
@@ -384,17 +382,6 @@ private struct FieldRow: View {
 	}
 }
 
-/// The request or question was also shown in the agent's own window.
-private struct AlsoAsked: View {
-	let agent: String
-
-	var body: some View {
-		Label("Also asked in \(agent). The first answer counts.", systemImage: "rectangle.on.rectangle")
-			.font(.caption)
-			.foregroundStyle(.secondary)
-	}
-}
-
 /// The time left as m:ss.
 private func countdown(to expires: Date, at now: Date) -> String {
 	let left = expires.timeIntervalSince(now)
@@ -513,7 +500,7 @@ extension Question {
 		     "notify": {"type": "boolean", "title": "Tell the team in Slack", "default": true},
 		     "email": {"type": "string", "title": "Reporter’s email", "format": "email"}
 		   }, "required": ["team", "priority"]},
-		   "askedIn": "claude-code", "createdAt": \(now), "expiresAt": \(now + 290_000)},
+		   "createdAt": \(now), "expiresAt": \(now + 290_000)},
 		  {"id": "demoq002", "server": "stripe", "client": "codex", "toolId": "stripe__create_payment_link", "mode": "url",
 		   "message": "Confirm the payment method for this account.",
 		   "url": "https://connect.stripe.com/setup/s/acct_1Nv0FGQ9RKHgCVdK/RvVq3s2Lx4Hn", "host": "connect.stripe.com",

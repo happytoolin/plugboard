@@ -118,6 +118,12 @@ struct MenuBarMenu: View {
 				ApprovalPanel.shared.show()
 				NSApp.activate()
 			}
+		}
+		ForEach(Array(Set(store.waitingInAgents)).sorted(), id: \.self) { agent in
+			let count = store.waitingInAgents.filter { $0 == agent }.count
+			Text("\(plural(count, "request")) waiting for your answer in \(agent)")
+		}
+		if store.waitingCount > 0 || !store.waitingInAgents.isEmpty {
 			Divider()
 		}
 		switch store.daemon {

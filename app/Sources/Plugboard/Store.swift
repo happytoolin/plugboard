@@ -223,6 +223,8 @@ final class Store {
 	private(set) var questions: [Question] = []
 	/// Everything waiting for the user in the approval panel.
 	var waitingCount: Int { approvals.count + questions.count }
+	/// The agents whose own windows are asking the user right now, one entry per request.
+	private(set) var waitingInAgents: [String] = []
 	/// The last thing that failed, shown as a banner until dismissed or timed out.
 	var problem: Problem?
 	/// Loads that failed, shown in place with Try Again.
@@ -785,7 +787,14 @@ final class Store {
 		}
 	}
 
-	private func show(_ pending: [Approval], _ asked: [Question]) {
+	/// What the daemon says is waiting. A request it also put in the agent's own window waits there:
+	/// the agent only goes on once that window is answered, so an answer here would make two. It
+	/// comes here only if the user dismisses it there (the daemon then drops `askedIn`), and pops up then.
+	private func show(_ allPending: [Approval], _ allAsked: [Question]) {
+		let pending = allPending.filter { $0.askedIn == nil }
+		let asked = allAsked.filter { $0.askedIn == nil }
+		let elsewhere = allPending.compactMap(\.askedIn) + allAsked.compactMap(\.askedIn)
+		if elsewhere != waitingInAgents { waitingInAgents = elsewhere }
 		let ids = pending.map(\.id) + asked.map(\.id)
 		let freshApprovals = pending.filter { !announced.contains($0.id) }
 		let freshQuestions = asked.filter { !announced.contains($0.id) }

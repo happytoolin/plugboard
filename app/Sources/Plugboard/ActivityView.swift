@@ -83,15 +83,6 @@ final class TraceTree {
 	/// The spans shown (under the run, or everything with the plumbing), top down in time order,
 	/// folded repeats included.
 	let shown: [ShownSpan]
-	/// The critical path, as Jaeger and Datadog draw it: for each span on it, the stretches of its
-	/// time nothing under it was running for. Shorten these and the run gets shorter.
-	let critical: [String: [ClosedRange<Double>]]
-	/// Each service's share of the time, by self time (Datadog's "% exec time"), the most first.
-	let services: [ServiceShare]
-	/// The spans by service and operation (Datadog's span list), the most self time first.
-	let groups: [SpanGroup]
-	/// The self time of every span shown, together.
-	let selfTotal: Double
 	/// How deep the tree goes, counting from 1.
 	var depth: Int { (shown.map(\.depth).max() ?? -1) + 1 }
 
@@ -155,18 +146,6 @@ final class TraceTree {
 			for case let .span(child) in node.items.reversed() { walk.append((child, depth + 1)) }
 		}
 		self.shown = shown
-		critical = Self.criticalPath(from: top)
-		var byService: [String: ServiceShare] = [:]
-		var byOperation: [String: SpanGroup] = [:]
-		for entry in shown {
-			let span = entry.node.span
-			byService[span.service, default: ServiceShare(service: span.service)].add(entry.node)
-			byOperation["\(span.service)\u{0}\(span.operation)", default: SpanGroup(service: span.service, operation: span.operation)].add(entry.node)
-		}
-		let services = byService.values.sorted { ($0.selfTime, $1.service) > ($1.selfTime, $0.service) }
-		self.services = services
-		groups = byOperation.values.sorted { ($0.selfTime, $1.id) > ($1.selfTime, $0.id) }
-		selfTotal = services.reduce(0) { $0 + $1.selfTime }
 		for node in order {
 			node.items = Self.fold(node.items, under: node.span.id)
 			node.childCount = node.items.reduce(0) { count, item in
@@ -181,52 +160,6 @@ final class TraceTree {
 		start = low.isFinite ? low : 0
 		total = max(1, high.isFinite ? high - start : 1)
 		allNodes = order
-	}
-
-	/// Walks back from the end of each top span: the child that finished last is what it waited on,
-	/// then whichever finished before that child started, and so on down; the gaps between are the
-	/// span's own. Without recursion, so a deep chain is fine.
-	static func criticalPath(from tops: [SpanNode]) -> [String: [ClosedRange<Double>]] {
-		struct Frame {
-			let node: SpanNode
-			var cursor: Double
-			let children: [SpanNode]
-			var next = 0
-		}
-		func frame(_ node: SpanNode, until end: Double) -> Frame {
-			let children = node.items.compactMap { item -> SpanNode? in
-				guard case let .span(child) = item, child.span.start_us.isFinite, child.span.end.isFinite else { return nil }
-				return child
-			}.sorted { $0.span.end > $1.span.end }
-			return Frame(node: node, cursor: min(end, node.span.end), children: children)
-		}
-		var path: [String: [ClosedRange<Double>]] = [:]
-		func own(_ node: SpanNode, _ from: Double, _ to: Double) {
-			if to > from { path[node.span.id, default: []].append(from...to) }
-		}
-		for top in tops where top.span.start_us.isFinite && top.span.end.isFinite {
-			var stack = [frame(top, until: top.span.end)]
-			while var current = stack.popLast() {
-				let begin = current.node.span.start_us
-				if current.next < current.children.count {
-					let child = current.children[current.next]
-					current.next += 1
-					// A child that starts after the cursor ran while nothing was waiting on it.
-					guard child.span.start_us < current.cursor, current.cursor > begin else {
-						stack.append(current)
-						continue
-					}
-					let end = min(child.span.end, current.cursor)
-					own(current.node, end, current.cursor)
-					current.cursor = max(child.span.start_us, begin)
-					stack.append(current)
-					stack.append(frame(child, until: end))
-				} else {
-					own(current.node, begin, current.cursor)
-				}
-			}
-		}
-		return path
 	}
 
 	/// Each node lets go of its children here, while this list still holds them all. Otherwise a
@@ -277,47 +210,6 @@ final class TraceTree {
 struct ShownSpan {
 	let node: SpanNode
 	let depth: Int
-}
-
-/// One service's part of a trace.
-struct ServiceShare: Identifiable {
-	let service: String
-	var selfTime = 0.0
-	var spans = 0
-	var errors = 0
-	var id: String { service }
-
-	init(service: String) { self.service = service }
-
-	mutating func add(_ node: SpanNode) {
-		selfTime += node.selfTime
-		spans += 1
-		if node.span.failed { errors += 1 }
-	}
-}
-
-/// The spans with one service and operation, as Datadog's span list groups them.
-struct SpanGroup: Identifiable {
-	let service: String
-	let operation: String
-	var nodes: [SpanNode] = []
-	var selfTime = 0.0
-	var totalTime = 0.0
-	var errors = 0
-	var id: String { "\(service)\u{0}\(operation)" }
-	var average: Double { nodes.isEmpty ? 0 : totalTime / Double(nodes.count) }
-
-	init(service: String, operation: String) {
-		self.service = service
-		self.operation = operation
-	}
-
-	mutating func add(_ node: SpanNode) {
-		nodes.append(node)
-		selfTime += node.selfTime
-		totalTime += node.span.duration_us ?? max(0, node.span.end - node.span.start_us)
-		if node.span.failed { errors += 1 }
-	}
 }
 
 /// One line of the trace as shown: a span at its depth, a fold of repeats, or an opened span's detail.

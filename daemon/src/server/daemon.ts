@@ -66,6 +66,8 @@ const REFRESH_EVERY_MS = 2 * 60_000;
 /** A connection that failed is tried again after this long, so a passing outage does not stick. */
 const RETRY_ERROR_MS = 5 * 60_000;
 const DEFAULT_TTL_MS = 24 * 60 * 60_000;
+/** A server's own TTL is kept to at least this: some ask for a minute, which means a reload at every poll. */
+const MIN_TTL_MS = 10 * 60_000;
 const FLOW_TTL_MS = 10 * 60_000;
 /** A burst of change notices from one server becomes one reload. */
 const LIST_CHANGED_DEBOUNCE_MS = 500;
@@ -181,7 +183,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			const status = await serverStatus(name, server, ctx.catalog, health);
 			if (status.status === "needs-auth" || status.status === "auth-expired" || status.status === "needs-secret") continue;
 			const entry = info.get(name);
-			const ttl = entry?.ttlMs && entry.ttlMs > 0 ? Math.max(entry.ttlMs, 60_000) : DEFAULT_TTL_MS;
+			const ttl = entry?.ttlMs && entry.ttlMs > 0 ? Math.max(entry.ttlMs, MIN_TTL_MS) : DEFAULT_TTL_MS;
 			const stale = !entry || Date.now() - entry.fetchedAt >= ttl;
 			const retry = health?.state === "error" && Date.now() - health.since >= RETRY_ERROR_MS;
 			if (stale || retry) due.push(name);
@@ -541,6 +543,9 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 				url.pathname = "/mcp";
 				request = new Request(url.href, { method: request.method, headers: request.headers, body: request.body, signal: request.signal, duplex: "half" } as RequestInit);
 			}
+			// The app's and the CLI's reads (status, logs, approvals, traces) poll every few seconds:
+			// spans for them would bury the agents' requests. Changes and MCP requests get a span.
+			if (request.method === "GET" && url.pathname.startsWith("/api/")) return api.handle(request, url);
 			// One server span per request, continuing the caller's trace (the bridge sends traceparent).
 			const mcpMethod = request.headers.get("mcp-method");
 			return inSpan(
