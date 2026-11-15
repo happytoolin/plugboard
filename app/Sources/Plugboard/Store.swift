@@ -225,6 +225,9 @@ final class Store {
 	var waitingCount: Int { approvals.count + questions.count }
 	/// The agents whose own windows are asking the user right now, one entry per request.
 	private(set) var waitingInAgents: [String] = []
+	/// Scripts and calls running now (long-polled from `/api/running`), oldest first.
+	private(set) var running: [LiveRun] = []
+	private var runningLoop: Task<Void, Never>?
 	/// The last thing that failed, shown as a banner until dismissed or timed out.
 	var problem: Problem?
 	/// Loads that failed, shown in place with Try Again.
@@ -322,6 +325,7 @@ final class Store {
 		}
 		Notifier.setUp()
 		approvalsLoop = Task { await watchApprovals() }
+		runningLoop = Task { await watchRunning() }
 		// PLUGBOARD_DEMO_APPROVAL shows a sample request (for snapshots of the panel).
 		if ProcessInfo.processInfo.environment["PLUGBOARD_DEMO_APPROVAL"] != nil { approvals = [Approval.demo]; ApprovalPanel.shared.show() }
 		// PLUGBOARD_DEMO_QUESTION shows a sample form and a sample link (for snapshots of the panel); =link shows the link first.
@@ -790,6 +794,31 @@ final class Store {
 	/// What the daemon says is waiting. A request it also put in the agent's own window waits there:
 	/// the agent only goes on once that window is answered, so an answer here would make two. It
 	/// comes here only if the user dismisses it there (the daemon then drops `askedIn`), and pops up then.
+	/// Runs in progress, long-polled like approvals. A run that ends brings in the new run list at once.
+	private func watchRunning() async {
+		var version: Int?
+		while !Task.isCancelled {
+			guard let client else {
+				try? await Task.sleep(for: .seconds(2))
+				continue
+			}
+			do {
+				var query = [URLQueryItem(name: "wait", value: "1")]
+				if let version { query.append(URLQueryItem(name: "after", value: String(version))) }
+				let list: RunningList = try await client.get("api/running", query: query, timeout: 40)
+				version = list.version
+				let ended = !Set(running.map(\.id)).subtracting(list.runs.map(\.id)).isEmpty
+				if list.runs != running { withAnimation(Motion.quick) { running = list.runs } }
+				if ended { await update() }
+			} catch {
+				version = nil
+				if !running.isEmpty { running = [] }
+				// An older daemon has no /api/running: try again now and then.
+				try? await Task.sleep(for: .seconds(5))
+			}
+		}
+	}
+
 	private func show(_ allPending: [Approval], _ allAsked: [Question]) {
 		let pending = allPending.filter { $0.askedIn == nil }
 		let asked = allAsked.filter { $0.askedIn == nil }

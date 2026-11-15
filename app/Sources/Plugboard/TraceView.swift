@@ -166,6 +166,10 @@ extension Trace.Span {
 	var replyGist: PrettyJSON.Gist? { reply.flatMap(PrettyJSON.gist) }
 	/// A call by its tool's name in words; Plumbing's own spans by their names.
 	var title: String { server != nil ? Readable.tool(operation) : operation }
+	/// The size of the server's reply, in bytes.
+	var replyBytes: Double? { attributes?["plugboard.tool.result_bytes"]?.string.flatMap(Double.init) }
+	/// How long the call waited for the user's approval, in milliseconds.
+	var approvalWaitMs: Double? { attributes?["plugboard.approval.wait_ms"]?.string.flatMap(Double.init) }
 }
 
 // MARK: - One step
@@ -262,12 +266,27 @@ private struct StepCard: View {
 				.buttonStyle(.plain)
 				.help(collapsed ? "Show what it called" : "Hide what it called")
 			}
+			if let waited = span.approvalWaitMs, waited >= 1000 {
+				chip("⏳ waited \(formatMicroseconds(waited * 1000)) for you")
+					.help("This call waited for your approval before it ran")
+			}
+			if let size = span.replyBytes { chip(bytes(size)).help("The size of the server's reply") }
 			Text(span.open ? "running…" : formatMicroseconds(span.duration_us ?? 0))
 				.font(.callout.monospacedDigit())
 				.foregroundStyle(durationColor(span.duration_us ?? 0))
 		}
 		.font(.callout)
 		.contentShape(Rectangle())
+	}
+
+	private func chip(_ text: String) -> some View {
+		Text(text)
+			.font(.caption.monospacedDigit())
+			.foregroundStyle(.secondary)
+			.padding(.horizontal, 7)
+			.padding(.vertical, 1)
+			.background(Color.primary.opacity(0.07), in: Capsule())
+			.fixedSize()
 	}
 
 	/// Closed, a hint of the call: why it failed, an error its reply reports, what sets it apart from

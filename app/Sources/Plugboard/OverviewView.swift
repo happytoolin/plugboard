@@ -1,7 +1,8 @@
 import Charts
 import SwiftUI
 
-/// Overview: the first page. The last 24 hours in four cards, each against the 24 hours before (a
+/// Overview: the first page. What is running now; what Plugboard kept out of the agents' context;
+/// the last 24 hours in four cards, each against the 24 hours before (a
 /// card opens Activity, filtered to what it counts); runs by the hour, failures in red; what needs
 /// the user; and the most used tools beside the latest failures.
 struct OverviewView: View {
@@ -9,8 +10,10 @@ struct OverviewView: View {
 
 	var body: some View {
 		RowsPage {
+			RunningStrip()
 			RowsSection(title: "Last 24 hours") {
 				if let stats = store.activityStats {
+					SavingsSummary(stats: stats).padding(.top, 8)
 					OverviewCards(stats: stats).padding(.vertical, 8)
 				} else {
 					ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 86)
@@ -131,7 +134,7 @@ private struct OverviewCards: View {
 			} label: {
 				Card(title: "Agents") {
 					Text(stats.agents.count.formatted()).font(.title2.weight(.semibold)).monospacedDigit()
-					Text(stats.agents.prefix(3).map(\.client).joined(separator: ", ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+					Text(stats.agents.prefix(3).map { AgentIcon.name($0.client, in: store) }.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
 				}
 			}
 			.buttonStyle(.plain)
@@ -433,7 +436,8 @@ private struct FailureRow: View {
 }
 
 /// A tool's name without its server's prefix, when the server is known.
+/// A tool by its name in words, without its server's prefix.
 @MainActor private func toolName(_ tool: String, store: Store) -> String {
-	guard let server = store.server(forTool: tool) else { return tool }
-	return String(tool.dropFirst(server.toolPrefix.count))
+	guard let server = store.server(forTool: tool) else { return Readable.tool(tool) }
+	return Readable.tool(String(tool.dropFirst(server.toolPrefix.count)))
 }

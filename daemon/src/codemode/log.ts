@@ -57,6 +57,12 @@ export interface ActivityStats {
 	tools: { tool: string; calls: number; failedCalls: number; avgMs: number }[];
 	/** The same totals for the window just before, as long as this one: for "since yesterday". */
 	previous: { runs: number; failedRuns: number; calls: number; failedCalls: number };
+	/**
+	 * What stayed out of the agents' context: the bytes servers sent back to runs that recorded them,
+	 * against the characters those runs handed the agent. `caught` counts calls Plugboard refused to
+	 * send because their arguments were wrong ("Not sent: …").
+	 */
+	savings: { runs: number; sentBytes: number; readChars: number; keptOut: number; caught: number };
 }
 
 /** Tools in the stats' list. */
@@ -143,8 +149,9 @@ export class ExecutionLog {
 
 	/** Counts since a time for the Activity overview; reads only what it counts, not the scripts. */
 	stats(since: number, now = Date.now()): ActivityStats {
-		type Slim = { client: string; ok: number; calls: string; started_at: number };
-		const rows = this.db.query<Slim, [number]>("select client, ok, calls, started_at from executions where started_at >= ?").all(since);
+		type Slim = { client: string; ok: number; calls: string; started_at: number; output_chars: number | null };
+		const rows = this.db.query<Slim, [number]>("select client, ok, calls, started_at, output_chars from executions where started_at >= ?").all(since);
+		const savings = { runs: 0, sentBytes: 0, readChars: 0, keptOut: 0, caught: 0 };
 		const hours = Math.min(48, Math.max(1, Math.ceil((now - since) / 3_600_000)));
 		const hourly = new Array<number>(hours).fill(0);
 		const failedHourly = new Array<number>(hours).fill(0);
@@ -157,6 +164,14 @@ export class ExecutionLog {
 			if (row.ok !== 1) failedRuns++;
 			agents.set(row.client, (agents.get(row.client) ?? 0) + 1);
 			const list = callsOf(row.calls);
+			const sent = list.reduce((sum, call) => sum + (Number.isFinite(call.bytes) ? (call.bytes as number) : 0), 0);
+			if (sent > 0 && row.output_chars !== null) {
+				savings.runs++;
+				savings.sentBytes += sent;
+				savings.readChars += row.output_chars;
+				savings.keptOut += Math.max(0, sent - row.output_chars);
+			}
+			savings.caught += list.filter((call) => call.error?.startsWith("Not sent:")).length;
 			const hour = Math.floor((row.started_at - since) / 3_600_000);
 			if (hour >= 0 && hour < hours) {
 				hourly[hour] = (hourly[hour] ?? 0) + 1;
@@ -188,6 +203,7 @@ export class ExecutionLog {
 			failedHourly,
 			tools: busiest,
 			previous: this.totals(since - Math.max(0, now - since), since),
+			savings,
 		};
 	}
 

@@ -111,6 +111,8 @@ struct Execution: Decodable, Identifiable, Sendable, Equatable {
 	let startedAt: Double
 	let durationMs: Double
 	let outputPreview: String?
+	/// How much of the run's output the agent read, in characters.
+	let outputChars: Double?
 	let traceId: String?
 	/// Worked out once, when read, not on every redraw: a script can be megabytes and make
 	/// thousands of calls.
@@ -136,6 +138,8 @@ struct Execution: Decodable, Identifiable, Sendable, Equatable {
 		let id: String
 		let ok: Bool
 		let ms: Double
+		/// How big the server's reply was, in bytes (runs logged before this was kept have none).
+		var bytes: Double?
 	}
 
 	/// One tool's calls in a run: the run at a glance.
@@ -147,7 +151,14 @@ struct Execution: Decodable, Identifiable, Sendable, Equatable {
 
 	var date: Date { Date(timeIntervalSince1970: startedAt.isFinite ? startedAt / 1000 : 0) }
 
-	private enum CodingKeys: String, CodingKey { case id, kind, client, code, ok, error, calls, startedAt, durationMs, outputPreview, traceId }
+	/// What the servers sent back and what the agent read of it, when the run recorded both.
+	var footprint: (sent: Double, read: Double)? {
+		let sent = calls.reduce(0.0) { $0 + (($1.bytes ?? 0).isFinite ? $1.bytes ?? 0 : 0) }
+		guard sent > 0, let read = outputChars, read.isFinite else { return nil }
+		return (sent, read)
+	}
+
+	private enum CodingKeys: String, CodingKey { case id, kind, client, code, ok, error, calls, startedAt, durationMs, outputPreview, outputChars, traceId }
 
 	/// Only the id is required; anything else missing or of the wrong type reads as empty.
 	init(from decoder: Decoder) throws {
@@ -162,6 +173,7 @@ struct Execution: Decodable, Identifiable, Sendable, Equatable {
 		startedAt = (try? container.decode(Double.self, forKey: .startedAt)) ?? 0
 		durationMs = (try? container.decode(Double.self, forKey: .durationMs)) ?? 0
 		outputPreview = try? container.decodeIfPresent(String.self, forKey: .outputPreview)
+		outputChars = try? container.decodeIfPresent(Double.self, forKey: .outputChars)
 		traceId = try? container.decodeIfPresent(String.self, forKey: .traceId)
 		summary = Self.summary(of: code, kind: kind)
 		lines = code.utf8.reduce(1) { $1 == 10 ? $0 + 1 : $0 }

@@ -17,6 +17,25 @@ struct ActivityStats: Decodable, Sendable, Equatable {
 	var tools: [ToolUse] = []
 	/// The same totals for the window before, for "since yesterday" (none from an older daemon).
 	var previous: Totals?
+	/// What stayed out of the agents' context (none from an older daemon).
+	var savings: Savings?
+	/// The upstream tools' definitions, which agents never load through Plugboard.
+	var definitions: Definitions?
+
+	struct Savings: Decodable, Sendable, Equatable {
+		/// Runs that recorded how much their servers sent back.
+		let runs: Int
+		let sentBytes: Double
+		let readChars: Double
+		let keptOut: Double
+		/// Calls refused before sending, for wrong arguments.
+		let caught: Int
+	}
+
+	struct Definitions: Decodable, Sendable, Equatable {
+		let tools: Int
+		let chars: Double
+	}
 
 	struct ToolUse: Decodable, Sendable, Equatable, Identifiable {
 		let tool: String
@@ -46,7 +65,7 @@ struct ActivityStats: Decodable, Sendable, Equatable {
 }
 
 extension ActivityStats {
-	private enum Keys: String, CodingKey { case since, runs, failedRuns, calls, failedCalls, agents, slowest, hourly, failedHourly, tools, previous }
+	private enum Keys: String, CodingKey { case since, runs, failedRuns, calls, failedCalls, agents, slowest, hourly, failedHourly, tools, previous, savings, definitions }
 
 	/// The fields an older daemon doesn't send default to empty.
 	init(from decoder: Decoder) throws {
@@ -62,7 +81,9 @@ extension ActivityStats {
 			hourly: try c.decode([Int].self, forKey: .hourly),
 			failedHourly: (try? c.decodeIfPresent([Int].self, forKey: .failedHourly)) ?? [],
 			tools: (try? c.decodeIfPresent([ToolUse].self, forKey: .tools)) ?? [],
-			previous: try? c.decodeIfPresent(Totals.self, forKey: .previous)
+			previous: try? c.decodeIfPresent(Totals.self, forKey: .previous),
+			savings: try? c.decodeIfPresent(Savings.self, forKey: .savings),
+			definitions: try? c.decodeIfPresent(Definitions.self, forKey: .definitions)
 		)
 	}
 }

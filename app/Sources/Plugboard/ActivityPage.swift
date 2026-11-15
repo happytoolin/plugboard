@@ -144,6 +144,7 @@ private struct ActivityFeed: View {
 		ScrollViewReader { proxy in
 			ScrollView {
 				LazyVStack(alignment: .leading, spacing: 0) {
+					RunningStrip()
 					FilterBar(runs: runs, filter: $filter).padding(.top, compact ? 10 : 14)
 					if days.isEmpty {
 						Text("No runs match.").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 40)
@@ -561,6 +562,16 @@ struct RunInspector: View {
 					.font(.caption)
 					.foregroundStyle(.secondary)
 					.fixedSize(horizontal: false, vertical: true)
+				// What stayed out of the agent's context: shown only when something did.
+				if let footprint = run.footprint, footprint.sent > footprint.read {
+					HStack(spacing: 10) {
+						SavingsBar(sent: footprint.sent, read: footprint.read).frame(width: 180)
+						(Text("\(tokens(footprint.sent - footprint.read)) tokens kept out").foregroundStyle(.green).bold() + Text(" · read \(bytes(footprint.read)) of \(bytes(footprint.sent))").foregroundStyle(.secondary))
+							.font(.caption)
+					}
+					.padding(.top, 2)
+					.help("The servers sent \(bytes(footprint.sent)); the agent read \(bytes(footprint.read)) of the script's result")
+				}
 			}
 			Spacer(minLength: 8)
 			Menu {

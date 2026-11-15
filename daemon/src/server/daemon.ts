@@ -11,6 +11,7 @@ import pkg from "../../package.json" with { type: "json" };
 import { ATTR_HTTP_REQUEST_METHOD, ATTR_HTTP_RESPONSE_STATUS_CODE, ATTR_MCP_METHOD_NAME, ATTR_URL_PATH, PB } from "../trace/semconv.ts";
 import { emitEvent, extractContext, inSpan } from "../trace/telemetry.ts";
 import { Context } from "../cli/context.ts";
+import { liveRuns } from "../codemode/live.ts";
 import { refreshServer } from "../cli/servers.ts";
 import { loadConfig, setConfigValue, setPolicyRule, watchConfig } from "../config/file.ts";
 import { BUILTIN_SERVER, BUILTIN_TOOLS, Builtin } from "../manage/builtin.ts";
@@ -204,6 +205,17 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 	};
 
 	const json = (value: unknown, status = 200) => Response.json(value, { status });
+	// The upstream tools' definitions, as an agent connected to each server would load them: Plugboard
+	// shows agents its own few tools instead. Measured once a minute at most.
+	let definitions: { at: number; tools: number; chars: number } | undefined;
+	const definitionsSize = () => {
+		if (!definitions || Date.now() - definitions.at > 60_000) {
+			const tools = ctx.catalog.tools().filter((tool) => tool.server !== BUILTIN_SERVER && tool.server !== "recipes");
+			const chars = tools.reduce((sum, tool) => sum + tool.name.length + (tool.description?.length ?? 0) + JSON.stringify(tool.inputSchema ?? {}).length, 0);
+			definitions = { at: Date.now(), tools: tools.length, chars };
+		}
+		return { tools: definitions.tools, chars: definitions.chars };
+	};
 
 	/** Begin an OAuth sign-in. The browser opens startUrl: Plugboard's page says where the user is going first. */
 	const startSignIn = async (name: string, clientId?: string): Promise<{ flowId: string; startUrl: string; authorizationUrl: string }> => {
@@ -316,7 +328,8 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 		})
 		.get("/api/log", ({ url }) => ctx.log.recent(Math.min(Math.max(wholeNumber(url, "limit", 20) ?? 20, 1), 500), wholeNumber(url, "before")))
 		// Totals since a time (the app sends the start of the day), for the overview above Activity.
-		.get("/api/log/stats", ({ url }) => ctx.log.stats(wholeNumber(url, "since") ?? Date.now() - 86_400_000))
+		.get("/api/log/stats", ({ url }) => ({ ...ctx.log.stats(wholeNumber(url, "since") ?? Date.now() - 86_400_000), definitions: definitionsSize() }))
+		.get("/api/running", ({ request, url }) => (url.searchParams.get("wait") === "1" ? liveRuns.wait(wholeNumber(url, "after"), 25_000, request.signal) : liveRuns.snapshot()))
 		.get("/api/catalog", () => {
 			// Every tool of every configured server (and the recipes), one line each: what the app's search looks through.
 			const servers = ctx.currentConfig().servers;

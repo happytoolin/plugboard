@@ -67,6 +67,37 @@ describe("the activity log", () => {
 		]);
 		// The three hours before: only "old".
 		expect(stats.previous).toEqual({ runs: 1, failedRuns: 0, calls: 1, failedCalls: 0 });
+		// No run recorded its reply sizes.
+		expect(stats.savings).toEqual({ runs: 0, sentBytes: 0, readChars: 0, keptOut: 0, caught: 0 });
+	});
+
+	it("counts what stayed out of the agent's context, and the calls caught before sending", () => {
+		const log = new ExecutionLog(openStateDb(":memory:"));
+		const at = Date.now() - 60_000;
+		log.add({ id: "s", kind: "execute", client: "c", code: "x", ok: true, calls: [{ id: "a__b", ok: true, ms: 1, bytes: 40_000 }, { id: "a__b", ok: true, ms: 1, bytes: 1_000 }], startedAt: at, durationMs: 1, outputPreview: "", outputChars: 3_000 });
+		// A direct call handed back whole: read more than sent (formatting) counts as nothing kept out.
+		log.add({ id: "d", kind: "call", client: "c", code: "x", ok: true, calls: [{ id: "a__b", ok: true, ms: 1, bytes: 500 }], startedAt: at, durationMs: 1, outputPreview: "", outputChars: 520 });
+		log.add({ id: "n", kind: "execute", client: "c", code: "x", ok: false, calls: [{ id: "a__b", ok: false, ms: 0, error: 'Not sent: tools.a.b: "limit" should be a number' }], startedAt: at, durationMs: 1, outputPreview: "", outputChars: 10 });
+		expect(log.stats(at - 1).savings).toEqual({ runs: 2, sentBytes: 41_500, readChars: 3_520, keptOut: 38_000, caught: 1 });
+	});
+});
+
+describe("runs in progress", () => {
+	it("list each run and its calls in flight until they end, and wake a waiting poll", async () => {
+		const { LiveRuns } = await import("../src/codemode/live.ts");
+		const live = new LiveRuns();
+		const first = live.snapshot();
+		const woke = live.wait(first.version, 5_000);
+		live.start("x1", "execute", "claude-code");
+		expect((await woke).runs.map((run) => run.id)).toEqual(["x1"]);
+		const end = live.call("x1", "vercel__get_runtime_logs");
+		expect(live.snapshot().runs[0]?.calls.map((call) => call.tool)).toEqual(["vercel__get_runtime_logs"]);
+		end(false);
+		expect(live.snapshot().runs[0]).toMatchObject({ done: 1, failed: 1, calls: [] });
+		live.end("x1");
+		expect(live.snapshot().runs).toEqual([]);
+		// An unknown run's call is a no-op.
+		live.call("nope", "t")(true);
 	});
 });
 

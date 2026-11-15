@@ -1,3 +1,4 @@
+import { liveRuns } from "./live.ts";
 import { randomBytes } from "node:crypto";
 import { type CodemodeResult, type CodemodeTool, parseCodemodeSource } from "@earendil-works/pi-codemode";
 import { checkArgs } from "./args-check.ts";
@@ -882,6 +883,15 @@ export class CodeRunner {
 
 	private async executeNow(source: string, options: ExecuteOptions, span: Span): Promise<ExecuteOutcome> {
 		const executionId = `x_${randomBytes(6).toString("hex")}`;
+		liveRuns.start(executionId, "execute", options.client);
+		try {
+			return await this.executeLive(source, options, span, executionId);
+		} finally {
+			liveRuns.end(executionId);
+		}
+	}
+
+	private async executeLive(source: string, options: ExecuteOptions, span: Span, executionId: string): Promise<ExecuteOutcome> {
 		span.setAttribute(PB.executionId, executionId);
 		// Tool calls arrive from the sandbox worker; parent them on this span explicitly.
 		const scriptContext = context.active();
@@ -959,6 +969,7 @@ export class CodeRunner {
 					deadline.callStarted();
 					const started = performance.now();
 					const record: CallRecord = { id: tool.id, ok: false, ms: 0, args: argsHash(args ?? {}) };
+					const endCall = liveRuns.call(executionId, tool.id);
 					try {
 						const result = await context.with(scriptContext, () =>
 							this.invoke(tool, args, { signal, client: options.client, ...(options.approver ? { approver: options.approver } : {}), ...(options.elicit ? { elicit: options.elicit } : {}) }),
@@ -972,6 +983,7 @@ export class CodeRunner {
 						throw error;
 					} finally {
 						record.ms = Math.round(performance.now() - started);
+						endCall(record.ok);
 						calls.push(record);
 						deadline.callEnded();
 						try {
@@ -1020,6 +1032,7 @@ export class CodeRunner {
 					deadline.callStarted();
 					const started = performance.now();
 					const record: CallRecord = { id: `${server}__resources`, ok: false, ms: 0, args: argsHash({ uri }) };
+					const endCall = liveRuns.call(executionId, `${server}__resources`);
 					try {
 						const value = await context.with(scriptContext, () =>
 							this.readResource(server, uri, { signal, client: options.client, ...(options.elicit ? { elicit: options.elicit } : {}) }),
@@ -1032,6 +1045,7 @@ export class CodeRunner {
 						throw error;
 					} finally {
 						record.ms = Math.round(performance.now() - started);
+						endCall(record.ok);
 						calls.push(record);
 						deadline.callEnded();
 					}
@@ -1143,9 +1157,12 @@ export class CodeRunner {
 			return { content: [{ type: "text", text: outcome.text }, ...outcome.images.map((image) => ({ type: "image" as const, ...image }))], ...(outcome.ok ? {} : { isError: true }) };
 		}
 		const startedAt = Date.now();
+		const id = `c_${startedAt.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 		const record: CallRecord = { id: tool.id, ok: false, ms: 0, args: argsHash(args) };
 		let output = "";
 		let cut = false;
+		liveRuns.start(id, "call", options.client);
+		const endCall = liveRuns.call(id, tool.id);
 		try {
 			const result = await this.invoke(tool, args, options);
 			record.bytes = jsonBytes(result);
@@ -1162,8 +1179,10 @@ export class CodeRunner {
 			throw error;
 		} finally {
 			record.ms = Date.now() - startedAt;
+			endCall(record.ok);
+			liveRuns.end(id);
 			this.deps.log.add({
-				id: `c_${startedAt.toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+				id,
 				kind: "call",
 				client: options.client,
 				code: `${tool.id}(${JSON.stringify(args).slice(0, 500)})`,
