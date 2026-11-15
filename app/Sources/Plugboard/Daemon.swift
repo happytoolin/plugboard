@@ -118,8 +118,14 @@ struct Execution: Decodable, Identifiable, Sendable, Equatable {
 	let lines: Int
 	let failedCalls: Int
 	let callGroups: [CallGroup]
+	/// What it did in words: the tools it called ("Get service details ×2"), or its first line.
+	let headline: String
+	/// What its output says about itself (`PrettyJSON.gist`): a direct call's reply, or the script's result.
+	let outputGist: PrettyJSON.Gist?
 	/// The line under the run on the Activity timeline (see `detail(of:)`).
 	let timelineDetail: String?
+	/// It went through, but a reply says something went wrong: drawn amber, not red.
+	var mentionsError: Bool { ok && failedCalls == 0 && outputGist?.error == true }
 
 	struct Call: Decodable, Sendable, Equatable {
 		/// The tool id, for example linear__list_issues.
@@ -157,7 +163,9 @@ struct Execution: Decodable, Identifiable, Sendable, Equatable {
 		lines = code.utf8.reduce(1) { $1 == 10 ? $0 + 1 : $0 }
 		failedCalls = calls.reduce(0) { $1.ok ? $0 : $0 + 1 }
 		callGroups = Self.groups(calls)
-		timelineDetail = Self.detail(error: error, failedCalls: failedCalls, calls: calls.count, kind: kind, code: code, summary: summary, callGroups: callGroups)
+		headline = Self.headline(callGroups, summary: summary)
+		outputGist = outputPreview.flatMap(PrettyJSON.gist)
+		timelineDetail = Self.detail(error: error, failedCalls: failedCalls, calls: calls.count, kind: kind, code: code, gist: outputGist, callGroups: callGroups)
 	}
 
 	/// The script's first meaningful line, short enough for one row. Stops at the first line rather

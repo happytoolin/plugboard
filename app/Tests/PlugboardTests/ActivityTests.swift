@@ -47,7 +47,7 @@ struct ActivityTests {
 		let items = Timeline.build(runs, now: Self.now, calendar: Self.utc)[0].sessions[0].items
 		#expect(items.map { $0.runs.map(\.id) } == [["a", "b", "c"], ["d"], ["e"]])
 		#expect(items[0].id == "burst-a")
-		#expect(runs[3].headline == "list_issues ×2")
+		#expect(runs[3].headline == "List issues ×2")
 	}
 
 	@Test func `filters by agent, server, and failures`() throws {
@@ -107,12 +107,31 @@ struct ActivityTests {
 		let body = json(["requestId": "r1", "error": "FORBIDDEN: Service does not allow MCP calls", "status": 403])
 		let text = json(["result": ["message": "Failed to retrieve service details: HTTP 403: \(body)", "status": "error"]])
 		let reply = json([["type": "text", "text": text]])
-		#expect(PrettyJSON.gist(reply) == "Failed to retrieve service details: HTTP 403: FORBIDDEN: Service does not allow MCP calls")
-		#expect(PrettyJSON.gist(#"{"error":{"code":5,"message":"Not found"}}"#) == "Not found")
+		#expect(PrettyJSON.gist(reply) == PrettyJSON.Gist(text: "Failed to retrieve service details: HTTP 403: FORBIDDEN: Service does not allow MCP calls", error: true))
+		#expect(PrettyJSON.gist(#"{"error":{"code":5,"message":"Not found"}}"#) == PrettyJSON.Gist(text: "Not found", error: true))
+		#expect(PrettyJSON.gist(#"{"message":"Created ENG-12"}"#) == PrettyJSON.Gist(text: "Created ENG-12", error: false))
+		#expect(PrettyJSON.gist(#"{"ok":false,"message":"Rate limited"}"#)?.error == true)
 		#expect(PrettyJSON.gist(#"{"rows":[1,2]}"#) == nil)
 		#expect(PrettyJSON.gist("plain text") == nil)
 		#expect(PrettyJSON.gist(#"[{"message":"a"},{"message":"b"}]"#) == nil)
+		#expect(PrettyJSON.gist(#"[{"error":"Forbidden"},{"error":"Forbidden"}]"#) == PrettyJSON.Gist(text: "Forbidden", error: true))
+		#expect(PrettyJSON.gist(#"[{"rows":[1]},{"error":"Timed out"}]"#) == PrettyJSON.Gist(text: "Timed out", error: true))
+		#expect(PrettyJSON.gist("Script completed in 1.1s · 2 calls\n\n[{\"result\":{\"status\":\"error\",\"message\":\"No\"}},{\"result\":{\"status\":\"error\",\"message\":\"No\"}}]") == PrettyJSON.Gist(text: "No", error: true))
 		// A string that is wholly JSON is indented with the rest; words around JSON stay as they are.
 		#expect(PrettyJSON.format(#"{"body":"{\"a\":1}","note":"x {\"b\":2}"}"#) == "{\n  \"body\" : {\n    \"a\" : 1\n  },\n  \"note\" : \"x {\\\"b\\\":2}\"\n}")
+	}
+
+	@Test func `names made for code read as words`() {
+		#expect(Readable.tool("clickhouse_cloud__get_service_details") == "Get service details")
+		#expect(Readable.tool("Vercel__getRuntimeLogs") == "Get runtime logs")
+		#expect(Readable.tool("supabase__execute_sql") == "Execute SQL")
+		#expect(Readable.tool("posthog__exec") == "Exec")
+		#expect(Readable.field("organizationId") == "Organization ID")
+		#expect(Readable.field("project_ids") == "Project IDs")
+		#expect(Readable.field("max_tokens") == "Max tokens")
+		let fields = Readable.fields(#"{"serviceId":"s1","limit":5,"tags":["a"],"dry":true}"#)
+		#expect(fields?.map(\.label) == ["Service ID", "Limit", "Tags", "Dry"])
+		#expect(fields?.map(\.value) == ["s1", "5", #"["a"]"#, "yes"])
+		#expect(Readable.fields(#"{"cut": "x"#) == nil)
 	}
 }

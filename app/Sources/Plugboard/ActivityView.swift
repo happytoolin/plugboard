@@ -311,15 +311,35 @@ enum PrettyJSON {
 
 	/// Keys a reply uses for its own words about what happened, the most telling first.
 	private static let gistKeys = ["error", "error_message", "errorMessage", "message", "detail", "reason"]
+	private static let errorKeys: Set<String> = ["error", "error_message", "errorMessage"]
+	private static let errorStatuses: Set<String> = ["error", "failed", "failure", "fail"]
+
+	/// A reply's own words about what happened, and whether it says they are an error.
+	struct Gist: Equatable, Sendable {
+		let text: String
+		/// The words came from an `error` field, or sit beside `"status": "error"`, `"ok": false` or
+		/// `"success": false`. The reply's say only: the call still succeeded as far as MCP goes.
+		let error: Bool
+	}
 
 	/// The reply's own words about what happened, in one line: its `error` or `message`, taken from
 	/// the JSON (inside MCP's text items too). JSON at the end of that text gives its own words in
 	/// turn: "HTTP 403: {\"error\":\"FORBIDDEN: …\"}" reads "HTTP 403: FORBIDDEN: …". Shown as the
 	/// server wrote it, never as a verdict: only `isError` says a call failed.
-	static func gist(_ text: String) -> String? {
-		guard text.utf8.count <= 256 * 1024, let data = text.data(using: .utf8),
-		      let parsed = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
-		else { return nil }
+	static func gist(_ text: String) -> Gist? {
+		// Asked on every redraw of a call: worked out once per reply ("" for none).
+		let key = "gist\u{0}\(text)" as NSString
+		if let known = cache.object(forKey: key) as String? {
+			return known.isEmpty ? nil : Gist(text: String(known.dropFirst()), error: known.hasPrefix("!"))
+		}
+		let found = findGist(text)
+		cache.setObject((found.map { ($0.error ? "!" : "-") + $0.text } ?? "") as NSString, forKey: key)
+		return found
+	}
+
+	private static func findGist(_ text: String) -> Gist? {
+		guard text.utf8.count <= 256 * 1024 else { return nil }
+		guard let parsed = json(text) ?? json(afterLeadingWords: text) else { return nil }
 		// MCP content items: the text of the first one that is JSON.
 		var object = parsed
 		let items = (parsed as? [Any]) ?? ((parsed as? [String: Any])?["content"] as? [Any])
@@ -329,41 +349,62 @@ enum PrettyJSON {
 			object = inner
 		}
 		object = unpacked(object)
-		guard let words = gist(in: object, depth: 0) else { return nil }
-		let line = words.split(whereSeparator: \.isNewline).joined(separator: " ")
-		return line.count > 300 ? String(line.prefix(300)) + "…" : line
+		guard let found = gist(in: object, depth: 0) else { return nil }
+		let line = found.text.split(whereSeparator: \.isNewline).joined(separator: " ")
+		return Gist(text: line.count > 300 ? String(line.prefix(300)) + "…" : line, error: found.error)
 	}
 
-	private static func gist(in value: Any, depth: Int) -> String? {
+	private static func json(_ text: String) -> Any? {
+		text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0, options: [.fragmentsAllowed]) }
+	}
+
+	/// JSON after a line of words, as a script's output comes ("Script completed in 1.1s · 2 calls…").
+	private static func json(afterLeadingWords text: String) -> Any? {
+		guard let start = text.range(of: "\n[") ?? text.range(of: "\n{") else { return nil }
+		return json(String(text[text.index(after: start.lowerBound)...]))
+	}
+
+	private static func gist(in value: Any, depth: Int) -> Gist? {
 		guard depth < 4 else { return nil }
+		// A list (a script returning each reply): the words they all share, or else the first error,
+		// so a run whose replies all say "Forbidden" says so.
 		if let array = value as? [Any] {
-			return array.count == 1 ? gist(in: array[0], depth: depth + 1) : nil
+			let found = array.prefix(50).compactMap { gist(in: $0, depth: depth + 1) }
+			if let first = found.first, found.count == array.count, found.allSatisfy({ $0.text == first.text }) {
+				return Gist(text: first.text, error: found.contains(where: \.error))
+			}
+			return found.first(where: \.error)
 		}
 		guard let object = value as? [String: Any] else { return nil }
+		let status = (object["status"] as? String).map { errorStatuses.contains($0.lowercased()) } ?? false
+		let flagged = status || (object["ok"] as? Bool) == false || (object["success"] as? Bool) == false
 		for key in gistKeys {
 			if let words = object[key] as? String {
 				let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
-				if !trimmed.isEmpty { return refined(trimmed, depth: depth) }
-			} else if let inner = object[key], let words = gist(in: inner, depth: depth + 1) {
-				return words
+				if !trimmed.isEmpty {
+					let refined = refined(trimmed, depth: depth)
+					return Gist(text: refined.text, error: flagged || errorKeys.contains(key) || refined.error)
+				}
+			} else if let inner = object[key], let found = gist(in: inner, depth: depth + 1) {
+				return Gist(text: found.text, error: found.error || flagged || errorKeys.contains(key))
 			}
 		}
 		// One level down, for replies that wrap everything ({"result": {"message": …}}).
 		for key in object.keys.sorted() {
-			if let inner = object[key], inner is [String: Any], let words = gist(in: inner, depth: depth + 1) { return words }
+			if let inner = object[key], inner is [String: Any], let found = gist(in: inner, depth: depth + 1) { return found }
 		}
 		return nil
 	}
 
 	/// Words that end in JSON: the words before it, then that JSON's own words.
-	private static func refined(_ words: String, depth: Int) -> String {
+	private static func refined(_ words: String, depth: Int) -> Gist {
 		guard let brace = words.firstIndex(of: "{"), brace != words.startIndex,
 		      let inner = embedded(String(words[brace...])),
-		      let innerWords = gist(in: inner, depth: depth + 1)
-		else { return words }
+		      let found = gist(in: inner, depth: depth + 1)
+		else { return Gist(text: words, error: false) }
 		let before = words[..<brace].trimmingCharacters(in: .whitespaces)
 		let lead = before.hasSuffix(":") ? String(before.dropLast()) : before
-		return lead.isEmpty ? innerWords : "\(lead): \(innerWords)"
+		return Gist(text: lead.isEmpty ? found.text : "\(lead): \(found.text)", error: found.error)
 	}
 
 	/// A direct call as the daemon records it, `server__tool({…})` on one line, with its arguments

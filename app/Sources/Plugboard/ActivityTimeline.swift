@@ -165,16 +165,19 @@ enum Timeline {
 }
 
 extension Execution {
-	/// The line under a run's tools: why it failed, a call's arguments, or the script's first line
-	/// when the tools don't say it.
-	static func detail(error: String?, failedCalls: Int, calls: Int, kind: String, code: String, summary: String, callGroups: [CallGroup]) -> String? {
+	/// The line under a run's tools: why it failed, what the reply says about itself, or a call's
+	/// arguments. Nil for a script that said nothing: the view names its servers.
+	static func detail(error: String?, failedCalls: Int, calls: Int, kind: String, code: String, gist: PrettyJSON.Gist?, callGroups: [CallGroup]) -> String? {
 		if let error {
 			let line = error.split(whereSeparator: \.isNewline).first.map(String.init) ?? error
 			return String(line.prefix(200))
 		}
 		if failedCalls > 0 { return "\(failedCalls) of \(plural(calls, "call")) failed" }
+		// What the reply says about itself beats what was asked: "Forbidden…", "Created ENG-12".
+		if let gist { return String(gist.text.prefix(200)) }
 		if kind == "call" { return arguments(of: code) }
-		return callGroups.isEmpty ? nil : summary
+		// A script's first line is code: the view names the servers it used instead.
+		return nil
 	}
 
 	/// A direct call's arguments in short, `server__tool({"query":"x","limit":5})` as `query: x, limit: 5`.

@@ -315,16 +315,38 @@ private struct SessionHeader: View {
 	}
 }
 
-/// A run's status as a dot: green, orange when some calls failed, red when it failed.
+/// Red: it failed. Amber: a call failed, or a reply says something went wrong. Green: all went through.
 private struct StatusDot: View {
 	let ok: Bool
 	let failedCalls: Int
+	var mentionsError = false
 
 	var body: some View {
 		Circle()
-			.fill(!ok ? Color.red : failedCalls > 0 ? .orange : .green)
+			.fill(!ok ? Color.red : failedCalls > 0 || mentionsError ? .orange : .green)
 			.frame(width: 7, height: 7)
 	}
+}
+
+extension Execution {
+	/// The servers a run called, by their names in Plugboard, in order of use.
+	@MainActor func servers(in store: Store) -> [String] {
+		var names: [String] = []
+		for group in callGroups {
+			let name = store.server(forTool: group.tool)?.name ?? group.tool.components(separatedBy: "__").first ?? group.tool
+			if !names.contains(name) { names.append(name) }
+		}
+		return names
+	}
+
+	/// The line under the run: `timelineDetail`, or else the servers it used.
+	@MainActor func detailLine(in store: Store) -> String? {
+		if let timelineDetail { return timelineDetail }
+		let servers = servers(in: store)
+		return servers.isEmpty ? (callGroups.isEmpty ? summary : nil) : servers.joined(separator: ", ")
+	}
+
+	var detailColor: Color { !ok || failedCalls > 0 ? Color.red.opacity(0.85) : mentionsError ? .orange : .secondary }
 }
 
 /// The server of a run's first call, or braces for a script that called nothing.
@@ -349,8 +371,6 @@ private struct RunLine: View {
 	let selected: Bool
 	var nested = false
 	let open: () -> Void
-
-	private var failed: Bool { !run.ok || run.failedCalls > 0 }
 
 	var body: some View {
 		Button(action: open) {
@@ -377,11 +397,11 @@ private struct RunLine: View {
 				.font(.callout.monospacedDigit())
 				.foregroundStyle(.secondary)
 				.frame(width: 64, alignment: .leading)
-			StatusDot(ok: run.ok, failedCalls: run.failedCalls)
+			StatusDot(ok: run.ok, failedCalls: run.failedCalls, mentionsError: run.mentionsError)
 			RunIcon(run: run)
 			Text(run.headline).fontWeight(.medium).lineLimit(1).layoutPriority(1)
-			if let detail = run.timelineDetail {
-				Text(detail).foregroundStyle(failed ? Color.red.opacity(0.85) : .secondary).lineLimit(1)
+			if let detail = run.detailLine(in: store) {
+				Text(detail).foregroundStyle(run.detailColor).lineLimit(1)
 			}
 			Spacer(minLength: 8)
 			Text(formatMicroseconds(run.durationMs * 1000))
@@ -394,16 +414,17 @@ private struct RunLine: View {
 
 	private var narrow: some View {
 		HStack(alignment: .firstTextBaseline, spacing: 8) {
-			StatusDot(ok: run.ok, failedCalls: run.failedCalls).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+			StatusDot(ok: run.ok, failedCalls: run.failedCalls, mentionsError: run.mentionsError).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
 			VStack(alignment: .leading, spacing: 2) {
-				HStack(alignment: .firstTextBaseline) {
+				HStack(alignment: .firstTextBaseline, spacing: 6) {
+					RunIcon(run: run).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
 					Text(run.headline).fontWeight(.medium).lineLimit(1)
 					Spacer(minLength: 4)
 					Text(run.date.formatted(date: .omitted, time: .shortened)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
 				}
-				Text([run.timelineDetail, formatMicroseconds(run.durationMs * 1000)].compactMap { $0 }.joined(separator: " · "))
+				Text([run.detailLine(in: store), formatMicroseconds(run.durationMs * 1000)].compactMap { $0 }.joined(separator: " · "))
 					.font(.caption)
-					.foregroundStyle(failed ? Color.red.opacity(0.85) : .secondary)
+					.foregroundStyle(run.detailColor)
 					.lineLimit(1)
 			}
 		}
@@ -496,7 +517,7 @@ struct RunInspector: View {
 					CodeBlock(text: run.kind == "call" ? PrettyJSON.call(run.code) : run.code, language: .javascript)
 				}
 				if let output = run.outputPreview, !output.isEmpty {
-					if let gist = PrettyJSON.gist(output) { ReplyGist(text: gist) }
+					if let gist = run.outputGist { ReplyGist(gist: gist) }
 					Collapsible("Output", detail: plural(output.count, "character")) {
 						CodeBlock(text: PrettyJSON.readable(output))
 					}
@@ -512,7 +533,7 @@ struct RunInspector: View {
 
 	private var status: (String, Color) {
 		if !run.ok { return ("xmark.octagon.fill", .red) }
-		if run.failedCalls > 0 { return ("exclamationmark.triangle.fill", .orange) }
+		if run.failedCalls > 0 || run.mentionsError { return ("exclamationmark.triangle.fill", .orange) }
 		return ("checkmark.circle.fill", .green)
 	}
 
@@ -524,7 +545,9 @@ struct RunInspector: View {
 				let client = Text(run.client).foregroundStyle(.purple)
 				let duration = Text(formatMicroseconds(run.durationMs * 1000)).foregroundStyle(durationColor(run.durationMs * 1000))
 				let failed = run.failedCalls > 0 ? Text(" · \(run.failedCalls) failed").foregroundStyle(.red) : Text("")
-				Text("\(client) · \(run.date.formatted(date: .abbreviated, time: .standard)) · \(duration) · \(plural(run.calls.count, "call"))\(failed)")
+				let servers = run.servers(in: store)
+				let used = servers.isEmpty ? "" : " · \(servers.joined(separator: ", "))"
+				Text("\(client)\(used) · \(run.date.formatted(date: .abbreviated, time: .shortened)) · \(duration) · \(plural(run.calls.count, "call"))\(failed)")
 					.font(.caption)
 					.foregroundStyle(.secondary)
 					.fixedSize(horizontal: false, vertical: true)

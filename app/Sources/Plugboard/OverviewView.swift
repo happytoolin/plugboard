@@ -421,7 +421,7 @@ private struct FailureRow: View {
 						Spacer(minLength: 4)
 						Text(run.date, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
 					}
-					Text("\(run.client)\(run.timelineDetail.map { " · \($0)" } ?? "")")
+					Text("\(run.client)\(run.detailLine(in: store).map { " · \($0)" } ?? "")")
 						.font(.caption).foregroundStyle(.secondary).lineLimit(1)
 				}
 			}

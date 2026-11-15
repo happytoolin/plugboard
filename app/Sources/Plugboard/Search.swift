@@ -149,10 +149,10 @@ struct SearchResults: Sendable {
 }
 
 extension Execution {
-	/// What a run did, for a search result: the tools it called, or its first line when it called none.
-	var headline: String {
-		let tools = callGroups.map { group in
-			let name = group.tool.contains("__") ? String(group.tool.split(separator: "__", maxSplits: 1).last ?? "") : group.tool
+	/// What a run did, in words: the tools it called, or its first line when it called none.
+	static func headline(_ groups: [CallGroup], summary: String) -> String {
+		let tools = groups.map { group in
+			let name = Readable.tool(group.tool)
 			return group.count > 1 ? "\(name) ×\(group.count)" : name
 		}
 		return tools.isEmpty ? summary : tools.joined(separator: ", ")
