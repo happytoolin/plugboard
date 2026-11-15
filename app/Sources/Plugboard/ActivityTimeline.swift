@@ -101,13 +101,13 @@ enum Timeline {
 		var start: Date { runs.last?.date ?? .distantPast }
 		var end: Date { runs.first?.date ?? .distantPast }
 
-		/// The runs as lines: two or more in a row that call the same tools fold into one.
+		/// The runs as lines: two or more in a row that call the same tools, however often, fold into one.
 		var items: [Item] {
 			var items: [Item] = []
 			var index = 0
 			while index < runs.count {
 				var next = index + 1
-				while next < runs.count, runs[next].headline == runs[index].headline { next += 1 }
+				while next < runs.count, runs[next].foldKey == runs[index].foldKey { next += 1 }
 				items.append(next - index > 1 ? .burst(Array(runs[index..<next])) : .run(runs[index]))
 				index = next
 			}

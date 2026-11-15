@@ -443,6 +443,7 @@ private struct BurstLine: View {
 		let first = runs[0]
 		let failed = runs.filter { !$0.ok || $0.failedCalls > 0 }.count
 		let total = runs.reduce(0) { $0 + $1.durationMs } * 1000
+		let calls = runs.reduce(0) { $0 + $1.calls.count }
 		Button(action: toggle) {
 			HStack(spacing: compact ? 8 : 10) {
 				if !compact {
@@ -451,12 +452,13 @@ private struct BurstLine: View {
 						.foregroundStyle(.secondary)
 						.frame(width: 64, alignment: .leading)
 				}
-				StatusDot(ok: failed == 0, failedCalls: 0)
+				StatusDot(ok: failed == 0, failedCalls: 0, mentionsError: runs.contains(where: \.mentionsError))
 				if !compact { RunIcon(run: first) }
-				Text(first.headline).fontWeight(.medium).lineLimit(1).layoutPriority(1)
+				Text(first.toolsHeadline).fontWeight(.medium).lineLimit(1).layoutPriority(1)
 				HStack(spacing: 3) {
 					Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).rotationEffect(.degrees(open ? 90 : 0))
-					Text("\(runs.count) runs")
+					// The calls too, when some runs made more than one: "2 runs · 5 calls".
+					Text(calls > runs.count ? "\(runs.count) runs · \(calls) calls" : "\(runs.count) runs")
 				}
 				.font(.caption)
 				.padding(.horizontal, 7)

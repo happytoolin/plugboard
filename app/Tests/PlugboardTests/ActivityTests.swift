@@ -43,9 +43,12 @@ struct ActivityTests {
 			Self.run("c", 3, calls: ["vercel__get_runtime_logs"]),
 			Self.run("d", 4, calls: ["linear__list_issues", "linear__list_issues"]),
 			Self.run("e", 5, calls: ["vercel__get_runtime_logs"]),
+			// The same tool, called another number of times: still the same work.
+			Self.run("f", 6, calls: ["vercel__get_runtime_logs", "vercel__get_runtime_logs"]),
 		]
 		let items = Timeline.build(runs, now: Self.now, calendar: Self.utc)[0].sessions[0].items
-		#expect(items.map { $0.runs.map(\.id) } == [["a", "b", "c"], ["d"], ["e"]])
+		#expect(items.map { $0.runs.map(\.id) } == [["a", "b", "c"], ["d"], ["e", "f"]])
+		#expect(runs[5].headline == "Get runtime logs ×2" && runs[5].toolsHeadline == "Get runtime logs")
 		#expect(items[0].id == "burst-a")
 		#expect(runs[3].headline == "List issues ×2")
 	}

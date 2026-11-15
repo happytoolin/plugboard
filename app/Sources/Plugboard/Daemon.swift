@@ -120,6 +120,10 @@ struct Execution: Decodable, Identifiable, Sendable, Equatable {
 	let callGroups: [CallGroup]
 	/// What it did in words: the tools it called ("Get service details ×2"), or its first line.
 	let headline: String
+	/// The same without counts ("Get service details"): the name of a row of runs folded together.
+	let toolsHeadline: String
+	/// Runs in a row with the same key fold into one line: the tools they called, however often.
+	let foldKey: String
 	/// What its output says about itself (`PrettyJSON.gist`): a direct call's reply, or the script's result.
 	let outputGist: PrettyJSON.Gist?
 	/// The line under the run on the Activity timeline (see `detail(of:)`).
@@ -164,6 +168,8 @@ struct Execution: Decodable, Identifiable, Sendable, Equatable {
 		failedCalls = calls.reduce(0) { $1.ok ? $0 : $0 + 1 }
 		callGroups = Self.groups(calls)
 		headline = Self.headline(callGroups, summary: summary)
+		toolsHeadline = Self.headline(callGroups.map { CallGroup(tool: $0.tool, count: 1, failed: $0.failed) }, summary: summary)
+		foldKey = callGroups.isEmpty ? "line\u{0}\(summary)" : "tools\u{0}" + callGroups.map(\.tool).sorted().joined(separator: "\u{0}")
 		outputGist = outputPreview.flatMap(PrettyJSON.gist)
 		timelineDetail = Self.detail(error: error, failedCalls: failedCalls, calls: calls.count, kind: kind, code: code, gist: outputGist, callGroups: callGroups)
 	}
