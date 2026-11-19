@@ -186,9 +186,9 @@ prevent.
 ## Connecting agents
 
 `plug connect <client>` adds Plugboard to Claude Code, Codex, Cursor, Pi, Claude Desktop, or Devin as the
-stdio command `plug mcp`. Devin's desktop app (formerly Windsurf) keeps its servers in
-`~/.codeium/windsurf/mcp_config.json`. Claude Desktop and Devin read their settings only when they
-start: if one was already open, `plug connect` says "restart to load", and
+stdio command `plug mcp`. Devin (Devin Local and the Devin CLI) gets it in
+`~/.config/devin/mcp_config.json` and loads it in its next session. Claude Desktop reads its settings
+only when it starts: if it was already open, `plug connect` says "restart to load", and
 `plug connect claude-desktop --restart` (or the Restart button in the app) quits and reopens it. Pi gets Plugboard's four tools directly
 (`"exposure": "direct"`): inside Pi's own code mode, agents nested one script in another and, in
 evals, took twice the turns and nearly three times the tokens.
@@ -256,11 +256,11 @@ Some MCP servers are hubs themselves. Plugboard recognizes two kinds:
 ## Moving your agents' MCP servers into Plugboard
 
 `plug import` lists the MCP servers your agents (Claude Code, Codex, Cursor, Claude Desktop, Pi,
-Devin, VS Code) set up themselves, and the sources behind Executor. `plug import <name>…` or
+Windsurf, Devin, VS Code) set up themselves, and the sources behind Executor. `plug import <name>…` or
 `--all` adds them to Plugboard; add `--move` to also turn them off where they came from, so no agent
 loads a server twice:
 
-- Codex (`enabled = false`) and Devin (`"disabled": true`) keep the entry, switched off.
+- Codex (`enabled = false`), Windsurf, and Devin (`"disabled": true`) keep the entry, switched off.
 - Claude Code, Cursor, Claude Desktop, Pi, and VS Code have no off switch, so the entry is removed.
 - Servers that come with an agent (Codex's `computer-use` and `node_repl`) stay where they are.
 - Executor is replaced by its sources: each becomes a Plugboard server (one per account), signing in

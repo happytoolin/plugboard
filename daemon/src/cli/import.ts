@@ -120,9 +120,10 @@ const CLIENT_LABELS: Record<ClientId, string> = {
 	cursor: "Cursor",
 	"claude-desktop": "Claude Desktop",
 	pi: "Pi",
-	windsurf: "Devin",
+	windsurf: "Windsurf",
 	vscode: "VS Code",
 	codex: "Codex",
+	devin: "Devin",
 };
 
 const SOURCES: Source[] = [
@@ -142,7 +143,8 @@ const SOURCES: Source[] = [
 	{ client: "cursor", file: () => clientConfigFile("cursor"), groups: mcpServers("Cursor") },
 	{ client: "claude-desktop", file: () => clientConfigFile("claude-desktop"), groups: mcpServers("Claude Desktop") },
 	{ client: "pi", file: () => clientConfigFile("pi"), groups: mcpServers("Pi") },
-	{ client: "windsurf", file: () => clientConfigFile("devin"), groups: mcpServers("Devin") },
+	{ client: "windsurf", file: () => join(home(), ".codeium", "windsurf", "mcp_config.json"), groups: mcpServers("Windsurf") },
+	{ client: "devin", file: () => clientConfigFile("devin"), groups: mcpServers("Devin") },
 	{ client: "vscode", file: () => join(home(), "Library", "Application Support", "Code", "User", "mcp.json"), groups: (root) => [{ label: "VS Code", servers: root.servers, path: ["servers"] }] },
 	{ client: "codex", file: () => clientConfigFile("codex"), format: "toml", groups: (root) => [{ label: "Codex", servers: root.mcp_servers, path: ["mcp_servers"] }] },
 ];
@@ -776,7 +778,7 @@ function listCandidates(ctx: Context, candidates: Candidate[], warnings: string[
 		() => {
 			const warn = warnings.map((warning) => `${sym.warn()} ${c.yellow(warning)}`);
 			if (candidates.length === 0) {
-				const none = `No MCP servers found in other clients ${c.dim("(Claude Code, Cursor, Claude Desktop, Pi, Devin, VS Code, Codex)")}`;
+				const none = `No MCP servers found in other clients ${c.dim("(Claude Code, Cursor, Claude Desktop, Pi, Windsurf, Devin, VS Code, Codex)")}`;
 				return [none, ...warn].join("\n");
 			}
 			const count = (status: Candidate["status"]) => candidates.filter((candidate) => candidate.status === status).length;

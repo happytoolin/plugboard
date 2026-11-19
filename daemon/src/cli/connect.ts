@@ -56,8 +56,8 @@ const CLIENTS: Record<string, Client> = {
 		file: () => join(home(), "Library", "Application Support", "Claude", "claude_desktop_config.json"),
 		app: { process: "Claude", name: "Claude" },
 	},
-	// Devin's desktop app (Windsurf before the rename) still keeps its MCP servers under ~/.codeium/windsurf.
-	devin: { kind: "json", label: "Devin", file: () => join(home(), ".codeium", "windsurf", "mcp_config.json"), app: { process: "Devin", name: "Devin" } },
+	// Devin Local (desktop) and the Devin CLI share this user-level file; a new session loads it.
+	devin: { kind: "json", label: "Devin", file: () => join(home(), ".config", "devin", "mcp_config.json") },
 };
 
 /** Where a client keeps its MCP servers (for `plug import`, which reads them). */

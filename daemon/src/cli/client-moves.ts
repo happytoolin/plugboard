@@ -6,12 +6,12 @@ import type { Context } from "./context.ts";
 
 /**
  * `plug import --move`: once a server is in Plugboard, turn it off in the client it came from, so the
- * agent doesn't load it twice. Codex and Devin (Windsurf) have an off switch per server; the other clients
+ * agent doesn't load it twice. Codex, Windsurf, and Devin have an off switch per server; the other clients
  * don't, so the entry is removed. Every changed file is backed up first, and each change is recorded
  * in moved.json (next to Plugboard's config) so `plug import --restore` can undo it.
  */
 
-export type ClientId = "claude-code" | "cursor" | "claude-desktop" | "pi" | "windsurf" | "vscode" | "codex";
+export type ClientId = "claude-code" | "cursor" | "claude-desktop" | "pi" | "windsurf" | "vscode" | "codex" | "devin";
 
 /** Where an entry sits in a client's file. */
 export interface Origin {
@@ -30,7 +30,7 @@ export interface Origin {
 export type MoveAction = "disabled" | "removed";
 
 /** Clients with an off switch keep the entry and turn it off; the rest lose it. */
-export const moveAction = (client: ClientId): MoveAction => (client === "codex" || client === "windsurf" ? "disabled" : "removed");
+export const moveAction = (client: ClientId): MoveAction => (client === "codex" || client === "windsurf" || client === "devin" ? "disabled" : "removed");
 
 export interface MoveRecord {
 	id: string;
