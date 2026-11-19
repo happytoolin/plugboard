@@ -1,7 +1,7 @@
 # Plugboard
 
 **One home for all your MCP servers, on your Mac.** Connect GitHub, Datadog, ClickHouse, Linear,
-and the rest once. Every agent you use (Claude Code, Codex, Cursor, Pi, Claude Desktop) gets them
+and the rest once. Every agent you use (Claude Code, Codex, Cursor, Pi, Claude Desktop, Devin) gets them
 all through one connection, writes small scripts instead of dozens of tool calls, and asks you
 before anything risky.
 
@@ -58,7 +58,7 @@ plug add github https://api.githubcopilot.com/mcp/ --auth oauth
 plug auth github                    # sign in, in your browser
 plug discover datadog               # find servers in the official MCP Registry
 plug import                         # list servers your agents already set up; --all moves them in
-plug connect claude-code            # or codex, cursor, pi, claude-desktop
+plug connect claude-code            # or codex, cursor, pi, claude-desktop, devin
 ```
 
 Everything here is also in the app: **Servers → Add**, **Import**, and **Agents → Connect**.

@@ -47,7 +47,7 @@ Improve (agents propose, you approve)
   plug improve                    notes, recipes, and views agents proposed; show, approve, reject, rm
 
 Agents
-  plug connect [client]           add Plugboard to Claude Code, Codex, Cursor, Pi, Claude Desktop (--undo)
+  plug connect [client]           add Plugboard to Claude Code, Codex, Cursor, Pi, Claude Desktop, Devin (--undo)
   plug mcp                        MCP server over stdio; relays to the daemon when it runs (--standalone)
 
 Daemon (one set of connections for every agent; HTTP on 127.0.0.1, see plug connect --url)

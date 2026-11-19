@@ -6,7 +6,7 @@ import type { Context } from "./context.ts";
 
 /**
  * `plug import --move`: once a server is in Plugboard, turn it off in the client it came from, so the
- * agent doesn't load it twice. Codex and Windsurf have an off switch per server; the other clients
+ * agent doesn't load it twice. Codex and Devin (Windsurf) have an off switch per server; the other clients
  * don't, so the entry is removed. Every changed file is backed up first, and each change is recorded
  * in moved.json (next to Plugboard's config) so `plug import --restore` can undo it.
  */

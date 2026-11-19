@@ -1,7 +1,7 @@
 # Plugboard reference
 
 One local hub for all your MCP servers. Connect each server once, and every agent
-(Claude Code, Cursor, Codex, Pi, Claude Desktop) gets one endpoint with Pi-style
+(Claude Code, Cursor, Codex, Pi, Claude Desktop, Devin) gets one endpoint with Pi-style
 code mode. Includes a small CLI (`plug`) and a native Mac app.
 
 Status: early. See [PLAN.md](../PLAN.md) for the design and milestones.
@@ -21,7 +21,7 @@ cd daemon && bun run install-local   # builds, installs ~/.local/bin/plug, resta
 plug daemon install                  # run the daemon at login (launchd)
 plug add linear https://mcp.linear.app/mcp --auth oauth
 plug auth linear                     # sign in in the browser
-plug connect claude-code             # or: codex, cursor, pi, claude-desktop
+plug connect claude-code             # or: codex, cursor, pi, claude-desktop, devin
 plug import                          # list servers already set up in other clients; plug import --all adds them
 ```
 
@@ -80,7 +80,7 @@ The icon (`app/AppIcon.icon`) opens in Icon Composer. Building it needs Xcode's 
   Calls that failed open by themselves; a reply that reports an error is marked amber. The plumbing
   around a run is in the card menu. Then its script and output. Up and Down move through runs; Escape
   closes one.
-- **Agents:** connect Claude Code, Codex, Cursor, Pi, or Claude Desktop with one button.
+- **Agents:** connect Claude Code, Codex, Cursor, Pi, Claude Desktop, or Devin with one button.
 - **Menu bar:** every server with its icon and status. Settings (⌘,) has **Show in Dock**: turn
   it off and Plugboard lives in the menu bar only.
 
@@ -185,10 +185,11 @@ prevent.
 
 ## Connecting agents
 
-`plug connect <client>` adds Plugboard to Claude Code, Codex, Cursor, Pi, or Claude Desktop as the
-stdio command `plug mcp`. Claude Desktop reads its settings only when it starts: if it was
-already open, `plug connect` says "restart to load", and `plug connect claude-desktop --restart`
-(or the Restart button in the app) quits and reopens it. Pi gets Plugboard's four tools directly
+`plug connect <client>` adds Plugboard to Claude Code, Codex, Cursor, Pi, Claude Desktop, or Devin as the
+stdio command `plug mcp`. Devin's desktop app (formerly Windsurf) keeps its servers in
+`~/.codeium/windsurf/mcp_config.json`. Claude Desktop and Devin read their settings only when they
+start: if one was already open, `plug connect` says "restart to load", and
+`plug connect claude-desktop --restart` (or the Restart button in the app) quits and reopens it. Pi gets Plugboard's four tools directly
 (`"exposure": "direct"`): inside Pi's own code mode, agents nested one script in another and, in
 evals, took twice the turns and nearly three times the tokens.
 
@@ -255,11 +256,11 @@ Some MCP servers are hubs themselves. Plugboard recognizes two kinds:
 ## Moving your agents' MCP servers into Plugboard
 
 `plug import` lists the MCP servers your agents (Claude Code, Codex, Cursor, Claude Desktop, Pi,
-Windsurf, VS Code) set up themselves, and the sources behind Executor. `plug import <name>…` or
+Devin, VS Code) set up themselves, and the sources behind Executor. `plug import <name>…` or
 `--all` adds them to Plugboard; add `--move` to also turn them off where they came from, so no agent
 loads a server twice:
 
-- Codex (`enabled = false`) and Windsurf (`"disabled": true`) keep the entry, switched off.
+- Codex (`enabled = false`) and Devin (`"disabled": true`) keep the entry, switched off.
 - Claude Code, Cursor, Claude Desktop, Pi, and VS Code have no off switch, so the entry is removed.
 - Servers that come with an agent (Codex's `computer-use` and `node_repl`) stay where they are.
 - Executor is replaced by its sources: each becomes a Plugboard server (one per account), signing in

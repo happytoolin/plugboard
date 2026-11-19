@@ -56,10 +56,12 @@ const CLIENTS: Record<string, Client> = {
 		file: () => join(home(), "Library", "Application Support", "Claude", "claude_desktop_config.json"),
 		app: { process: "Claude", name: "Claude" },
 	},
+	// Devin's desktop app (Windsurf before the rename) still keeps its MCP servers under ~/.codeium/windsurf.
+	devin: { kind: "json", label: "Devin", file: () => join(home(), ".codeium", "windsurf", "mcp_config.json"), app: { process: "Devin", name: "Devin" } },
 };
 
 /** Where a client keeps its MCP servers (for `plug import`, which reads them). */
-export function clientConfigFile(id: "claude-code" | "codex" | "cursor" | "pi" | "claude-desktop"): string {
+export function clientConfigFile(id: "claude-code" | "codex" | "cursor" | "pi" | "claude-desktop" | "devin"): string {
 	return (CLIENTS[id] as Client).file();
 }
 
@@ -163,7 +165,8 @@ export async function connectCommand(ctx: Context, argv: string[]): Promise<numb
 	if (!name) {
 		const rows = await Promise.all(
 			Object.entries(CLIENTS).map(async ([id, client]) => {
-				const present = client.kind === "cli" ? Boolean(Bun.which(client.bin)) : await Bun.file(client.file()).exists();
+				// A JSON client is installed once its config folder exists: Devin makes the folder but not the file.
+				const present = client.kind === "cli" ? Boolean(Bun.which(client.bin)) : Boolean(await stat(dirname(client.file())).catch(() => undefined));
 				const connected = present ? await isConnected(client) : false;
 				return { id, label: client.label, present, connected, ...(connected && (await needsRestart(client)) ? { needsRestart: true } : {}) };
 			}),

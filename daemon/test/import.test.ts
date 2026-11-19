@@ -379,7 +379,7 @@ describe("plug import --move", () => {
 		const { candidates } = JSON.parse((await box.plug("import", "--json")).out) as { candidates: View[] & { move?: { source: string; action: string }[]; kept?: string }[] };
 		const found = byName(candidates) as Record<string, View & { move?: unknown; kept?: string }>;
 		expect(found.fs?.move).toEqual([{ source: "Codex", action: "disable" }]);
-		expect(found.wind?.move).toEqual([{ source: "Windsurf", action: "disable" }]);
+		expect(found.wind?.move).toEqual([{ source: "Devin", action: "disable" }]);
 		expect(found.linear?.move).toEqual([{ source: "Claude Code", action: "remove" }]);
 		expect(found.shopdb?.move).toEqual([{ source: "Claude Code (project shop)", action: "remove" }]);
 		expect(found["computer-use"]).toMatchObject({ kept: "comes with Codex" });
@@ -391,7 +391,7 @@ describe("plug import --move", () => {
 		expect(human.out).toContain("stays (name taken)");
 	});
 
-	it("turns servers off in Codex and Windsurf, removes them from Claude Code, and keeps the rest of each file", async () => {
+	it("turns servers off in Codex and Devin, removes them from Claude Code, and keeps the rest of each file", async () => {
 		// docs is taken by a different server, so it stays where it is.
 		const box = await moveBox({ docs: { url: "https://other.example.com/mcp" }, linear: { url: "https://mcp.linear.app/mcp" } });
 		const result = await box.plug("import", "--all", "--move", "--no-connect", "--json");
@@ -404,7 +404,7 @@ describe("plug import --move", () => {
 			"linear:removed:Claude Code",
 			"mine:removed:Claude Code",
 			"shopdb:removed:Claude Code (project shop)",
-			"wind:disabled:Windsurf",
+			"wind:disabled:Devin",
 		]);
 		expect(out.kept.map((k) => k.name).sort()).toEqual(["computer-use", "node_repl"]);
 		expect(out.notMoved).toEqual([{ name: "docs", reason: "not moved: the name is taken in Plugboard (import it with --as)" }]);
