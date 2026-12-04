@@ -168,85 +168,112 @@ function isAuthError(error: unknown): boolean {
 }
 
 /**
+ * Where a connection is. It is one value, so its parts cannot disagree: what people are shown
+ * (`health`) is read from it, never kept beside it, and a timer, a stream, or a server process
+ * exists only inside the phase it belongs to.
+ */
+type Phase =
+	| { at: "sleeping"; since: number }
+	| Connecting
+	| Connected
+	/** The last connect failed. The next call tries again, once the wait after a failure is over. */
+	| { at: "failed"; since: number; needsAuth: boolean; message: string; detail?: string }
+	/** The pool let go of this connection for good (see retire()): it never connects again. */
+	| { at: "retired"; since: number };
+
+interface Connecting {
+	at: "connecting";
+	since: number;
+	/** What every caller waits on until this connect ends, one way or the other. */
+	attempt: Promise<McpClient>;
+	/** Set once there is one: for a local server, a running process, though no client yet. */
+	transport?: McpTransport;
+}
+
+interface Connected {
+	at: "connected";
+	since: number;
+	client: McpClient;
+	transport: McpTransport;
+	/** New on every (re)connect, so traces show which connection served a call. */
+	id: string;
+	/** A local server stops after a while without calls. */
+	idleTimer?: ReturnType<typeof setTimeout>;
+	/** The open `subscriptions/listen` stream (modern servers), and the wait before opening it again. */
+	subscription?: { close(): void };
+	listenTimer?: ReturnType<typeof setTimeout>;
+}
+
+/**
  * One upstream server: connects on first use, remembers its era, refreshes OAuth tokens, stops stdio
  * servers when idle, and backs off after a failure instead of retrying on every call.
  */
 export class UpstreamConnection {
-	private clientValue: McpClient | undefined;
-	private connecting: Promise<McpClient> | undefined;
-	private idleTimer: ReturnType<typeof setTimeout> | undefined;
-	private transport: McpTransport | undefined;
-	private healthValue: Health;
-	/** Changes on every (re)connect, so traces show which connection served a call. */
-	private connectionIdValue: string | undefined;
-	/** The open `subscriptions/listen` stream (modern servers), closed with the connection. */
-	private subscription: { close(): void } | undefined;
-	private listenTimer: ReturnType<typeof setTimeout> | undefined;
+	private phase: Phase = { at: "sleeping", since: Date.now() };
 	/** Why the last tools/list failed; it outlives reconnects until a list works. */
 	private listErrorValue: string | undefined;
 	/** Question handlers of the calls in flight: a 2025 server's `elicitation/create` goes to the only one. */
 	private elicitors = new Set<ElicitationHandler>();
-	/** Counts closes, so a connect that was under way during one knows its connection has no owner. */
-	private closes = 0;
-	/** The pool let go of this connection for good (see retire()). */
-	private retired = false;
 
 	constructor(
 		readonly name: string,
 		readonly config: ServerConfig,
 		private readonly deps: ConnectionDeps,
-	) {
-		this.healthValue = { state: config.enabled ? "sleeping" : "disabled", since: Date.now() };
-	}
+	) {}
 
 	get health(): Health {
-		return this.listErrorValue && this.healthValue.state !== "needs-auth" ? { ...this.healthValue, listError: this.listErrorValue } : this.healthValue;
+		const shown = this.shown(this.phase);
+		return this.listErrorValue && shown.state !== "needs-auth" ? { ...shown, listError: this.listErrorValue } : shown;
 	}
 
-	/** Recent stderr of a stdio server, for diagnosing startup failures. */
-	get stderr(): string {
-		return this.transport instanceof StdioTransport ? this.transport.stderr : "";
+	/** What a phase looks like from outside. */
+	private shown(phase: Phase): Health {
+		const { since } = phase;
+		if (!this.config.enabled) return { state: "disabled", since };
+		switch (phase.at) {
+			case "connecting":
+				return { state: "connecting", since };
+			case "connected":
+				return { state: "ok", since, era: phase.client.era ?? "legacy", ...(phase.client.protocolVersion ? { protocolVersion: phase.client.protocolVersion } : {}) };
+			case "failed":
+				return { state: phase.needsAuth ? "needs-auth" : "error", message: phase.message, ...(phase.detail ? { detail: phase.detail } : {}), since };
+			case "retired":
+				return { state: "sleeping", message: "Plugboard is stopping, or this server's settings just changed", since };
+			default:
+				return { state: "sleeping", since };
+		}
 	}
 
 	get connectionId(): string | undefined {
-		return this.connectionIdValue;
+		return this.phase.at === "connected" ? this.phase.id : undefined;
 	}
 
 	/** What the server said about itself on this connection: name, version, icons. */
 	get serverInfo(): Implementation | undefined {
-		return this.clientValue?.serverInfo;
+		return this.phase.at === "connected" ? this.phase.client.serverInfo : undefined;
 	}
 
 	get instructions(): string | undefined {
-		return this.clientValue?.instructions;
+		return this.phase.at === "connected" ? this.phase.client.instructions : undefined;
 	}
 
 	/** The connected client, connecting first if needed. */
 	async client(options: { ignoreBackoff?: boolean } = {}): Promise<McpClient> {
-		if (!this.config.enabled) throw new UpstreamUnavailableError(this.name, this.healthValue);
-		// Connecting now would start a server that nothing will ever stop.
-		if (this.retired) throw new UpstreamUnavailableError(this.name, { state: "sleeping", message: "Plugboard is stopping, or this server's settings just changed", since: Date.now() });
-		if (this.clientValue?.connectionState === "connected") return this.clientValue;
-		const backoff = this.deps.failureBackoffMs ?? 60_000;
-		const { state, since } = this.healthValue;
-		if (!options.ignoreBackoff && (state === "error" || state === "needs-auth") && Date.now() - since < backoff) {
-			throw new UpstreamUnavailableError(this.name, this.healthValue);
+		const phase = this.phase;
+		// A retired connection that connected now would start a server nothing will ever stop.
+		if (!this.config.enabled || phase.at === "retired") throw new UpstreamUnavailableError(this.name, this.shown(phase));
+		if (phase.at === "connecting") return phase.attempt;
+		if (phase.at === "connected" && phase.client.connectionState === "connected") return phase.client;
+		if (phase.at === "failed" && !options.ignoreBackoff && Date.now() - phase.since < (this.deps.failureBackoffMs ?? 60_000)) {
+			throw new UpstreamUnavailableError(this.name, this.shown(phase));
 		}
-		if (!this.connecting) {
-			// close() lets go of a connect under way, so a later call starts its own: only the attempt
-			// that is still the current one may clear the field.
-			const attempt = this.connect().finally(() => {
-				if (this.connecting === attempt) this.connecting = undefined;
-			});
-			this.connecting = attempt;
-		}
-		return this.connecting;
+		return this.connect();
 	}
 
 	async listTools(options: { ignoreBackoff?: boolean } = {}): Promise<{ tools: Tool[]; ttlMs?: number }> {
 		return inSpan("tools/list", { kind: SpanKind.CLIENT, attributes: { [ATTR_MCP_METHOD_NAME]: "tools/list", [PB.server]: this.name } }, async (span) => {
 			const client = await this.client(options);
-			span.setAttribute(PB.connectionId, this.connectionIdValue ?? "");
+			span.setAttribute(PB.connectionId, this.connectionId ?? "");
 			let tools: Tool[];
 			try {
 				tools = await client.listTools({ meta: injectContext() });
@@ -272,7 +299,7 @@ export class UpstreamConnection {
 		const client = await this.client();
 		this.touch();
 		const span = activeSpan();
-		span?.setAttributes({ [PB.connectionId]: this.connectionIdValue ?? "", [PB.era]: client.era ?? "", [ATTR_MCP_PROTOCOL_VERSION]: client.protocolVersion ?? "" });
+		span?.setAttributes({ [PB.connectionId]: this.connectionId ?? "", [PB.era]: client.era ?? "", [ATTR_MCP_PROTOCOL_VERSION]: client.protocolVersion ?? "" });
 		const elicit = options.elicit;
 		// A question lives no longer than its call: once the call fails or times out, the user is not left answering it.
 		const callOver = new AbortController();
@@ -365,7 +392,7 @@ export class UpstreamConnection {
 	private traced<T>(method: string, run: (client: McpClient) => Promise<T>): Promise<T> {
 		return inSpan(method, { kind: SpanKind.CLIENT, attributes: { [ATTR_MCP_METHOD_NAME]: method, [PB.server]: this.name } }, async (span) => {
 			const client = await this.client();
-			span.setAttribute(PB.connectionId, this.connectionIdValue ?? "");
+			span.setAttribute(PB.connectionId, this.connectionId ?? "");
 			this.touch();
 			try {
 				return await run(client);
@@ -377,24 +404,14 @@ export class UpstreamConnection {
 		});
 	}
 
+	/** Stop the server; the next call starts it again. A failure, and the wait after it, stay. */
 	async close(reason = "closed"): Promise<void> {
-		this.closes++;
-		clearTimeout(this.idleTimer);
-		this.stopListening();
-		// A connect under way is cancelled (see connectNow); the next call must not wait on it.
-		this.connecting = undefined;
-		// Now, not after the waits below: a call may connect again meanwhile, and that connection's
-		// health must not be overwritten when this close finishes.
-		if (this.config.enabled && (this.healthValue.state === "ok" || this.healthValue.state === "connecting")) this.setHealth({ state: "sleeping" });
-		const client = this.clientValue;
-		// Mid-connect there is a transport (for a local server, a running process) but no client yet.
-		// Closing it ends the connect; left alone, the connect would finish with no one to close it.
-		const opening = client ? undefined : this.transport;
-		if (client) emitEvent("plugboard.upstream.closed", { [PB.server]: this.name, [PB.connectionId]: this.connectionIdValue ?? "", reason });
-		this.clientValue = undefined;
-		this.transport = undefined;
-		await client?.close().catch(() => undefined);
-		await opening?.close().catch(() => undefined);
+		if (this.phase.at === "connected" || this.phase.at === "connecting") await this.leave({ at: "sleeping", since: Date.now() }, reason);
+	}
+
+	/** Close and clear any failure, so the next use connects fresh (after a sign-in, say). */
+	async reset(): Promise<void> {
+		if (this.phase.at !== "sleeping" && this.phase.at !== "retired") await this.leave({ at: "sleeping", since: Date.now() }, "closed");
 	}
 
 	/**
@@ -403,28 +420,44 @@ export class UpstreamConnection {
 	 * the server again.
 	 */
 	async retire(): Promise<void> {
-		this.retired = true;
-		await this.close("retired");
+		if (this.phase.at !== "retired") await this.leave({ at: "retired", since: Date.now() }, "retired");
 	}
 
-	/** Close and clear any failure, so the next use connects fresh (after a sign-in, say). */
-	async reset(): Promise<void> {
-		const closing = this.close();
-		// Before the wait, like close(): a call may be connecting again by the time it is over.
-		if (this.config.enabled && this.healthValue.state !== "sleeping") this.setHealth({ state: "sleeping" });
-		await closing;
+	/**
+	 * The phase changes first and the old server is stopped after: a call that comes during the wait
+	 * finds the new phase, and can connect again without this close touching what it sets up.
+	 */
+	private async leave(next: Phase, reason: string): Promise<void> {
+		const old = this.enter(next);
+		if (old.at === "connected") {
+			emitEvent("plugboard.upstream.closed", { [PB.server]: this.name, [PB.connectionId]: old.id, reason });
+			await old.client.close().catch(() => undefined);
+		}
+		// Mid-connect there is a transport (for a local server, a running process) but no client yet.
+		// Closing it ends the connect; left alone, the connect would finish with no one to close it.
+		if (old.at === "connecting") await old.transport?.close().catch(() => undefined);
 	}
 
-	private setHealth(health: Omit<Health, "since">): void {
-		const from = this.healthValue?.state;
-		this.healthValue = { ...health, since: Date.now() };
-		this.deps.onHealth?.(this.name, this.healthValue);
-		if (from === health.state) return;
+	/**
+	 * The only place the phase changes. The timer and the stream of a connection that is left end here;
+	 * stopping its server is for whoever left it (see leave()). Returns the phase that was left.
+	 */
+	private enter(next: Phase): Phase {
+		const old = this.phase;
+		const from = this.shown(old).state;
+		if (old.at === "connected") {
+			clearTimeout(old.idleTimer);
+			this.stopListening(old);
+		}
+		this.phase = next;
+		const health = this.shown(next);
+		this.deps.onHealth?.(this.name, health);
+		if (from === health.state) return old;
 		emitEvent(
 			"plugboard.upstream.health",
 			{
 				[PB.server]: this.name,
-				[PB.healthFrom]: from ?? "",
+				[PB.healthFrom]: from,
 				[PB.healthTo]: health.state,
 				...(health.message ? { message: health.message } : {}),
 				// stderr stays local: traces never reach the model.
@@ -432,90 +465,96 @@ export class UpstreamConnection {
 			},
 			health.state === "error" || health.state === "needs-auth" ? "warn" : "info",
 		);
+		return old;
 	}
 
 	/** Stdio servers stop after `idleTimeoutMs` without calls; remote ones hold nothing worth freeing. */
 	private touch(): void {
-		if (this.config.kind !== "stdio") return;
-		clearTimeout(this.idleTimer);
-		this.idleTimer = setTimeout(() => void this.close("idle"), this.config.idleTimeoutMs);
-		this.idleTimer.unref?.();
+		const phase = this.phase;
+		if (this.config.kind !== "stdio" || phase.at !== "connected") return;
+		clearTimeout(phase.idleTimer);
+		phase.idleTimer = setTimeout(() => {
+			if (this.phase === phase) void this.close("idle");
+		}, this.config.idleTimeoutMs);
+		phase.idleTimer.unref?.();
 	}
 
 	private connect(): Promise<McpClient> {
 		const cached = this.deps.eraCache.mode(this.name, this.config);
-		return inSpan(
-			`connect ${this.name}`,
-			{
-				kind: SpanKind.CLIENT,
-				attributes: {
-					[PB.server]: this.name,
-					[PB.negotiation]: typeof cached === "object" ? `modern ${cached.modern}` : cached,
-					[ATTR_NETWORK_TRANSPORT]: this.config.kind === "stdio" ? NETWORK_TRANSPORT_PIPE : NETWORK_TRANSPORT_TCP,
-				},
-			},
-			(span) => this.connectNow(cached, span),
-		);
+		const phase: Connecting = {
+			at: "connecting",
+			since: Date.now(),
+			// Begun a moment later, so the phase is in place before the connect first looks at it.
+			attempt: Promise.resolve().then(() =>
+				inSpan(
+					`connect ${this.name}`,
+					{
+						kind: SpanKind.CLIENT,
+						attributes: {
+							[PB.server]: this.name,
+							[PB.negotiation]: typeof cached === "object" ? `modern ${cached.modern}` : cached,
+							[ATTR_NETWORK_TRANSPORT]: this.config.kind === "stdio" ? NETWORK_TRANSPORT_PIPE : NETWORK_TRANSPORT_TCP,
+						},
+					},
+					(span) => this.connectNow(phase, cached, span),
+				),
+			),
+		};
+		const old = this.enter(phase);
+		// A client whose connection ended before its close was heard: nothing of it may linger.
+		if (old.at === "connected") void old.client.close().catch(() => undefined);
+		return phase.attempt;
 	}
 
-	private async connectNow(cached: NegotiationMode, span: import("@opentelemetry/api").Span): Promise<McpClient> {
-		const closes = this.closes;
-		// Left over from a connection that dropped: it must not close the one being opened.
-		clearTimeout(this.idleTimer);
-		this.setHealth({ state: "connecting" });
+	private async connectNow(phase: Connecting, cached: NegotiationMode, span: import("@opentelemetry/api").Span): Promise<McpClient> {
+		// Still the connect this connection waits for: after a close, a reset, or a retire it is not, and
+		// then it stops what it started and changes nothing.
+		const current = () => this.phase === phase;
 		try {
-			const closed = () => closes !== this.closes;
-			const client = await this.connectWith(cached, closed).catch(async (error) => {
-				if (isAuthError(error) || cached === "auto" || closed()) throw error;
+			const client = await this.connectWith(phase, cached).catch(async (error) => {
+				if (isAuthError(error) || cached === "auto" || !current()) throw error;
 				// The cached era no longer works: forget it and probe again.
 				this.deps.eraCache.forget(this.name);
 				span.addEvent("era cache stale; probing again", { [PB.negotiation]: "auto" });
-				return this.connectWith("auto", closed);
+				return this.connectWith(phase, "auto");
 			});
-			if (closed()) {
-				// Closed while connecting (shutdown, a config change, a sign-in): nothing would ever close this one.
+			if (!current()) {
 				await client.close().catch(() => undefined);
 				throw new Error("closed while connecting");
 			}
-			this.clientValue = client;
-			const connectionId = randomBytes(4).toString("hex");
-			this.connectionIdValue = connectionId;
-			const stdio = this.transport instanceof StdioTransport ? this.transport : undefined;
-			span.setAttributes({ [PB.connectionId]: connectionId, [PB.era]: client.era ?? "legacy", [ATTR_MCP_PROTOCOL_VERSION]: client.protocolVersion ?? "", ...(stdio?.pid ? { [PB.stdioPid]: stdio.pid } : {}) });
+			const connected: Connected = { at: "connected", since: Date.now(), client, transport: phase.transport as McpTransport, id: randomBytes(4).toString("hex") };
+			const stdio = connected.transport instanceof StdioTransport ? connected.transport : undefined;
+			span.setAttributes({ [PB.connectionId]: connected.id, [PB.era]: client.era ?? "legacy", [ATTR_MCP_PROTOCOL_VERSION]: client.protocolVersion ?? "", ...(stdio?.pid ? { [PB.stdioPid]: stdio.pid } : {}) });
 			client.onClose(() => {
-				if (this.clientValue !== client) return;
+				if (this.phase !== connected) return;
 				// Not closed by us: the server process exited or the connection dropped.
-				emitEvent("plugboard.upstream.dropped", { [PB.server]: this.name, [PB.connectionId]: connectionId, ...(stdio ? { [PB.stdioPid]: stdio.pid ?? 0, detail: stdio.stderr.trim().split("\n").slice(-5).join(" | ").slice(0, 1000) } : {}) }, "warn");
-				this.clientValue = undefined;
-				clearTimeout(this.idleTimer);
-				this.stopListening();
-				if (this.healthValue.state === "ok") this.setHealth({ state: "sleeping" });
+				emitEvent("plugboard.upstream.dropped", { [PB.server]: this.name, [PB.connectionId]: connected.id, ...(stdio ? { [PB.stdioPid]: stdio.pid ?? 0, detail: stdio.stderr.trim().split("\n").slice(-5).join(" | ").slice(0, 1000) } : {}) }, "warn");
+				this.enter({ at: "sleeping", since: Date.now() });
 			});
-			this.watchLists(client);
-			const era = client.era ?? "legacy";
-			this.deps.eraCache.remember(this.name, this.config, era, client.protocolVersion ?? "");
-			this.setHealth({ state: "ok", era, ...(client.protocolVersion ? { protocolVersion: client.protocolVersion } : {}) });
+			this.deps.eraCache.remember(this.name, this.config, client.era ?? "legacy", client.protocolVersion ?? "");
+			this.enter(connected);
+			this.watchLists(connected);
 			this.touch();
 			return client;
 		} catch (error) {
-			if (closes !== this.closes) {
-				// Not a failure of the server: no error state, and no backoff for the next call. close() set the
-				// health; another connect may be under way by now, so it is not touched here.
-				throw new UpstreamUnavailableError(this.name, { state: "sleeping", message: "its connection was closed while it was opening", since: Date.now() });
-			}
+			// Not a failure of the server: no failed phase, and no wait before the next call.
+			if (!current()) throw new UpstreamUnavailableError(this.name, { state: "sleeping", message: "its connection was closed while it was opening", since: Date.now() });
+			let failed: Phase;
 			if (isAuthError(error)) {
-				this.setHealth({ state: "needs-auth", message: `the user can run: plug auth ${this.name}` });
+				failed = { at: "failed", since: Date.now(), needsAuth: true, message: `the user can run: plug auth ${this.name}` };
 			} else {
-				const stderr = this.stderr.trim().split("\n").slice(-3).join(" | ");
+				const transport = phase.transport instanceof StdioTransport ? phase.transport : undefined;
+				const stderr = (transport?.stderr ?? "").trim().split("\n").slice(-3).join(" | ");
 				// The reply's body (and stderr) only in `detail`, which the user sees and agents don't.
 				// A local server that quit while starting: say so, not just that the connection closed.
-				const exit = this.transport instanceof StdioTransport ? this.transport.exit : undefined;
+				const exit = transport?.exit;
 				if (exit) error = new Error(`the server exited${exit.signal ? ` (killed by ${exit.signal})` : exit.code !== null ? ` with code ${exit.code}` : ""} while starting. Its output is in the server's details, for the user.`);
 				const body = error instanceof McpHttpError && error.name !== "McpAuthRequiredError" && error.body ? `reply: ${error.body.trim().slice(0, 300)}` : undefined;
 				const detail = [body, stderr ? `stderr: ${stderr.slice(0, 300)}` : undefined].filter(Boolean).join(" · ");
-				this.setHealth({ state: "error", message: describe(withoutBody(this.name, error)), ...(detail ? { detail } : {}) });
+				failed = { at: "failed", since: Date.now(), needsAuth: false, message: describe(withoutBody(this.name, error)), ...(detail ? { detail } : {}) };
 			}
-			throw new UpstreamUnavailableError(this.name, this.healthValue);
+			this.enter(failed);
+			throw new UpstreamUnavailableError(this.name, this.shown(failed));
 		}
 	}
 
@@ -524,13 +563,14 @@ export class UpstreamConnection {
 	 * next poll. Legacy servers push them on their own; modern ones need a `subscriptions/listen` stream,
 	 * opened again (with a growing pause) whenever it ends while the connection lives.
 	 */
-	private watchLists(client: McpClient): void {
+	private watchLists(connected: Connected): void {
+		const { client } = connected;
 		const capabilities = client.serverCapabilities ?? {};
 		const kinds = (Object.keys(LIST_NOTIFICATIONS) as ListKind[]).filter((kind) => capabilities[kind]?.listChanged === true);
 		if (kinds.length === 0) return;
 		for (const kind of kinds) {
 			client.onNotification(LIST_NOTIFICATIONS[kind], () => {
-				if (this.clientValue !== client) return;
+				if (this.phase !== connected) return;
 				// Traced where the reload happens (once per burst), not here: a server can send thousands.
 				this.deps.onListChanged?.(this.name, kind);
 			});
@@ -542,9 +582,9 @@ export class UpstreamConnection {
 			...(kinds.includes("resources") ? { resourcesListChanged: true } : {}),
 		};
 		const listen = (attempt: number) => {
-			if (this.clientValue !== client || client.connectionState !== "connected") return;
+			if (this.phase !== connected || client.connectionState !== "connected") return;
 			const subscription = client.listen(filters);
-			this.subscription = subscription;
+			connected.subscription = subscription;
 			let acknowledged = false;
 			subscription.acknowledged.then(() => (acknowledged = true), () => undefined);
 			subscription.done
@@ -553,14 +593,14 @@ export class UpstreamConnection {
 					(error: unknown) => error,
 				)
 				.then((error) => {
-					if (this.subscription !== subscription) return;
-					this.subscription = undefined;
+					if (connected.subscription !== subscription) return;
+					connected.subscription = undefined;
 					// A server without subscriptions: polling covers it, so stop asking.
 					if (error instanceof McpError && error.code === JSON_RPC_ERROR_CODES.methodNotFound) return;
 					const next = acknowledged ? 0 : attempt + 1;
 					const wait = LISTEN_RETRY_MS[Math.min(next, LISTEN_RETRY_MS.length - 1)] ?? 60_000;
-					this.listenTimer = setTimeout(() => listen(next), wait);
-					this.listenTimer.unref?.();
+					connected.listenTimer = setTimeout(() => listen(next), wait);
+					connected.listenTimer.unref?.();
 				});
 		};
 		listen(0);
@@ -577,15 +617,15 @@ export class UpstreamConnection {
 		return Promise.resolve({ action: "decline" });
 	}
 
-	private stopListening(): void {
-		clearTimeout(this.listenTimer);
-		const subscription = this.subscription;
-		this.subscription = undefined;
+	private stopListening(connected: Connected): void {
+		clearTimeout(connected.listenTimer);
+		const subscription = connected.subscription;
+		connected.subscription = undefined;
 		subscription?.close();
 	}
 
-	/** `closed` says the connection was closed since this connect began: then nothing more is started. */
-	private async connectWith(negotiation: NegotiationMode, closed: () => boolean): Promise<McpClient> {
+	/** One connect for `phase`. Once that is no longer the connection's phase, nothing more is started. */
+	private async connectWith(phase: Connecting, negotiation: NegotiationMode): Promise<McpClient> {
 		const attempt = async (mode: NegotiationMode) => {
 			const client = new McpClient({
 				...CLIENT_INFO,
@@ -599,8 +639,8 @@ export class UpstreamConnection {
 				onWarning: (message: string) => emitEvent("plugboard.upstream.warning", { [PB.server]: this.name, message: message.slice(0, MAX_MESSAGE) }, "warn"),
 			});
 			const transport = await this.createTransport();
-			if (closed()) throw new Error("closed while connecting");
-			this.transport = transport;
+			if (this.phase !== phase) throw new Error("closed while connecting");
+			phase.transport = transport;
 			await client.connect(transport);
 			return client;
 		};
@@ -608,7 +648,7 @@ export class UpstreamConnection {
 			return await attempt(negotiation);
 		} catch (error) {
 			// A stdio server that exits on any request before `initialize`: start it again, legacy.
-			if (error instanceof McpProbeClosedError && !closed()) return attempt("legacy");
+			if (error instanceof McpProbeClosedError && this.phase === phase) return attempt("legacy");
 			throw error;
 		}
 	}
