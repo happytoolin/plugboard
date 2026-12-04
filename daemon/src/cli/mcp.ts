@@ -5,7 +5,7 @@ import type { Context } from "./context.ts";
 import { ago, emit, table } from "./output.ts";
 import { c, duration, hashColor, hint, plural, shortId, sym, terminalWidth, truncate } from "./style.ts";
 import { bridgeStdio } from "./bridge.ts";
-import { findDaemon } from "./daemon-client.ts";
+import { daemonExpected, findDaemon, waitForDaemon } from "./daemon-client.ts";
 import { refreshServer } from "./servers.ts";
 
 /**
@@ -16,7 +16,10 @@ import { refreshServer } from "./servers.ts";
 export async function mcpCommand(ctx: Context, argv: string[] = []): Promise<number> {
 	const args = parseArgs(argv);
 	if (!args.booleans.has("standalone")) {
-		const daemon = await findDaemon(ctx.path);
+		// At login, agents start their servers before launchd has the daemon listening. One that served
+		// on its own then would do so for as long as it lives: its own connection to every server, and
+		// no one to ask for approvals. So a daemon launchd is starting is waited for.
+		const daemon = (await findDaemon(ctx.path)) ?? ((await daemonExpected(ctx.path)) ? await waitForDaemon(ctx.path, DAEMON_WAIT_MS) : undefined);
 		if (daemon) return bridgeStdio(daemon, () => exitWithin(EXIT_DEADLINE_MS));
 	}
 	const loaded = await ctx.config();
@@ -53,6 +56,13 @@ class ClientPipe extends StdioServerTransport {
 		this.finish();
 	}
 }
+
+/**
+ * How long `plug mcp` waits for a daemon that launchd is starting, before serving on its own. Agents
+ * give a server only so long to start (some as little as 10 s), and the wait must leave time to
+ * answer after it: longer would turn "served on its own" into "did not start".
+ */
+const DAEMON_WAIT_MS = 6_000;
 
 /** Once the client is gone, how long shutting down may take before the process exits anyway. */
 export const EXIT_DEADLINE_MS = 10_000;

@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { ensurePort } from "../config/file.ts";
+import { configPath as defaultConfigPath, ensurePort } from "../config/file.ts";
+import { LAUNCH_AGENT_LABEL, launchAgentPath } from "../paths.ts";
 import { proofMatches, readToken } from "../server/token.ts";
 import { injectContext } from "../trace/telemetry.ts";
 
@@ -77,4 +78,48 @@ export async function findDaemon(configPath?: string, timeoutMs = 400): Promise<
 			return true;
 		},
 	};
+}
+
+/** The daemon, as soon as it answers, or undefined once `timeoutMs` have passed without it. */
+export async function waitForDaemon(configPath: string | undefined, timeoutMs: number, pollMs = 250): Promise<DaemonHandle | undefined> {
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		const daemon = await findDaemon(configPath);
+		if (daemon || Date.now() >= deadline) return daemon;
+		await Bun.sleep(pollMs);
+	}
+}
+
+const unxml = (text: string) => text.replace(/&(amp|lt|gt);/g, (_, name: string) => ({ amp: "&", lt: "<", gt: ">" })[name] as string);
+
+/**
+ * Whether a LaunchAgent (its plist text) runs the daemon for this state folder and config. It names
+ * them only when they are not the defaults (see `plug daemon install`).
+ */
+export function launchAgentIsFor(plist: string, home: string | undefined, config: string): boolean {
+	const value = (key: string) => {
+		const found = new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(plist)?.[1];
+		return found === undefined ? undefined : unxml(found);
+	};
+	return value("PLUG_HOME") === home && (value("PLUG_CONFIG") ?? defaultConfigPath({})) === config;
+}
+
+/**
+ * Whether launchd is running the daemon for this setup, or about to: its LaunchAgent is installed for
+ * this state folder and config, and loaded. `plug daemon stop` unloads it, so a daemon stopped on
+ * purpose is not expected, and nothing waits for it.
+ */
+export async function daemonExpected(configPath = defaultConfigPath()): Promise<boolean> {
+	if (process.platform !== "darwin" || process.env.PLUG_NO_DAEMON) return false;
+	const plist = Bun.file(launchAgentPath());
+	if (!(await plist.exists()) || !launchAgentIsFor(await plist.text(), process.env.PLUG_HOME, configPath)) return false;
+	try {
+		const proc = Bun.spawn(["/bin/launchctl", "print", `gui/${process.getuid?.() ?? 501}/${LAUNCH_AGENT_LABEL}`], { stdout: "ignore", stderr: "ignore" });
+		const timer = setTimeout(() => proc.kill(), 2_000);
+		const code = await proc.exited;
+		clearTimeout(timer);
+		return code === 0;
+	} catch {
+		return false;
+	}
 }

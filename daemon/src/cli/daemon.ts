@@ -6,7 +6,7 @@ import { startDaemon } from "../server/daemon.ts";
 import { captureLoginEnv, loadEnvSnapshot, saveEnvSnapshot } from "../upstream/env.ts";
 import { flag, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
-import { findDaemon } from "./daemon-client.ts";
+import { findDaemon, waitForDaemon } from "./daemon-client.ts";
 import { emit } from "./output.ts";
 import { c, fields, hint, sym } from "./style.ts";
 
@@ -54,12 +54,7 @@ function plist(command: string[], logFile: string, configPath: string): string {
 }
 
 async function waitForHealth(ctx: Context, timeoutMs: number): Promise<boolean> {
-	const deadline = Date.now() + timeoutMs;
-	while (Date.now() < deadline) {
-		if (await findDaemon(ctx.path)) return true;
-		await Bun.sleep(250);
-	}
-	return false;
+	return (await waitForDaemon(ctx.path, timeoutMs)) !== undefined;
 }
 
 interface DaemonStatus {

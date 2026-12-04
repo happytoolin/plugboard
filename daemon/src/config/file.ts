@@ -8,8 +8,8 @@ import { applyEdits, type FormattingOptions, modify, type ParseError, parse, pri
 import { type ValidationResult, validateConfig } from "./validate.ts";
 
 /** `PLUG_CONFIG` overrides the location (tests, alternate setups). */
-export function configPath(): string {
-	return process.env.PLUG_CONFIG ?? join(homedir(), ".config", "plugboard", "config.jsonc");
+export function configPath(env: Record<string, string | undefined> = process.env): string {
+	return env.PLUG_CONFIG ?? join(homedir(), ".config", "plugboard", "config.jsonc");
 }
 
 const TEMPLATE = `// Plugboard config. Edit by hand or with \`plug add\` / \`plug rm\`; comments are kept.
