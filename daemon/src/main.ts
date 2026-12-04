@@ -183,4 +183,12 @@ async function startTelemetry(name: string, args: string[], configPath: string):
 	return { role, shutdown: shutdownTelemetry };
 }
 
-process.exitCode = await main(process.argv.slice(2));
+// Bun burns a whole core on a pending top-level await once nothing else holds the event loop open: a
+// command waiting on a promise that can never settle would spin until someone kills it. A timer that
+// is never due holds the loop open, so the same wait sleeps instead.
+const holdOpen = setInterval(() => {}, 2 ** 31 - 1);
+try {
+	process.exitCode = await main(process.argv.slice(2));
+} finally {
+	clearInterval(holdOpen);
+}

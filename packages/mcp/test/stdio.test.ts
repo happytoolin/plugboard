@@ -4,6 +4,7 @@ import { McpClient, StdioTransport } from "../src/index.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/stdio-server.mjs", import.meta.url));
 const stubborn = fileURLToPath(new URL("./fixtures/stubborn-server.mjs", import.meta.url));
+const escaping = fileURLToPath(new URL("./fixtures/escaping-server.mjs", import.meta.url));
 
 describe("StdioTransport", () => {
 	it("connects to a newline-delimited MCP server and captures stderr", async () => {
@@ -58,6 +59,30 @@ describe("StdioTransport", () => {
 				}
 			}
 			expect(alive).toBe(false);
+		},
+		10_000,
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"closes even when a descendant outside the process group keeps the pipes open",
+		async () => {
+			const transport = new StdioTransport({ command: process.execPath, args: [escaping], closeTimeoutMs: 100 });
+			const client = new McpClient({ name: "stdio-test", version: "1.0.0" });
+			await client.connect(transport);
+			let escaped: number | undefined;
+			for (let i = 0; i < 100 && escaped === undefined; i++) {
+				const match = /escaped (\d+)/.exec(transport.stderr);
+				if (match) escaped = Number(match[1]);
+				else await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+			expect(escaped).toBeTypeOf("number");
+			try {
+				// The server exits when stdin closes, but its "close" waits for pipes the descendant still holds.
+				const closed = await Promise.race([client.close().then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 4_000))]);
+				expect(closed).toBe(true);
+			} finally {
+				process.kill(escaped as number, "SIGKILL");
+			}
 		},
 		10_000,
 	);

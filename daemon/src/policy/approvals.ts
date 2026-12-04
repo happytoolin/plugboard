@@ -104,6 +104,8 @@ export class ApprovalBroker {
 	private waiters = new Set<() => void>();
 	private watchers = 0;
 	private lastWatchedAt = 0;
+	/** Set by close(): why nothing can be asked any more. */
+	private closed: string | undefined;
 
 	constructor(private readonly options: BrokerOptions) {}
 
@@ -114,6 +116,7 @@ export class ApprovalBroker {
 
 	request(tool: CatalogTool, args: unknown, decision: Decision, context: { client: string; script?: string; askedIn?: string }, signal?: AbortSignal, onPending?: OnPending<PendingApproval>): Promise<ApprovalOutcome> {
 		if (signal?.aborted) return Promise.resolve({ approved: false, detail: "the call was cancelled before anyone answered", channel: "cancelled" });
+		if (this.closed !== undefined) return Promise.resolve({ approved: false, detail: this.closed, channel: "cancelled" });
 		const timeoutMs = this.options.timeoutMs();
 		const now = Date.now();
 		const approval: PendingApproval = {
@@ -157,7 +160,7 @@ export class ApprovalBroker {
 	 * values), decline, or cancel. No answer in time, or the call going away, is a cancel.
 	 */
 	ask(request: ElicitRequestParams, context: QuestionContext, signal?: AbortSignal, onPending?: OnPending<PendingQuestion>): Promise<ElicitResult> {
-		if (signal?.aborted) return Promise.resolve({ action: "cancel" });
+		if (signal?.aborted || this.closed !== undefined) return Promise.resolve({ action: "cancel" });
 		const timeoutMs = this.options.timeoutMs();
 		const now = Date.now();
 		const url = request.mode === "url" ? request.url : undefined;
@@ -293,7 +296,16 @@ export class ApprovalBroker {
 		return this.watchers > 0 || Date.now() - this.lastWatchedAt < 5_000;
 	}
 
-	/** Deny everything still waiting, for shutdown. */
+	/**
+	 * Plugboard is stopping: deny everything still waiting, and everything asked from now on. Work that
+	 * is still running (a script between two calls) would otherwise ask again, with no one left to answer.
+	 */
+	close(detail: string): void {
+		this.closed = detail;
+		this.cancelAll(detail);
+	}
+
+	/** Deny everything still waiting. */
 	cancelAll(detail: string): void {
 		for (const entry of [...this.entries.values()]) entry.settle({ approved: false, detail, channel: "cancelled" });
 		for (const entry of [...this.questions.values()]) entry.settle({ action: "cancel" });

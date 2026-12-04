@@ -29,7 +29,7 @@ export class UpstreamPool {
 		for (const [name, connection] of this.connections) {
 			const next = config.servers[name];
 			if (!next || !sameConfig(connection.config, next)) {
-				void connection.close();
+				void connection.retire();
 				this.connections.delete(name);
 			}
 		}
@@ -39,7 +39,7 @@ export class UpstreamPool {
 	}
 
 	async closeAll(): Promise<void> {
-		await Promise.all([...this.connections.values()].map((connection) => connection.close()));
+		await Promise.all([...this.connections.values()].map((connection) => connection.retire()));
 	}
 }
 

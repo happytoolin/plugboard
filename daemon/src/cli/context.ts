@@ -182,18 +182,31 @@ export function oauthRedirectUrl(port: number): string {
 let approvals: Promise<unknown> = Promise.resolve();
 
 /** y/N on the terminal for a call the policy says to ask about, one prompt at a time. */
-const terminalApprover: Approver = (tool, args, decision) => {
-	const next = approvals.then(() => askOnTerminal(tool, args, decision));
+const terminalApprover: Approver = (tool, args, decision, signal) => {
+	const next = approvals.then(() => askOnTerminal(tool, args, decision, signal));
 	approvals = next.catch(() => false);
 	return next;
 };
 
-const askOnTerminal: Approver = async (tool, args, decision) => {
+const askOnTerminal: Approver = async (tool, args, decision, signal) => {
+	if (signal?.aborted) return { approved: false, detail: "the call was cancelled before anyone answered", channel: "cancelled" };
 	const preview = JSON.stringify(args ?? {});
 	process.stderr.write(`\nAllow ${tool.id}? (${decision.reason})\n  args: ${preview.length > 300 ? `${preview.slice(0, 299)}…` : preview}\n[y/N] `);
 	process.stdin.resume();
-	const answer = await new Promise<string>((resolve) => process.stdin.once("data", (chunk) => resolve(chunk.toString("utf8"))));
+	// No answer is a no: the terminal closed (Ctrl-D), or the call timed out or was cancelled while asking.
+	const answer = await new Promise<string | undefined>((resolve) => {
+		const done = (text?: string) => {
+			process.stdin.off("data", onData).off("end", onEnd).off("close", onEnd);
+			signal?.removeEventListener("abort", onEnd);
+			resolve(text);
+		};
+		const onData = (chunk: Buffer) => done(chunk.toString("utf8"));
+		const onEnd = () => done();
+		process.stdin.once("data", onData).once("end", onEnd).once("close", onEnd);
+		signal?.addEventListener("abort", onEnd, { once: true });
+	});
 	process.stdin.pause();
+	if (answer === undefined) return { approved: false, detail: signal?.aborted ? "the call was cancelled before anyone answered" : "the terminal closed before anyone answered", channel: "terminal" };
 	const approved = /^y(es)?$/i.test(answer.trim());
 	return { approved, detail: approved ? "approved in the terminal" : "declined in the terminal", channel: "terminal" };
 };

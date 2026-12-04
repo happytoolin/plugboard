@@ -88,13 +88,16 @@ export class Vault {
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 				const age = await stat(lock).then((s) => Date.now() - s.mtimeMs, () => 0);
-				if (age > STALE_LOCK_MS) {
+				// A stale lock that can't be removed is waited on like a live one: never retried without a pause.
+				if (age > STALE_LOCK_MS && (await unlink(lock).then(() => true, () => false))) {
 					staleRemoved = true;
-					await unlink(lock).catch(() => undefined);
-				} else if (Date.now() > deadline) {
+					continue;
+				}
+				if (Date.now() > deadline) {
 					emitEvent("plugboard.vault.lock_timeout", { waited_ms: Date.now() - started }, "error");
 					throw new Error(`The vault is locked by another process (${lock})`);
-				} else await Bun.sleep(25);
+				}
+				await Bun.sleep(25);
 			}
 		}
 		// Contention between processes is what this lock exists for; make it visible when it happens.

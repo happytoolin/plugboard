@@ -369,9 +369,10 @@ async function lockFile(path: string): Promise<() => Promise<void>> {
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 			const age = await stat(path).then((info) => Date.now() - info.mtimeMs).catch(() => 0);
-			if (age > 30_000) await unlink(path).catch(() => undefined);
-			else if (Date.now() > deadline) throw new ImprovementError(`${path} is held by another Plugboard process. Try again in a moment.`);
-			else await Bun.sleep(25);
+			// A stale lock that can't be removed is waited on like a live one: never retried without a pause.
+			if (age > 30_000 && (await unlink(path).then(() => true, () => false))) continue;
+			if (Date.now() > deadline) throw new ImprovementError(`${path} is held by another Plugboard process. Try again in a moment.`);
+			await Bun.sleep(25);
 		}
 	}
 }

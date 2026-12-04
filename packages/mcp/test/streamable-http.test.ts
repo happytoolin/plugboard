@@ -233,6 +233,24 @@ describe("StreamableHttpTransport", () => {
 		await client.close();
 	});
 
+	it("does not reopen a stream in a hot loop when the server asks for no delay", async () => {
+		// Each stream delivers an event and ends at once, with `retry: 0`: the client may reopen it forever.
+		let opened = 0;
+		const { url } = await startServer(async (request, response, requests) => {
+			if (request.method !== "GET") return protocolHandler(request, response, requests);
+			opened++;
+			response.writeHead(200, { "content-type": "text/event-stream" });
+			response.end(`id: ${opened}\nretry: 0\ndata: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/message", params: { level: "info", data: opened } })}\n\n`);
+		});
+		const client = new McpClient({ name: "http-test", version: "1.0.0" });
+		await client.connect(new StreamableHttpTransport({ url }));
+		await new Promise((resolve) => setTimeout(resolve, 650));
+		await client.close();
+		// At most one reopen per 100 ms; without a floor this is hundreds.
+		expect(opened).toBeGreaterThan(1);
+		expect(opened).toBeLessThan(12);
+	});
+
 	it("fails a request whose response stream ends without an answer", async () => {
 		const { url } = await startServer(async (request, response, requests) => {
 			if (request.method !== "POST") return protocolHandler(request, response, requests);

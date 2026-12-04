@@ -158,9 +158,10 @@ async function withLock<T>(path: string, work: () => Promise<T>): Promise<T> {
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 			const since = await stat(lock).then((info) => Date.now() - info.mtimeMs, () => 0);
-			if (since > STALE_LOCK_MS) await unlink(lock).catch(() => {});
-			else if (Date.now() > deadline) throw new Error(`Another edit of ${path} is taking too long (${lock}).`);
-			else await Bun.sleep(10 + Math.random() * 20);
+			// A stale lock that can't be removed is waited on like a live one: never retried without a pause.
+			if (since > STALE_LOCK_MS && (await unlink(lock).then(() => true, () => false))) continue;
+			if (Date.now() > deadline) throw new Error(`Another edit of ${path} is taking too long (${lock}).`);
+			await Bun.sleep(10 + Math.random() * 20);
 		}
 	}
 	try {

@@ -22,6 +22,9 @@ const ERROR_MESSAGE_BODY_CHARS = 500;
 const DEFAULT_RECONNECT_INITIAL_DELAY_MS = 1_000;
 const DEFAULT_RECONNECT_MAX_DELAY_MS = 30_000;
 const DEFAULT_RECONNECT_MAX_RETRIES = 5;
+/** Bounds on a server's SSE `retry` hint. Plugboard fork. */
+const MIN_SERVER_RETRY_MS = 100;
+const MAX_SERVER_RETRY_MS = 5 * 60_000;
 
 export interface SseEvent {
 	event?: string;
@@ -615,7 +618,9 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 	}
 
 	private reconnectDelay(attempt: number, serverDelayMs: number | undefined): number {
-		if (serverDelayMs !== undefined) return serverDelayMs;
+		// The server's `retry` hint, within bounds: 0 would reopen the stream in a hot loop for as long as
+		// each one delivers an event, and a huge one would park it (or overflow the timer, which then fires at once).
+		if (serverDelayMs !== undefined) return Math.min(Math.max(serverDelayMs, MIN_SERVER_RETRY_MS), MAX_SERVER_RETRY_MS);
 		const initial = this.options.reconnect?.initialDelayMs ?? DEFAULT_RECONNECT_INITIAL_DELAY_MS;
 		return Math.min(initial * 2 ** attempt, this.maxDelay());
 	}

@@ -325,15 +325,16 @@ export function isConnectionReset(error: unknown): boolean {
 function waitMs(ms: number, signal: AbortSignal | undefined): Promise<void> {
 	return new Promise((resolve, reject) => {
 		if (signal?.aborted) return reject(new McpAbortError());
-		const timer = setTimeout(resolve, ms);
-		signal?.addEventListener(
-			"abort",
-			() => {
-				clearTimeout(timer);
-				reject(new McpAbortError());
-			},
-			{ once: true },
-		);
+		const onAbort = () => {
+			clearTimeout(timer);
+			reject(new McpAbortError());
+		};
+		const timer = setTimeout(() => {
+			// A long task polls thousands of times on one signal: each wait must take its listener away.
+			signal?.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		signal?.addEventListener("abort", onAbort, { once: true });
 	});
 }
 

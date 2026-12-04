@@ -38,6 +38,7 @@ export class AgentRun<R> {
 	private asks = new Map<string, Ask>();
 	private outcome: { value: R } | { error: unknown } | undefined;
 	private waiters = new Set<() => void>();
+	private openRounds = 0;
 
 	constructor(
 		/** What the request was: a retry must match it. */
@@ -71,10 +72,25 @@ export class AgentRun<R> {
 		}
 	}
 
+	/** A client is waiting on this run right now (a round is open). */
+	get waitedOn(): boolean {
+		return this.openRounds > 0;
+	}
+
 	/** The result once the work is done, else the open questions as soon as there are any. */
 	async next(signal: AbortSignal): Promise<Step<R>> {
 		this.rounds++;
 		this.seenAt = Date.now();
+		this.openRounds++;
+		try {
+			return await this.wait(signal);
+		} finally {
+			this.openRounds--;
+			this.seenAt = Date.now();
+		}
+	}
+
+	private async wait(signal: AbortSignal): Promise<Step<R>> {
 		for (;;) {
 			if (this.outcome) {
 				if ("error" in this.outcome) throw this.outcome.error;
@@ -116,8 +132,9 @@ export class AgentRuns {
 	start<R>(fingerprint: string, work: (run: AgentRun<R>) => Promise<R>): AgentRun<R> {
 		this.sweep();
 		if (this.runs.size >= MAX_RUNS) {
-			// The oldest run nobody is waiting on makes room; its work stops.
-			const oldest = [...this.runs.values()].sort((a, b) => a.seenAt - b.seenAt)[0];
+			// The oldest run nobody is waiting on makes room; its work stops. With a client waiting on
+			// every one, none is dropped: open requests are few, and each ends on its own.
+			const oldest = [...this.runs.values()].filter((run) => !run.waitedOn).sort((a, b) => a.seenAt - b.seenAt)[0];
 			if (oldest) this.drop(oldest);
 		}
 		const run = new AgentRun<R>(fingerprint, work);
@@ -141,14 +158,20 @@ export class AgentRuns {
 		return this.runs.size;
 	}
 
-	private drop(run: AgentRun<unknown>): void {
+	/** Plugboard is stopping: every run's work stops, and none is kept. */
+	stopAll(): void {
+		for (const run of [...this.runs.values()]) this.drop(run, "Plugboard stopped while this request was paused");
+	}
+
+	private drop(run: AgentRun<unknown>, why = "Plugboard dropped this paused request: nobody came back for it"): void {
 		this.runs.delete(run.token);
-		run.controller.abort(new Error("Plugboard dropped this paused request: nobody came back for it"));
+		run.controller.abort(new Error(why));
 	}
 
 	private sweep(): void {
 		const now = Date.now();
 		for (const run of [...this.runs.values()]) {
+			if (run.waitedOn) continue;
 			if (run.finishedAt !== undefined ? now - run.finishedAt > KEEP_FINISHED_MS : now - run.seenAt > KEEP_IDLE_MS) this.drop(run);
 		}
 	}

@@ -8,6 +8,8 @@ const DEFAULT_MAX_STDERR_BYTES = 64 * 1024;
 const DEFAULT_CLOSE_TIMEOUT_MS = 2_000;
 /** How long a server gets to exit on its own after stdin closes, before it is sent SIGTERM. */
 const STDIN_CLOSE_GRACE_MS = 500;
+/** How long after SIGKILL to wait for the server's pipes to close before closing anyway. Plugboard fork. */
+const KILL_SETTLE_MS = 500;
 const USE_PROCESS_GROUPS = process.platform !== "win32";
 
 /** Process groups of running servers, killed if the host exits without closing them. */
@@ -185,6 +187,17 @@ export class StdioTransport extends TransportEvents implements McpTransport {
 			const grace = Math.min(STDIN_CLOSE_GRACE_MS, closeTimeoutMs);
 			timers.push(setTimeout(() => killProcessTree(child, "SIGTERM"), grace));
 			timers.push(setTimeout(() => killProcessTree(child, "SIGKILL"), grace + closeTimeoutMs));
+			// "close" waits for the server's pipes too, and a descendant that left the process group keeps
+			// them open after the kill. Let go of our ends then, so closing never waits on a stranger.
+			timers.push(
+				setTimeout(() => {
+					child.stdout?.destroy();
+					child.stderr?.destroy();
+					child.stdin?.destroy();
+					child.unref();
+					resolve();
+				}, grace + closeTimeoutMs + KILL_SETTLE_MS),
+			);
 			child.stdin?.end();
 		});
 	}

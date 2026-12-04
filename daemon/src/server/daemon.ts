@@ -605,7 +605,9 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			clearTimeout(firstRefresh);
 			for (const timer of listReloads.values()) clearTimeout(timer);
 			stopWatching();
-			approvals.cancelAll("Plugboard stopped before anyone answered");
+			// Paused requests first: their work stops, instead of running on with no one to hand the result to.
+			runs.stopAll();
+			approvals.close("Plugboard stopped before anyone answered");
 			server.stop(true);
 			await ctx.close();
 		},

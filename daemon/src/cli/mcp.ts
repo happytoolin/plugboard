@@ -1,4 +1,4 @@
-import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { createPlugboardServer } from "../server/mcp.ts";
 import { flag, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
@@ -17,7 +17,7 @@ export async function mcpCommand(ctx: Context, argv: string[] = []): Promise<num
 	const args = parseArgs(argv);
 	if (!args.booleans.has("standalone")) {
 		const daemon = await findDaemon(ctx.path);
-		if (daemon) return bridgeStdio(daemon);
+		if (daemon) return bridgeStdio(daemon, () => exitWithin(EXIT_DEADLINE_MS));
 	}
 	const loaded = await ctx.config();
 	const runner = await ctx.runner(false);
@@ -28,11 +28,42 @@ export async function mcpCommand(ctx: Context, argv: string[] = []): Promise<num
 			if (!outcome.ok) process.stderr.write(`plugboard: ${name}: ${outcome.error}\n`);
 		});
 	}
-	const handle = serveStdio(() => createPlugboardServer({ runner, catalog: ctx.catalog, log: ctx.log, config: () => ctx.currentConfig() }));
-	// Serve until the client closes stdin, then shut upstream connections down.
-	await new Promise<void>((resolve) => process.stdin.once("end", resolve).once("close", resolve));
+	const pipe = new ClientPipe();
+	const handle = serveStdio(() => createPlugboardServer({ runner, catalog: ctx.catalog, log: ctx.log, config: () => ctx.currentConfig() }), { transport: pipe });
+	// Serve until the connection ends, then shut upstream connections down.
+	await pipe.closed;
+	exitWithin(EXIT_DEADLINE_MS);
 	await handle.close();
 	return 0;
+}
+
+/**
+ * The SDK's stdio transport, with a promise for its end. It closes itself when the client closes
+ * stdin, when the client stops reading stdout (a write fails), and on a message too large to read;
+ * for the last two it pauses stdin, so stdin's own "end" never comes and can't be what we wait for.
+ */
+class ClientPipe extends StdioServerTransport {
+	private finish: () => void = () => {};
+	readonly closed = new Promise<void>((resolve) => {
+		this.finish = resolve;
+	});
+
+	override async close(): Promise<void> {
+		await super.close();
+		this.finish();
+	}
+}
+
+/** Once the client is gone, how long shutting down may take before the process exits anyway. */
+export const EXIT_DEADLINE_MS = 10_000;
+
+/**
+ * The client is gone, so nothing may keep this process alive: not a script still running, a call a
+ * server never answers, or a server that won't stop. Without this, such a process stays behind for
+ * good, since no one is left to close it. Only fires if the process is still here by then.
+ */
+export function exitWithin(ms: number): void {
+	setTimeout(() => process.exit(0), ms).unref();
 }
 
 /** `plug run [file | -]`: one code-mode script from the shell, same sandbox and limits as execute. */

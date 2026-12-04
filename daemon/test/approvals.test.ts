@@ -80,6 +80,20 @@ describe("approvals broker", () => {
 		expect(await call).toMatchObject({ approved: false, detail: "stopping" });
 	});
 
+	it("once closed, denies what waits and what is asked afterwards", async () => {
+		const { b, requested } = broker();
+		const waiting = b.request(tool("vercel__deploy"), {}, readOnly, { client: "a" });
+		const question = b.ask({ message: "Which region?", requestedSchema: { type: "object", properties: {} } }, { server: "vercel" });
+		b.close("Plugboard stopped before anyone answered");
+		expect(await waiting).toEqual({ approved: false, detail: "Plugboard stopped before anyone answered", channel: "cancelled" });
+		expect(await question).toEqual({ action: "cancel" });
+		// A script still running makes its next call: no prompt, no timer, a denial at once.
+		expect(await b.request(tool("vercel__deploy"), {}, readOnly, { client: "a" })).toEqual({ approved: false, detail: "Plugboard stopped before anyone answered", channel: "cancelled" });
+		expect(await b.ask({ message: "Which region?", requestedSchema: { type: "object", properties: {} } }, { server: "vercel" })).toEqual({ action: "cancel" });
+		expect(requested.length).toBe(1);
+		expect(b.snapshot()).toMatchObject({ pending: [], questions: [] });
+	});
+
 	it("cuts very long arguments", async () => {
 		const { b } = broker();
 		const call = b.request(tool("vercel__deploy"), { body: "x".repeat(10_000) }, readOnly, { client: "codex" });

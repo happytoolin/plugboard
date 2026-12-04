@@ -185,6 +185,7 @@ class ActiveDeadline {
 	private inFlight = 0;
 	private armedAt = 0;
 	private timer: ReturnType<typeof setTimeout> | undefined;
+	private stopped = false;
 	expired = false;
 
 	constructor(
@@ -203,10 +204,12 @@ class ActiveDeadline {
 	}
 
 	callEnded(): void {
-		if (--this.inFlight === 0 && !this.expired) this.arm();
+		// A call still in flight when the script ended settles after stop(): it must not start the clock again.
+		if (--this.inFlight === 0 && !this.expired && !this.stopped) this.arm();
 	}
 
 	stop(): void {
+		this.stopped = true;
 		clearTimeout(this.timer);
 	}
 

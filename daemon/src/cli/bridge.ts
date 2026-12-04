@@ -42,8 +42,14 @@ function isJsonRpc(value: unknown): boolean {
 
 /** Most question rounds one call may take. */
 const MAX_ROUNDS = 16;
+/** How long relayed messages get to finish once the client is gone. */
+const GONE_WAIT_MS = 2_000;
 
-export async function bridgeStdio(daemon: DaemonHandle): Promise<number> {
+/**
+ * Relays until the client is gone: it closed stdin, or it stopped reading stdout. `onClientGone` is
+ * told at that moment, before what is still in flight has been given up.
+ */
+export async function bridgeStdio(daemon: DaemonHandle, onClientGone?: () => void): Promise<number> {
 	const inFlight = new Map<string | number, AbortController>();
 	let sessionId: string | undefined;
 	let legacyVersion: string | undefined;
@@ -55,7 +61,20 @@ export async function bridgeStdio(daemon: DaemonHandle): Promise<number> {
 	// Questions this process asked the client, waiting for its reply.
 	const asked = new Map<string, (reply: { result?: unknown; error?: unknown }) => void>();
 	let nextQuestion = 1;
-	const write = (message: unknown) => process.stdout.write(`${JSON.stringify(message)}\n`);
+	const lines = createInterface({ input: process.stdin, crlfDelay: Number.POSITIVE_INFINITY });
+	// A client that stopped reading (it crashed, or closed its end): the write fails. Nothing more can
+	// reach it, so stop reading too. Without a listener the failed write is an uncaught error.
+	let unreadable = false;
+	process.stdout.on("error", () => {
+		if (unreadable) return;
+		unreadable = true;
+		lines.close();
+	});
+	/** One line to the client. */
+	const writeLine = (line: string) => {
+		if (!unreadable) process.stdout.write(`${line}\n`);
+	};
+	const write = (message: unknown) => writeLine(JSON.stringify(message));
 	const fail = (id: Message["id"], message: string, span?: Span) => {
 		span?.setStatus({ code: SpanStatusCode.ERROR, message });
 		if (id !== undefined) write({ jsonrpc: "2.0", id, error: { code: -32603, message: `Plugboard daemon: ${message}` } });
@@ -215,7 +234,7 @@ export async function bridgeStdio(daemon: DaemonHandle): Promise<number> {
 				await consumeSseStream(response.body, {
 					onEvent: (event) => {
 						if (!event.data.trim() || (event.event !== undefined && event.event !== "message")) return;
-						if (!relayOptions.capture) return void process.stdout.write(`${event.data}\n`);
+						if (!relayOptions.capture) return writeLine(event.data);
 						try {
 							deliver(JSON.parse(event.data));
 						} catch {}
@@ -258,7 +277,7 @@ export async function bridgeStdio(daemon: DaemonHandle): Promise<number> {
 	};
 
 	const pending = new Set<Promise<void>>();
-	for await (const line of createInterface({ input: process.stdin, crlfDelay: Number.POSITIVE_INFINITY })) {
+	for await (const line of lines) {
 		if (!line.trim()) continue;
 		let message: Message;
 		try {
@@ -276,8 +295,12 @@ export async function bridgeStdio(daemon: DaemonHandle): Promise<number> {
 		const task = forward(message).finally(() => pending.delete(task));
 		pending.add(task);
 	}
-	// stdin closed: the client is gone, so its requests are too.
+	// The client is gone (stdin closed, or stdout unreadable), so its requests are too.
+	onClientGone?.();
 	for (const controller of inFlight.values()) controller.abort();
-	await Promise.allSettled(pending);
+	// Notifications and replies have no id to abort by: a daemon that never answers one must not keep this process.
+	let waited: ReturnType<typeof setTimeout> | undefined;
+	await Promise.race([Promise.allSettled(pending), new Promise((resolve) => (waited = setTimeout(resolve, GONE_WAIT_MS)))]);
+	clearTimeout(waited);
 	return 0;
 }

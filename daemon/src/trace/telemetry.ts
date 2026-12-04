@@ -65,7 +65,15 @@ export function initTelemetry(options: TelemetryOptions): void {
 		[ATTR_PROCESS_PID]: process.pid,
 		[PB.role]: options.role,
 	});
-	const store = new TraceDb(options.file ?? tracesPath(), options.retentionDays);
+	let store: TraceDb;
+	try {
+		store = new TraceDb(options.file ?? tracesPath(), options.retentionDays);
+	} catch (error) {
+		// Tracing must never break the work it observes: a traces.db that is locked, full, or damaged
+		// costs this process its traces, not the command.
+		process.stderr.write(`plugboard: tracing is off for this process, traces.db could not be opened: ${error instanceof Error ? error.message : error}\n`);
+		return;
+	}
 	const spanProcessors: SpanProcessor[] = [new SqliteSpanProcessor(store)];
 	const logProcessors: LogRecordProcessor[] = [new SqliteLogRecordProcessor(store)];
 	const endpoint = options.otlpEndpoint?.replace(/\/$/, "");
