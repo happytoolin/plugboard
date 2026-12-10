@@ -396,12 +396,17 @@ private func countdown(to expires: Date, at now: Date) -> String {
 /// Allowing always happens in the panel, where the arguments are visible.
 @MainActor enum Notifier {
 	private static let category = "approval"
+	private static let learnedCategory = "learned"
 
 	static func setUp() {
 		let center = UNUserNotificationCenter.current()
 		center.delegate = NotificationDelegate.shared
 		let deny = UNNotificationAction(identifier: "deny", title: "Deny", options: [.destructive])
-		center.setNotificationCategories([UNNotificationCategory(identifier: category, actions: [deny], intentIdentifiers: [])])
+		let undo = UNNotificationAction(identifier: "undo", title: "Undo", options: [])
+		center.setNotificationCategories([
+			UNNotificationCategory(identifier: category, actions: [deny], intentIdentifiers: []),
+			UNNotificationCategory(identifier: learnedCategory, actions: [undo], intentIdentifiers: []),
+		])
 	}
 
 	static func post(_ approvals: [Approval]) {
@@ -438,6 +443,26 @@ private func countdown(to expires: Date, at now: Date) -> String {
 		}
 	}
 
+	/// The notification for a learned tool. Its own space, apart from approval ids.
+	static func learnedId(_ toolId: String) -> String { "learned:\(toolId)" }
+
+	/// Plugboard now allows a tool the user kept approving. Undo makes it ask again; a click shows the list.
+	static func post(learned rules: [LearnedRule]) {
+		Task {
+			let center = UNUserNotificationCenter.current()
+			guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+			for rule in rules {
+				let content = UNMutableNotificationContent()
+				content.title = "Plugboard now allows \(rule.toolId)"
+				content.subtitle = rule.server
+				content.body = "You approved it again and again, so it runs without asking. Undo to be asked again."
+				content.categoryIdentifier = learnedCategory
+				content.userInfo = ["learned": rule.toolId]
+				try? await center.add(UNNotificationRequest(identifier: learnedId(rule.toolId), content: content, trigger: nil))
+			}
+		}
+	}
+
 	static func remove(_ ids: [String]) {
 		UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
 	}
@@ -448,9 +473,16 @@ private final class NotificationDelegate: NSObject, UNUserNotificationCenterDele
 
 	nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
 		let id = response.notification.request.content.userInfo["id"] as? String
+		let learned = response.notification.request.content.userInfo["learned"] as? String
 		let action = response.actionIdentifier
 		Task { @MainActor in
-			if action == "deny", let id {
+			if let learned {
+				if action == "undo" {
+					await Store.shared.settleLearned(toolId: learned, "undo")
+				} else {
+					NSWorkspace.shared.open(Page.approvals.route.url)
+				}
+			} else if action == "deny", let id {
 				await Store.shared.answer(id: id, "deny")
 			} else {
 				ApprovalPanel.shared.show()
@@ -460,9 +492,10 @@ private final class NotificationDelegate: NSObject, UNUserNotificationCenterDele
 		completionHandler()
 	}
 
-	/// The panel already shows the request while the app is in front: no banner on top of it.
+	/// The panel already shows the request while the app is in front: no banner on top of it. A
+	/// learned tool is shown nowhere else at that moment, so its banner (with Undo) still shows.
 	nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-		completionHandler([])
+		completionHandler(notification.request.content.userInfo["learned"] != nil ? [.banner, .list] : [])
 	}
 }
 

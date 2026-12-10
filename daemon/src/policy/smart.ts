@@ -18,7 +18,7 @@ import { sqlOnlyReads } from "./sql.ts";
  *   safe to learn gets the same rule "Always allow" writes. Tools labeled destructive, tools that
  *   touch secrets or run anything, writes on read-only servers, and the user's exact rules are
  *   never learned.
- * - **Grants:** "allow for 8 hours" for one agent and tool, in memory only.
+ * - **Grants:** "allow for 8 hours" for one agent and tool, kept in state.db.
  * - **Once per script:** a script that calls the same tool many times asks once.
  */
 
@@ -84,12 +84,25 @@ export function canLearn(config: PlugConfig, tool: CatalogTool, decision: Decisi
 	return true;
 }
 
-/** The user's answers to approvals, newest last, so Plugboard can notice what they always allow. */
+/** A tool Plugboard allowed because the user kept approving it, until they keep or undo it. */
+export interface LearnedRule {
+	toolId: string;
+	server: string;
+	/** The agent whose call was approved the last time. */
+	client: string;
+	at: number;
+}
+
+/**
+ * The user's answers to approvals, so Plugboard can notice what they always allow, and the tools it
+ * learned from them, so the app can offer to undo each one.
+ */
 export class ApprovalHistory {
 	constructor(private readonly db: Database) {
 		migrate(db, "approvals", [
 			"create table approval_answers (tool_id text not null, client text not null, answer text not null, at integer not null)",
 			"create index approval_answers_tool on approval_answers (tool_id, at desc)",
+			"create table approval_learned (tool_id text primary key, server text not null, client text not null, at integer not null)",
 		]);
 	}
 
@@ -111,23 +124,64 @@ export class ApprovalHistory {
 		}
 		return count;
 	}
+
+	/** Plugboard now allows this tool: remember it until the user keeps or undoes it. */
+	learned(rule: LearnedRule): void {
+		this.db.run("insert into approval_learned (tool_id, server, client, at) values (?, ?, ?, ?) on conflict(tool_id) do update set server = excluded.server, client = excluded.client, at = excluded.at", [
+			rule.toolId,
+			rule.server,
+			rule.client,
+			rule.at,
+		]);
+	}
+
+	/** Learned tools the user hasn't kept or undone yet, newest first. */
+	learnedRules(): LearnedRule[] {
+		return this.db
+			.query<{ tool_id: string; server: string; client: string; at: number }, []>("select tool_id, server, client, at from approval_learned order by at desc")
+			.all()
+			.map((row) => ({ toolId: row.tool_id, server: row.server, client: row.client, at: row.at }));
+	}
+
+	/** The user kept or undid it: stop showing it. False when it wasn't there. */
+	settleLearned(toolId: string): boolean {
+		return this.db.run("delete from approval_learned where tool_id = ?", [toolId]).changes > 0;
+	}
 }
 
-/** "Allow for 8 hours": one agent, one tool, until it expires or Plugboard restarts. */
+/** "Allow for 8 hours", for one agent and one tool. */
+export interface Grant {
+	client: string;
+	toolId: string;
+	until: number;
+}
+
+/** "Allow for 8 hours": one agent, one tool, until it expires or the user stops it. Kept in state.db, so a restart keeps it. */
 export class Grants {
-	private until = new Map<string, number>();
+	constructor(private readonly db: Database) {
+		migrate(db, "approval_grants", ["create table approval_grants (client text not null, tool_id text not null, until integer not null, primary key (client, tool_id))"]);
+	}
 
 	grant(client: string, toolId: string, ms = GRANT_MS, now = Date.now()): void {
-		this.until.set(`${client}\0${toolId}`, now + ms);
+		this.db.run("insert into approval_grants (client, tool_id, until) values (?, ?, ?) on conflict(client, tool_id) do update set until = excluded.until", [client, toolId, now + ms]);
 	}
 
 	has(client: string, toolId: string, now = Date.now()): boolean {
-		const key = `${client}\0${toolId}`;
-		const until = this.until.get(key);
-		if (until === undefined) return false;
-		if (until > now) return true;
-		this.until.delete(key);
-		return false;
+		return this.db.query<{ one: number }, [string, string, number]>("select 1 as one from approval_grants where client = ? and tool_id = ? and until > ?").get(client, toolId, now) !== null;
+	}
+
+	/** The grants still running, soonest to end first. Drops the ones that ended. */
+	list(now = Date.now()): Grant[] {
+		this.db.run("delete from approval_grants where until <= ?", [now]);
+		return this.db
+			.query<{ client: string; tool_id: string; until: number }, []>("select client, tool_id, until from approval_grants order by until")
+			.all()
+			.map((row) => ({ client: row.client, toolId: row.tool_id, until: row.until }));
+	}
+
+	/** End a grant now. False when there was none. */
+	revoke(client: string, toolId: string): boolean {
+		return this.db.run("delete from approval_grants where client = ? and tool_id = ?", [client, toolId]).changes > 0;
 	}
 }
 

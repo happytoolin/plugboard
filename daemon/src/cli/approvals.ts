@@ -1,4 +1,5 @@
 import type { PendingApproval, PendingQuestion } from "../policy/approvals.ts";
+import type { Grant, LearnedRule } from "../policy/smart.ts";
 import { parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { findDaemon } from "./daemon-client.ts";
@@ -23,11 +24,16 @@ export async function approvalsCommand(ctx: Context, argv: string[]): Promise<nu
 	const daemon = await requireDaemon(ctx);
 	const response = await daemon.fetch("/api/approvals");
 	if (!response.ok) throw new UsageError(`The daemon answered ${response.status}.`);
-	const { pending, questions = [] } = (await response.json()) as { pending: PendingApproval[]; questions?: PendingQuestion[] };
+	const { pending, questions = [], learned = [], grants = [] } = (await response.json()) as { pending: PendingApproval[]; questions?: PendingQuestion[]; learned?: LearnedRule[]; grants?: Grant[] };
 	emit(
 		ctx,
 		() => {
-			if (!pending.length && !questions.length) return `${sym.ok()} Nothing is waiting for you.`;
+			// What runs without asking because of earlier answers, and how to take it back.
+			const standing = [
+				...learned.map((rule) => `${sym.ok()} Now allowed: ${toolId(rule.toolId)} ${c.dim(`(you kept approving it; to ask again: plug policy set ${rule.toolId} ask)`)}`),
+				...grants.map((grant) => `${sym.ok()} ${grant.client} may run ${toolId(grant.toolId)} until ${new Date(grant.until).toLocaleTimeString()}`),
+			].join("\n");
+			if (!pending.length && !questions.length) return `${sym.ok()} Nothing is waiting for you.${standing ? `\n\n${standing}` : ""}`;
 			const blocks = pending.map((approval) => {
 				const left = Math.max(0, Math.round((approval.expiresAt - Date.now()) / 1000));
 				return [
@@ -57,9 +63,9 @@ export async function approvalsCommand(ctx: Context, argv: string[]): Promise<nu
 				...(pending.length ? [`plug approve <id> [--8h|--always] · plug deny <id> · ${plural(pending.length, "call")} waiting`] : []),
 				...(questions.length ? [`plug answer <id> [field=value…] · --decline · ${plural(questions.length, "question")} waiting`] : []),
 			];
-			return `${[...blocks, ...asked].join("\n\n")}\n\n${hints.map((line) => hint(line)).join("\n")}`;
+			return `${[...blocks, ...asked].join("\n\n")}\n\n${hints.map((line) => hint(line)).join("\n")}${standing ? `\n\n${standing}` : ""}`;
 		},
-		{ pending, questions },
+		{ pending, questions, learned, grants },
 	);
 	return 0;
 }

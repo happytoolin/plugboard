@@ -122,12 +122,28 @@ describe("history and grants", () => {
 		expect(history.streak("other__tool", 5)).toBe(0);
 	});
 
-	it("keeps a grant for one agent and tool until it expires", () => {
-		const grants = new Grants();
-		grants.grant("codex", "a__b", 1000, 0);
+	it("keeps a grant for one agent and tool until it expires or is stopped, across a restart", () => {
+		const db = openStateDb(":memory:");
+		new Grants(db).grant("codex", "a__b", 1000, 0);
+		new Grants(db).grant("codex", "c__d", 5000, 0);
+		const grants = new Grants(db);
 		expect(grants.has("codex", "a__b", 999)).toBe(true);
 		expect(grants.has("claude-code", "a__b", 10)).toBe(false);
 		expect(grants.has("codex", "a__b", 1000)).toBe(false);
+		expect(grants.list(1000)).toEqual([{ client: "codex", toolId: "c__d", until: 5000 }]);
+		expect(grants.revoke("codex", "c__d")).toBe(true);
+		expect(grants.revoke("codex", "c__d")).toBe(false);
+		expect(grants.has("codex", "c__d", 10)).toBe(false);
+	});
+
+	it("remembers learned tools until the user keeps or undoes them", () => {
+		const history = new ApprovalHistory(openStateDb(":memory:"));
+		history.learned({ toolId: "a__b", server: "a", client: "codex", at: 1 });
+		history.learned({ toolId: "c__d", server: "c", client: "codex", at: 2 });
+		expect(history.learnedRules().map((rule) => rule.toolId)).toEqual(["c__d", "a__b"]);
+		expect(history.settleLearned("a__b")).toBe(true);
+		expect(history.settleLearned("a__b")).toBe(false);
+		expect(history.learnedRules().map((rule) => rule.toolId)).toEqual(["c__d"]);
 	});
 });
 
@@ -135,14 +151,18 @@ describe("broker with learning", () => {
 	function setup() {
 		const always: string[] = [];
 		const learned: string[] = [];
+		const db = openStateDb(":memory:");
+		const undone = new Set<string>();
 		const b = new ApprovalBroker({
 			timeoutMs: () => 60_000,
 			allowAlways: async (id) => void always.push(id),
-			history: new ApprovalHistory(openStateDb(":memory:")),
+			history: new ApprovalHistory(db),
+			grants: new Grants(db),
+			stillAllowed: (id) => !undone.has(id),
 			canLearn: (t, d) => canLearn(config(), t, d),
 			onLearned: (approval) => void learned.push(approval.toolId),
 		});
-		return { b, always, learned };
+		return { b, always, learned, undone };
 	}
 	const decision: Decision = { level: "ask", reason: "default policy", kind: "default" };
 
@@ -158,6 +178,18 @@ describe("broker with learning", () => {
 		}
 		expect(always).toEqual(["linear__save_issue"]);
 		expect(learned).toEqual(["linear__save_issue"]);
+	});
+
+	it("shows a learned tool to the app until its rule changes", async () => {
+		const { b, undone } = setup();
+		for (let round = 1; round <= 3; round++) {
+			const pending = b.request(tool("linear__save_issue"), {}, decision, { client: "codex" });
+			await b.answer(b.list()[0]?.id as string, "once", "app");
+			await pending;
+		}
+		expect(b.snapshot().learned).toMatchObject([{ toolId: "linear__save_issue", server: "linear", client: "codex" }]);
+		undone.add("linear__save_issue");
+		expect(b.snapshot().learned).toEqual([]);
 	});
 
 	it("never learns a destructive tool, but tells the user about Always allow", async () => {
@@ -182,6 +214,7 @@ describe("broker with learning", () => {
 		expect(await b.request(tool("render__logs"), {}, readOnly, { client: "codex" })).toMatchObject({ approved: true, channel: "grant" });
 		void b.request(tool("render__logs"), {}, readOnly, { client: "claude-code" });
 		expect(b.list()).toHaveLength(1);
+		expect(b.snapshot().grants).toMatchObject([{ client: "codex", toolId: "render__logs" }]);
 	});
 
 	it("runs Plugboard's own changes once, whatever the answer", async () => {

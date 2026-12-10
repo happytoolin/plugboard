@@ -359,12 +359,20 @@ describe("approvals", () => {
 	it("lists waiting calls in the CLI, and only approves from a terminal", async () => {
 		const listed = await plug("approvals", "--json");
 		expect(listed.err).toBe("");
-		expect(JSON.parse(listed.out)).toEqual({ pending: [], questions: [] });
+		expect(JSON.parse(listed.out)).toEqual({ pending: [], questions: [], learned: [], grants: [] });
 		const approve = await plug("approve", "deadbeef");
 		expect(approve.code).not.toBe(0);
 		expect(approve.err).toContain("terminal");
 		const deny = await plug("deny", "deadbeef");
 		expect(deny.err).toContain("no longer waiting");
+	});
+
+	it("keeps or undoes only learned tools, and stops only running grants", async () => {
+		const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+		expect((await post("/api/learned/echo__echo", { action: "undo" })).status).toBe(404);
+		expect((await post("/api/learned/echo__echo", { action: "maybe" })).status).toBe(400);
+		expect((await post("/api/grants/revoke", { client: "codex", tool: "echo__echo" })).status).toBe(404);
+		expect((await post("/api/grants/revoke", { client: "codex" })).status).toBe(400);
 	});
 });
 

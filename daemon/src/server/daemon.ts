@@ -16,7 +16,7 @@ import { refreshServer } from "../cli/servers.ts";
 import { loadConfig, setConfigValue, setPolicyRule, watchConfig } from "../config/file.ts";
 import { BUILTIN_SERVER, BUILTIN_TOOLS, Builtin } from "../manage/builtin.ts";
 import { type Answer, ApprovalBroker } from "../policy/approvals.ts";
-import { ApprovalHistory, canLearn, LEARN_AFTER, standingDecision } from "../policy/smart.ts";
+import { ApprovalHistory, canLearn, Grants, LEARN_AFTER, standingDecision } from "../policy/smart.ts";
 import { beginSignIn, completeSignIn, type SignIn } from "../upstream/sign-in.ts";
 import { decide, toolOffBy } from "../policy/policy.ts";
 import { reviewServer, reviewTool } from "../policy/review.ts";
@@ -49,6 +49,8 @@ import { ApiError, errorResponse, jsonBody, query, Router } from "./router.ts";
  *   /api/traces/      one trace's spans and events (for the app)    bearer token
  *   /api/approvals    calls waiting for the user (long poll), and answers  bearer token
  *   /api/questions/   answers to upstream servers' questions (MCP elicitation)  bearer token
+ *   /api/learned/     keep or undo a tool Plugboard learned to allow          bearer token
+ *   /api/grants       stop an "allow for 8 hours" grant                       bearer token
  *   /api/review       a safety review of one server's tools             bearer token
  *   /api/insights     what keeps failing, repeating, or returning too much  bearer token
  *   /api/lock         whether agents may change settings (only the app sets it)  bearer token
@@ -102,13 +104,18 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 	const fire = (name: EventName, data: EventData) => void fireEvent(ctx.currentConfig(), name, data);
 	const health = new HealthEvents(fire);
 	ctx.onHealth = (server, state) => health.update(server, state.state, state.message);
+	// Past answers, learned tools, and 8-hour grants live in state.db, so a restart keeps them.
+	const history = new ApprovalHistory(ctx.db);
+	const grants = new Grants(ctx.db);
 	const approvals = new ApprovalBroker({
 		timeoutMs: () => ctx.currentConfig().approvals.timeoutMs,
 		allowAlways: async (toolId) => ctx.reloadConfig(await setPolicyRule(ctx.path, toolId, "allow")),
-		history: new ApprovalHistory(ctx.db),
+		history,
+		grants,
+		stillAllowed: (toolId) => ctx.currentConfig().policy.rules[toolId] === "allow",
 		canLearn: (tool, decision) => canLearn(ctx.currentConfig(), tool, decision),
 		onLearned: (approval) => {
-			const message = `You allowed ${approval.toolId} ${LEARN_AFTER} times in a row, so Plugboard now allows it without asking. To ask again: plug policy set ${approval.toolId} ask`;
+			const message = `You allowed ${approval.toolId} ${LEARN_AFTER} times in a row, so Plugboard now allows it without asking. To ask again: Undo in the Plugboard app, or plug policy set ${approval.toolId} ask`;
 			emitEvent("plugboard.approval.learned", { [PB.toolId]: approval.toolId, [PB.server]: approval.server });
 			console.error(`[approvals] ${message}`);
 			fire("policy.learned", { tool: approval.toolId, server: approval.server, client: approval.client, message });
@@ -320,6 +327,24 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			const answered = await approvals.answer(id, body.answer as Answer, body.channel === "cli" ? "cli" : "app");
 			if (!answered) throw ApiError.notFound("That request is no longer waiting: it was answered, timed out, or cancelled.");
 			return { ok: true, savedRule };
+		})
+		.post("/api/learned/:tool", async ({ request, params }) => {
+			// "keep": the learned rule stays and the notice goes. "undo": the tool asks again, by a rule of its own, so it isn't learned again.
+			const body = await jsonBody<{ action: unknown }>(request);
+			if (body.action !== "keep" && body.action !== "undo") throw ApiError.badRequest('"action" must be "keep" or "undo".');
+			const toolId = params.tool as string;
+			if (!approvals.learnedRules().some((rule) => rule.toolId === toolId)) throw ApiError.notFound(`Plugboard has no learned rule for ${toolId} waiting.`);
+			if (body.action === "undo") ctx.reloadConfig(await setPolicyRule(ctx.path, toolId, "ask"));
+			history.settleLearned(toolId);
+			approvals.touch();
+			return { ok: true };
+		})
+		.post("/api/grants/revoke", async ({ request }) => {
+			const body = await jsonBody<{ client: unknown; tool: unknown }>(request);
+			if (typeof body.client !== "string" || typeof body.tool !== "string") throw ApiError.badRequest('"client" and "tool" must be strings.');
+			if (!grants.revoke(body.client, body.tool)) throw ApiError.notFound(`${body.client} has no 8-hour grant for ${body.tool}.`);
+			approvals.touch();
+			return { ok: true };
 		})
 		.post("/api/questions/:id", async ({ request, params }) => {
 			// The user's answer to an upstream server's question: accept (with the form's values), decline, or cancel.

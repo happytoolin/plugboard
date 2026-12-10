@@ -452,16 +452,42 @@ struct ApprovalList: Decodable, Sendable {
 	let version: Int
 	let pending: [Approval]
 	let questions: [Question]
+	let learned: [LearnedRule]
+	let grants: [Grant]
 
-	private enum CodingKeys: String, CodingKey { case version, pending, questions }
+	private enum CodingKeys: String, CodingKey { case version, pending, questions, learned, grants }
 
 	init(from decoder: Decoder) throws {
 		let container = try decoder.container(keyedBy: CodingKeys.self)
 		version = try container.decode(Int.self, forKey: .version)
 		pending = try container.decode(Lossy<Approval>.self, forKey: .pending).items
-		// An older daemon sends none.
+		// An older daemon sends none of these.
 		questions = (try? container.decodeIfPresent(Lossy<Question>.self, forKey: .questions))?.items ?? []
+		learned = (try? container.decodeIfPresent(Lossy<LearnedRule>.self, forKey: .learned))?.items ?? []
+		grants = (try? container.decodeIfPresent(Lossy<Grant>.self, forKey: .grants))?.items ?? []
 	}
+}
+
+/// A tool Plugboard now allows because the user approved it again and again, until they keep or undo it.
+struct LearnedRule: Decodable, Identifiable, Hashable, Sendable {
+	let toolId: String
+	let server: String
+	/// The agent whose call was approved the last time.
+	let client: String
+	let at: Double
+
+	var id: String { toolId }
+	var date: Date { Date(timeIntervalSince1970: at / 1000) }
+}
+
+/// "Allow for 8 hours": one agent may run one tool until `until`.
+struct Grant: Decodable, Identifiable, Hashable, Sendable {
+	let client: String
+	let toolId: String
+	let until: Double
+
+	var id: String { "\(client)\u{0}\(toolId)" }
+	var ends: Date { Date(timeIntervalSince1970: until / 1000) }
 }
 
 /// A question an upstream server asks the user in the middle of a call (MCP elicitation): fields to

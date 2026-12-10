@@ -335,13 +335,15 @@ yourself:
   `get_…`, `search_…`) runs, unless the safety review flags it.
 - **One question per script.** A script calling the same tool many times asks once. Tools labeled
   destructive still ask for each call.
-- **For 8 hours:** that agent runs that tool without asking until the time is up or Plugboard
-  restarts.
+- **For 8 hours:** that agent runs that tool without asking until the time is up, also across
+  restarts. Settings → Approvals lists these grants, each with **Stop**; `plug approvals` lists them too.
 - **Learning.** After you allow a tool 3 times in a row, Plugboard allows it from then on (it writes
   the same rule as Always Allow, and runs the `policy.learned` event command if you set one). The
   question tells you beforehand. It never learns tools labeled destructive, tools that run any code
-  or SQL or touch secrets, writes on read-only servers, or tools you set to `ask` by name. Undo with
-  `plug policy set <tool> ask`.
+  or SQL or touch secrets, writes on read-only servers, or tools you set to `ask` by name. The app
+  shows a notification with **Undo**, and lists learned tools under Settings → Approvals with
+  **Keep** and **Undo** until you choose. Undo sets the tool to `ask` by name, so it isn't learned
+  again; `plug policy set <tool> ask` does the same.
 
 The first answer wins. With no answer in 2 minutes (`approvals.timeoutMs`), the call is denied
 and the agent is told so. Agents never get a way to approve: they only hear whether they may go

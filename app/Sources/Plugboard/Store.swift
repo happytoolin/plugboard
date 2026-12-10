@@ -236,6 +236,12 @@ final class Store {
 	private(set) var questions: [Question] = []
 	/// Everything waiting for the user in the approval panel.
 	var waitingCount: Int { approvals.count + questions.count }
+	/// Tools Plugboard learned to allow from the user's answers, newest first, until kept or undone.
+	private(set) var learned: [LearnedRule] = []
+	/// "Allow for 8 hours" grants still running, soonest to end first.
+	private(set) var grants: [Grant] = []
+	/// Learned tools already announced, so each gets one notification.
+	private var announcedLearned: Set<String>?
 	/// The agents whose own windows are asking the user right now, one entry per request.
 	private(set) var waitingInAgents: [String] = []
 	/// Scripts and calls running now (long-polled from `/api/running`), oldest first.
@@ -797,6 +803,7 @@ final class Store {
 				let list: ApprovalList = try await client.get("api/approvals", query: query, timeout: 40)
 				approvalsVersion = list.version
 				show(list.pending, list.questions)
+				showStanding(list.learned, list.grants)
 			} catch {
 				approvalsVersion = nil
 				try? await Task.sleep(for: .seconds(2))
@@ -853,6 +860,51 @@ final class Store {
 			if !freshQuestions.isEmpty { Notifier.post(questions: freshQuestions) }
 		}
 		if waitingCount == 0 { ApprovalPanel.shared.hide() }
+	}
+
+	/// Learned tools and 8-hour grants. A tool learned while the app runs gets a notification with Undo;
+	/// the ones already there when the app starts are only listed.
+	private func showStanding(_ newLearned: [LearnedRule], _ newGrants: [Grant]) {
+		let ids = Set(newLearned.map(\.id))
+		if let announcedLearned {
+			let fresh = newLearned.filter { !announcedLearned.contains($0.id) }
+			if !fresh.isEmpty { Notifier.post(learned: fresh) }
+			let gone = announcedLearned.subtracting(ids)
+			if !gone.isEmpty { Notifier.remove(gone.map(Notifier.learnedId)) }
+		}
+		announcedLearned = ids
+		withAnimation(Motion.quick) {
+			if newLearned != learned { learned = newLearned }
+			if newGrants != grants { grants = newGrants }
+		}
+	}
+
+	/// "keep" leaves the learned rule and drops the notice; "undo" makes the tool ask again, by a rule of its own.
+	func settle(_ rule: LearnedRule, _ action: String) async {
+		withAnimation(Motion.quick) { learned.removeAll { $0.id == rule.id } }
+		Notifier.remove([Notifier.learnedId(rule.id)])
+		guard let client else { return }
+		do {
+			let _: Answered = try await client.post("api/learned/\(DaemonClient.part(rule.toolId))", ["action": action])
+			if action == "undo" { await update(); await loadTools(rule.server) }
+		} catch {
+			answerFailed(error, action == "undo" ? "Couldn’t make \(rule.toolId) ask again" : "Couldn’t keep \(rule.toolId)")
+		}
+	}
+
+	func settleLearned(toolId: String, _ action: String) async {
+		if let rule = learned.first(where: { $0.toolId == toolId }) { await settle(rule, action) }
+	}
+
+	/// End an "allow for 8 hours" grant now: the agent's next call to the tool asks again.
+	func stop(_ grant: Grant) async {
+		withAnimation(Motion.quick) { grants.removeAll { $0.id == grant.id } }
+		guard let client else { return }
+		do {
+			let _: Answered = try await client.post("api/grants/revoke", ["client": grant.client, "tool": grant.toolId])
+		} catch {
+			answerFailed(error, "Couldn’t stop \(grant.client)’s 8 hours for \(grant.toolId)")
+		}
 	}
 
 	/// "once", "session" (8 hours), "always", or "deny". The request leaves the list at once; the long poll confirms.

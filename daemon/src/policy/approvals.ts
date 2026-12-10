@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { ElicitRequestParams, ElicitResult } from "@plugboard/mcp";
 import type { CatalogTool } from "../catalog/types.ts";
 import type { ApprovalOutcome, Approver, Decision } from "./policy.ts";
-import { type ApprovalHistory, GRANT_MS, Grants, LEARN_AFTER, sqlNote } from "./smart.ts";
+import { type ApprovalHistory, GRANT_MS, type Grant, type Grants, LEARN_AFTER, type LearnedRule, sqlNote } from "./smart.ts";
 
 /**
  * Approvals in the daemon (PLAN.md §9). A call the policy says to ask about waits here until the
@@ -86,6 +86,10 @@ export interface BrokerOptions {
 	canLearn?: (tool: CatalogTool, decision: Decision) => boolean;
 	/** Plugboard now allows a tool because the user kept approving it. */
 	onLearned?: (approval: PendingApproval) => void;
+	/** "Allow for 8 hours". Without it, that answer allows the one call. */
+	grants?: Grants;
+	/** Whether a learned tool is still allowed by its rule; one the user changed since is no news. */
+	stillAllowed?: (toolId: string) => boolean;
 	/** A new approval. `watched` says whether the app is listening; if not, it can be opened. */
 	onRequest?: (approval: PendingApproval, watched: boolean) => void;
 	/** A new question from an upstream server. */
@@ -105,6 +109,15 @@ interface QuestionEntry {
 	settle: (result: ElicitResult) => void;
 }
 
+/** What the app shows: waiting calls and questions, plus tools Plugboard learned and 8-hour grants, to take back. */
+export interface Snapshot {
+	version: number;
+	pending: PendingApproval[];
+	questions: PendingQuestion[];
+	learned: LearnedRule[];
+	grants: Grant[];
+}
+
 /** What an approval or a question is told once it is waiting: its id, for a second channel to answer. */
 export type OnPending<T> = (pending: T) => void;
 
@@ -118,7 +131,6 @@ export class ApprovalBroker {
 	private lastWatchedAt = 0;
 	/** Set by close(): why nothing can be asked any more. */
 	private closed: string | undefined;
-	readonly grants = new Grants();
 
 	constructor(private readonly options: BrokerOptions) {}
 
@@ -131,7 +143,7 @@ export class ApprovalBroker {
 		if (signal?.aborted) return Promise.resolve({ approved: false, detail: "the call was cancelled before anyone answered", channel: "cancelled" });
 		if (this.closed !== undefined) return Promise.resolve({ approved: false, detail: this.closed, channel: "cancelled" });
 		const permanent = decision.kind !== "manage";
-		if (permanent && this.grants.has(context.client, tool.id)) return Promise.resolve({ approved: true, detail: "allowed for 8 hours by the user", channel: "grant" });
+		if (permanent && this.options.grants?.has(context.client, tool.id)) return Promise.resolve({ approved: true, detail: "allowed for 8 hours by the user", channel: "grant" });
 		const learnable = permanent && (this.options.canLearn?.(tool, decision) ?? false) && this.options.history !== undefined;
 		const streak = permanent ? (this.options.history?.streak(tool.id) ?? 0) : 0;
 		const timeoutMs = this.options.timeoutMs();
@@ -263,7 +275,7 @@ export class ApprovalBroker {
 		const where = channel === "app" ? "in the Plugboard app" : channel === "cli" ? "with plug approve" : channel === "agent" ? "in the agent's window" : `(${channel})`;
 		const { approval } = entry;
 		// Plugboard's own changes are approved one at a time: never for 8 hours, never for good.
-		const kept = approval.permanent ? answer : answer === "deny" ? "deny" : "once";
+		const kept = !approval.permanent ? (answer === "deny" ? "deny" : "once") : answer === "session" && !this.options.grants ? "once" : answer;
 		entry.settle({ approved: kept !== "deny", detail: kept === "deny" ? `declined ${where}` : kept === "session" ? `allowed for 8 hours ${where}` : `approved ${where}`, channel });
 		if (!approval.permanent) return true;
 		try {
@@ -271,13 +283,21 @@ export class ApprovalBroker {
 		} catch (error) {
 			console.error(`[approvals] could not record the answer for ${approval.toolId}: ${error instanceof Error ? error.message : error}`);
 		}
-		if (kept === "session") this.grants.grant(approval.client, approval.toolId, GRANT_MS);
+		try {
+			if (kept === "session") this.options.grants?.grant(approval.client, approval.toolId, GRANT_MS);
+		} catch (error) {
+			console.error(`[approvals] could not save the 8-hour grant for ${approval.toolId}: ${error instanceof Error ? error.message : error}`);
+		}
 		// Approved again and again: from now on it runs, as if the user had chosen "always allow".
 		const learned = kept !== "deny" && kept !== "always" && approval.learnable && approval.streak + 1 >= LEARN_AFTER;
 		if (kept === "always" || learned) {
 			try {
 				await this.options.allowAlways(approval.toolId);
-				if (learned) this.options.onLearned?.(approval);
+				if (learned) {
+					this.options.history?.learned({ toolId: approval.toolId, server: approval.server, client: approval.client, at: Date.now() });
+					this.options.onLearned?.(approval);
+					this.changed();
+				}
 			} catch (error) {
 				console.error(`[approvals] could not save "always allow" for ${approval.toolId}: ${error instanceof Error ? error.message : error}`);
 			}
@@ -293,15 +313,31 @@ export class ApprovalBroker {
 		return [...this.questions.values()].map((entry) => entry.question).sort((a, b) => a.createdAt - b.createdAt);
 	}
 
-	snapshot(): { version: number; pending: PendingApproval[]; questions: PendingQuestion[] } {
-		return { version: this.version, pending: this.list(), questions: this.listQuestions() };
+	/** Tools Plugboard learned to allow that the user hasn't kept or undone yet. */
+	learnedRules(): LearnedRule[] {
+		const still = this.options.stillAllowed;
+		return (this.options.history?.learnedRules() ?? []).filter((rule) => !still || still(rule.toolId));
+	}
+
+	/** "Allow for 8 hours" grants still running. */
+	grantList(): Grant[] {
+		return this.options.grants?.list() ?? [];
+	}
+
+	/** Something the snapshot shows changed outside the broker (a learned tool kept, a grant stopped). */
+	touch(): void {
+		this.changed();
+	}
+
+	snapshot(): Snapshot {
+		return { version: this.version, pending: this.list(), questions: this.listQuestions(), learned: this.learnedRules(), grants: this.grantList() };
 	}
 
 	/**
 	 * Long poll for the app: answers at once when `after` is not the current version, else when
 	 * something changes or `timeoutMs` passes.
 	 */
-	async wait(after: number | undefined, timeoutMs: number, signal?: AbortSignal): Promise<{ version: number; pending: PendingApproval[]; questions: PendingQuestion[] }> {
+	async wait(after: number | undefined, timeoutMs: number, signal?: AbortSignal): Promise<Snapshot> {
 		this.watchers++;
 		try {
 			if (after !== this.version) return this.snapshot();

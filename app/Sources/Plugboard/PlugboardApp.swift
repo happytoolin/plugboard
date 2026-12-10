@@ -351,6 +351,45 @@ struct ApprovalSettings: View {
 				}
 			}
 		}
+		if !store.learned.isEmpty {
+			RowsSection(title: "Learned from your answers", help: "You approved these tools again and again, so Plugboard allows them without asking. Undo makes one ask again.") {
+				ForEach(store.learned) { rule in
+					StandingRow(title: rule.toolId, detail: "Allowed \(rule.date.formatted(.relative(presentation: .named))), after \(rule.client)’s calls") {
+						Button("Keep") { Task { await store.settle(rule, "keep") } }
+						Button("Undo") { Task { await store.settle(rule, "undo") } }
+					}
+				}
+			}
+		}
+		let grants = store.grants.filter { $0.ends > .now }
+		if !grants.isEmpty {
+			RowsSection(title: "Allowed for 8 hours", help: "Tools an agent may run without asking until the time shown.") {
+				ForEach(grants) { grant in
+					StandingRow(title: grant.toolId, detail: "\(grant.client), until \(grant.ends.formatted(date: .omitted, time: .shortened))") {
+						Button("Stop") { Task { await store.stop(grant) } }
+					}
+				}
+			}
+		}
+	}
+}
+
+/// A tool that runs without asking because of the user's earlier answers, with buttons to take it back.
+private struct StandingRow<Buttons: View>: View {
+	let title: String
+	let detail: String
+	@ViewBuilder let buttons: () -> Buttons
+
+	var body: some View {
+		HStack(alignment: .center, spacing: 16) {
+			VStack(alignment: .leading, spacing: 2) {
+				Text(title).textSelection(.enabled)
+				Text(detail).font(.caption).foregroundStyle(.secondary)
+			}
+			Spacer(minLength: 12)
+			HStack(spacing: 8) { buttons() }.controlSize(.small)
+		}
+		.pageRow()
 	}
 }
 

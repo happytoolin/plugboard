@@ -86,7 +86,8 @@ failed and why, and only what the script returns reaches the agent.
 - **Read-only servers:** only tools marked read-only run, plus SQL that only reads and tools whose
   name says they only read.
 - **Fewer questions:** allow a tool for 8 hours or for good from the agent's own window, one
-  question per script, and after you allow a tool 3 times in a row Plugboard stops asking.
+  question per script, and after you allow a tool 3 times in a row Plugboard stops asking (with
+  Undo in the app).
 - **A safety review** of every server's tools, with no AI involved: what can run any code or SQL,
   touch secrets, or is mislabelled.
 - **Rules, masks, and limits** per tool: block certain arguments, hide fields like emails before
