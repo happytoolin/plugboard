@@ -33,6 +33,7 @@ import type { EventName } from "../config/types.ts";
 import { cancelledPage, failurePage, finishingPage, startPage, successPage } from "./pages.ts";
 import { bearerMatches, ensureToken, healthProof } from "./token.ts";
 import { ApiError, errorResponse, jsonBody, query, Router } from "./router.ts";
+import { EventWatcher } from "./event-watcher.ts";
 
 /**
  * The long-running daemon: one upstream pool, catalog, and runner shared by every agent.
@@ -52,6 +53,7 @@ import { ApiError, errorResponse, jsonBody, query, Router } from "./router.ts";
  *   /api/learned/     keep or undo a tool Plugboard learned to allow          bearer token
  *   /api/grants       stop an "allow for 8 hours" grant                       bearer token
  *   /api/skills       skills servers publish (MCP Skills extension)           bearer token
+ *   /api/events       event types, subscriptions, and events (long poll)    bearer token
  *   /api/review       a safety review of one server's tools             bearer token
  *   /api/insights     what keeps failing, repeating, or returning too much  bearer token
  *   /api/lock         whether agents may change settings (only the app sets it)  bearer token
@@ -166,6 +168,25 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 	const upstreamPrompts = new UpstreamPrompts(() => pool, () => ctx.currentConfig());
 	const flows = new Map<string, Flow>();
 
+	// Event subscriptions (MCP Events extension), followed in the background.
+	const watcher = new EventWatcher({
+		store: ctx.events,
+		config: () => ctx.currentConfig(),
+		source: (server) => pool.get(server),
+		onEvent: (subscription, event) => {
+			if (!subscription.command) return;
+			fire("server.event", { server: subscription.server, message: `${event.name} on ${subscription.server}`, event: event.name, subscription: subscription.id, eventId: event.eventId, timestamp: event.timestamp, data: event.data });
+		},
+	});
+	ctx.eventWatcher = watcher;
+	// The app's long poll for events: what changed, by a version number.
+	const eventFeed = new ChangeFeed();
+	const unwatchEvents = ctx.events.onChange(() => {
+		eventFeed.changed();
+		watcher.sync();
+	});
+	watcher.sync();
+
 	const mcp = createMcpHandler(() => createPlugboardServer({ runner, catalog: ctx.catalog, log: ctx.log, config: () => ctx.currentConfig(), broker: approvals, runs, upstreamPrompts }));
 
 	let stopped = false;
@@ -174,6 +195,16 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 	ctx.onListChanged = (name, list) => {
 		if (stopped) return;
 		if (list === "prompts") return void upstreamPrompts.refresh(name);
+		if (list === "events") {
+			void pool.get(name)?.listEventTypes().then(
+				(types) => {
+					ctx.events.replaceTypes(name, types);
+					watcher.sync();
+				},
+				() => undefined,
+			);
+			return;
+		}
 		if (list !== "tools") return;
 		clearTimeout(listReloads.get(name));
 		listReloads.set(
@@ -355,6 +386,55 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			const answered = approvals.answerQuestion(params.id as string, { action: body.action, ...(body.content ? { content: body.content as Record<string, string> } : {}) });
 			if (!answered) throw ApiError.notFound("That question is no longer waiting: it was answered, timed out, or cancelled.");
 			return { ok: true };
+		})
+		// Events (MCP Events extension): types, subscriptions, and the events after ?seq=. Long poll with ?wait=1&after=<version>.
+		.get("/api/events", async ({ request, url }) => {
+			if (url.searchParams.get("wait") === "1") await eventFeed.wait(wholeNumber(url, "after"), 25_000, request.signal);
+			const seq = wholeNumber(url, "seq");
+			return {
+				version: eventFeed.version,
+				lastSeq: ctx.events.lastSeq(),
+				types: ctx.events.types(),
+				subscriptions: ctx.events.subscriptions(),
+				events: seq === undefined ? ctx.events.recent({ limit: 50 }) : ctx.events.recent({ after: seq, limit: 100 }),
+			};
+		})
+		.post("/api/events/subscriptions", async ({ request }) => {
+			// The user follows an event type (the app's switch, plug events follow).
+			const body = await jsonBody<{ server: unknown; name: unknown; arguments: unknown; notify: unknown; command: unknown }>(request);
+			if (typeof body.server !== "string" || typeof body.name !== "string") throw ApiError.badRequest('"server" and "name" must be strings.');
+			knownServer(body.server);
+			if (body.arguments !== undefined && (typeof body.arguments !== "object" || body.arguments === null || Array.isArray(body.arguments))) throw ApiError.badRequest('"arguments" must be an object.');
+			if (!ctx.events.type(body.server, body.name)) throw ApiError.notFound(`${body.server} offers no event named ${body.name}.`);
+			const { subscription, created } = ctx.events.subscribe({
+				server: body.server,
+				name: body.name,
+				arguments: (body.arguments ?? {}) as Record<string, unknown>,
+				notify: body.notify !== false,
+				command: body.command === true,
+				createdBy: "user",
+			});
+			watcher.sync();
+			return { ...((await watcher.settled(subscription.id, 10_000)) ?? subscription), created };
+		})
+		.post("/api/events/subscriptions/:id", async ({ request, params }) => {
+			// On or off, notify, run the command, or remove.
+			const body = await jsonBody<{ enabled: unknown; notify: unknown; command: unknown; remove: unknown }>(request);
+			const id = params.id as string;
+			if (body.remove === true) {
+				if (!ctx.events.remove(id)) throw ApiError.notFound(`No subscription ${id}.`);
+				watcher.sync();
+				return { ok: true };
+			}
+			for (const key of ["enabled", "notify", "command"] as const) if (body[key] !== undefined && typeof body[key] !== "boolean") throw ApiError.badRequest(`"${key}" must be true or false.`);
+			const updated = ctx.events.update(id, {
+				...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+				...(typeof body.notify === "boolean" ? { notify: body.notify } : {}),
+				...(typeof body.command === "boolean" ? { command: body.command } : {}),
+			});
+			if (!updated) throw ApiError.notFound(`No subscription ${id}.`);
+			watcher.sync();
+			return updated;
 		})
 		// Skills servers publish (MCP Skills extension), from the last refresh; one server's with ?server=.
 		.get("/api/skills", ({ url }) => {
@@ -648,6 +728,9 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			stopWatching();
 			// Paused requests first: their work stops, instead of running on with no one to hand the result to.
 			runs.stopAll();
+			unwatchEvents();
+			watcher.stop();
+			ctx.eventWatcher = undefined;
 			approvals.close("Plugboard stopped before anyone answered");
 			server.stop(true);
 			await ctx.close();
@@ -661,4 +744,32 @@ function openApp(): void {
 	try {
 		Bun.spawn(["/usr/bin/open", "-g", "plugboard://approvals"], { stdout: "ignore", stderr: "ignore" });
 	} catch {}
+}
+
+/** A version number that changes with every change, and a long poll on it. */
+class ChangeFeed {
+	/** Starts at the clock, so a restarted daemon never repeats a version. */
+	version = Date.now();
+	private waiters = new Set<() => void>();
+
+	changed(): void {
+		this.version++;
+		for (const waiter of [...this.waiters]) waiter();
+	}
+
+	/** At once when `after` isn't the current version; else when it changes, or after `timeoutMs`. */
+	async wait(after: number | undefined, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+		if (after !== this.version) return;
+		await new Promise<void>((resolve) => {
+			const done = () => {
+				clearTimeout(timer);
+				this.waiters.delete(done);
+				signal?.removeEventListener("abort", done);
+				resolve();
+			};
+			const timer = setTimeout(done, timeoutMs);
+			this.waiters.add(done);
+			signal?.addEventListener("abort", done, { once: true });
+		});
+	}
 }

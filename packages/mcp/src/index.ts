@@ -4,6 +4,9 @@ export {
 	type McpClientOptions,
 	type McpConnectResult,
 	type McpRequestOptions,
+	type EventStreamActive,
+	type EventStreamHandlers,
+	type McpEventStream,
 	type McpSubscription,
 } from "./client.ts";
 // Plugboard fork: protocol 2026-07-28.
@@ -39,6 +42,19 @@ export {
 	type Task,
 	type TaskStatus,
 } from "./protocol/modern.ts";
+export {
+	cursorOf,
+	EVENT_ERROR_CODES,
+	type EventDelivery,
+	type EventOccurrence,
+	type EventSubscriptionParams,
+	type EventType,
+	EVENTS_EXTENSION,
+	isEventOccurrence,
+	isEventType,
+	type PollEventsParams,
+	type PollEventsResult,
+} from "./protocol/events.ts";
 export {
 	isSkillEntry,
 	type ListSkillsResult,

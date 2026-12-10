@@ -6,6 +6,7 @@ import {
 	type ClassifyContext,
 	classifyProbe,
 	encodeHeaderValue,
+	EVENTS_EXTENSION,
 	headerParams,
 	type JsonRpcMessage,
 	type JsonRpcRequest,
@@ -977,5 +978,95 @@ describe("Skills extension", () => {
 		expect(skillEntryProblem({ ...ok, resources: [{ uri: "skill://git/a.md", digest: sha("a"), size: 1 }] })).toContain("leaves out SKILL.md");
 		expect(skillEntryProblem({ ...ok, resources: [...(ok.resources as SkillFile[]), { uri: "skill://git/big", digest: sha("b"), size: SKILL_MAX_BYTES }] })).toContain("16 MiB");
 		expect(skillEntryProblem({ ...ok, resources: "dynamic" })).toBeUndefined();
+	});
+});
+
+describe("Events extension", () => {
+	const TYPES = [
+		{ name: "issue.created", description: "A new issue", delivery: ["poll", "push"], inputSchema: { type: "object", properties: { team: { type: "string" } } } },
+		{ name: "broken", delivery: [] },
+		{ name: "deploy.finished", delivery: ["webhook"] },
+	];
+	const event = (id: string, cursor?: string | null) => ({ eventId: id, name: "issue.created", timestamp: "2026-12-01T00:00:00Z", data: { id }, ...(cursor === undefined ? {} : { cursor }) });
+
+	/** A modern server with events; `stream` gets each events/stream request and a way to send it notifications. */
+	async function eventServer(stream: (request: JsonRpcRequest, notify: (method: string, params: Record<string, unknown>) => Promise<void>) => void) {
+		const pair = createInMemoryTransportPair();
+		const seen: JsonRpcMessage[] = [];
+		pair.server.onMessage((message) => {
+			seen.push(message);
+			if (!("id" in message) || !("method" in message)) return;
+			const request = message as JsonRpcRequest;
+			const reply = (result: unknown) => pair.server.send({ jsonrpc: "2.0", id: request.id, result: { resultType: "complete", ...(result as object) } });
+			const params = (request.params ?? {}) as Record<string, unknown>;
+			if (request.method === "server/discover") void reply({ ...DISCOVER, capabilities: { extensions: { [EVENTS_EXTENSION]: { listChanged: true } } } });
+			else if (request.method === "events/list") void reply({ events: TYPES });
+			else if (request.method === "events/poll") void reply(params.cursor === null ? { events: [], cursor: "c1", truncated: false, hasMore: false, nextPollMs: 5000 } : { events: [event("e1")], cursor: "c2", hasMore: true });
+			else if (request.method === "events/stream") {
+				const notify = (method: string, extra: Record<string, unknown>) => pair.server.send({ jsonrpc: "2.0", method, params: { ...extra, _meta: { [META_KEYS.subscriptionId]: request.id } } });
+				stream(request, notify);
+			}
+		});
+		await pair.server.start();
+		const warnings: string[] = [];
+		const client = new McpClient({ name: "c", version: "1", negotiation: "auto", extensions: { [EVENTS_EXTENSION]: {} }, onWarning: (w) => warnings.push(w) });
+		await client.connect(pair.client);
+		return { client, seen, warnings };
+	}
+
+	it("lists event types and polls, sending a null cursor to start from now", async () => {
+		const { client, seen, warnings } = await eventServer(() => {});
+		expect((await client.listEvents()).map((t) => t.name)).toEqual(["issue.created", "deploy.finished"]);
+		expect(warnings).toHaveLength(1);
+		expect(await client.pollEvents({ name: "issue.created" })).toEqual({ events: [], cursor: "c1", truncated: false, hasMore: false, nextPollMs: 5000 });
+		const next = await client.pollEvents({ name: "issue.created", arguments: { team: "eng" }, cursor: "c1", maxEvents: 10 });
+		expect(next).toMatchObject({ events: [{ eventId: "e1" }], cursor: "c2", truncated: false, hasMore: true });
+		const polls = seen.filter((m) => "method" in m && m.method === "events/poll") as JsonRpcRequest[];
+		expect(polls.map((p) => { const { _meta, ...rest } = p.params as Record<string, unknown>; return rest; })).toEqual([
+			{ name: "issue.created", arguments: {}, cursor: null },
+			{ name: "issue.created", arguments: { team: "eng" }, cursor: "c1", maxEvents: 10 },
+		]);
+		await client.close();
+	});
+
+	it("streams events to its own handlers, and cancels the stream on close", async () => {
+		const { client, seen } = await eventServer((_request, notify) => {
+			void (async () => {
+				await notify("notifications/events/active", { cursor: "c0", truncated: false, heartbeatMs: 1000 });
+				await notify("notifications/events/event", event("e1", "c1"));
+				await notify("notifications/events/heartbeat", { cursor: "c5" });
+				await notify("notifications/events/error", { error: { code: -32603, message: "UpstreamError" } });
+			})();
+		});
+		const got: string[] = [];
+		const stream = client.streamEvents({ name: "issue.created", cursor: null }, {
+			onEvent: (e) => got.push(`event ${e.eventId} ${e.cursor}`),
+			onHeartbeat: (cursor) => got.push(`beat ${cursor}`),
+			onError: (error) => got.push(`error ${error.message}`),
+		});
+		expect(await stream.active).toEqual({ cursor: "c0", truncated: false, heartbeatMs: 1000 });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(got).toEqual(["event e1 c1", "beat c5", "error UpstreamError"]);
+		stream.close();
+		await expect(stream.done).rejects.toThrow();
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(methods(seen)).toContain("notifications/cancelled");
+		await client.close();
+	});
+
+	it("ends a stream the server terminates, and one that goes quiet for three heartbeats", async () => {
+		let round = 0;
+		const { client } = await eventServer((_request, notify) => {
+			round++;
+			void notify("notifications/events/active", { cursor: null, heartbeatMs: 20 }).then(() => {
+				if (round === 1) return notify("notifications/events/terminated", { error: { code: -32024, message: "Forbidden", data: { reason: "Access revoked" } } });
+			});
+		});
+		const terminated = client.streamEvents({ name: "issue.created" }, { onEvent: () => {} });
+		await expect(terminated.done).rejects.toMatchObject({ code: -32024, data: { reason: "Access revoked", terminated: true } });
+		const quiet = client.streamEvents({ name: "issue.created" }, { onEvent: () => {} });
+		expect((await quiet.active).cursor).toBeNull();
+		await expect(quiet.done).rejects.toMatchObject({ data: { stale: true } });
+		await client.close();
 	});
 });

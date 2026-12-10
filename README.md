@@ -85,6 +85,8 @@ failed and why, and only what the script returns reaches the agent.
   change or delete data ask first.
 - **Read-only servers:** only tools marked read-only run, plus SQL that only reads and tools whose
   name says they only read.
+- **Events:** follow what happens on your servers (a new issue, a failed deploy) with a switch
+  in the app: notifications for you, and the events kept for agents.
 - **Fewer questions:** allow a tool for 8 hours or for good from the agent's own window, one
   question per script, and after you allow a tool 3 times in a row Plugboard stops asking (with
   Undo in the app).

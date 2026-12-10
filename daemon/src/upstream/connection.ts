@@ -20,6 +20,13 @@ import {
 	type ResourceTemplate,
 	type SkillEntry,
 	SKILLS_EXTENSION,
+	EVENTS_EXTENSION,
+	type EventStreamHandlers,
+	type EventSubscriptionParams,
+	type EventType,
+	type McpEventStream,
+	type PollEventsParams,
+	type PollEventsResult,
 	StdioTransport,
 	StreamableHttpTransport,
 	type Task,
@@ -92,12 +99,12 @@ export class UpstreamUnavailableError extends Error {
 	}
 }
 
-export type ListKind = "tools" | "prompts" | "resources";
+export type ListKind = "tools" | "prompts" | "resources" | "events";
 
 /** Answers one server question (MCP elicitation) for the call that caused it. */
 export type Elicitor = (request: ElicitRequestParams, signal: AbortSignal) => Promise<ElicitResult>;
 
-const LIST_NOTIFICATIONS: Record<ListKind, string> = {
+const LIST_NOTIFICATIONS: Record<Exclude<ListKind, "events">, string> = {
 	tools: "notifications/tools/list_changed",
 	prompts: "notifications/prompts/list_changed",
 	resources: "notifications/resources/list_changed",
@@ -406,6 +413,41 @@ export class UpstreamConnection {
 		});
 	}
 
+	/** The event types the server offers (Events extension), or undefined when it offers none. */
+	async listEventTypes(): Promise<EventType[] | undefined> {
+		return this.traced("events/list", async (client) => {
+			if (client.era !== "modern" || !client.serverExtension(EVENTS_EXTENSION)) return undefined;
+			return client.listEvents({ meta: injectContext() });
+		});
+	}
+
+	/** One poll of one subscription. */
+	async pollEvents(params: PollEventsParams, options: { signal?: AbortSignal } = {}): Promise<PollEventsResult> {
+		return this.traced("events/poll", (client) => {
+			if (!client.serverExtension(EVENTS_EXTENSION)) throw new Error(`${this.name} offers no events.`);
+			return client.pollEvents(params, { ...(options.signal ? { signal: options.signal } : {}), meta: injectContext() });
+		});
+	}
+
+	/**
+	 * Follow one subscription over a stream. Every message keeps a local server awake, as a call
+	 * would; the stream ends when the connection does, and the caller opens it again.
+	 */
+	async streamEvents(params: EventSubscriptionParams, handlers: EventStreamHandlers, options: { signal?: AbortSignal } = {}): Promise<McpEventStream> {
+		const client = await this.client();
+		if (!client.serverExtension(EVENTS_EXTENSION)) throw new Error(`${this.name} offers no events.`);
+		this.touch();
+		const touch = <A extends unknown[]>(handle?: (...args: A) => void) => (...args: A) => {
+			this.touch();
+			handle?.(...args);
+		};
+		return client.streamEvents(
+			params,
+			{ onActive: touch(handlers.onActive), onEvent: touch(handlers.onEvent), onHeartbeat: touch(handlers.onHeartbeat), onError: touch(handlers.onError) },
+			options.signal ? { signal: options.signal } : {},
+		);
+	}
+
 	/** The server's prompts, or none when it offers no prompts. */
 	async listPrompts(): Promise<Prompt[]> {
 		return this.traced("prompts/list", (client) => (client.serverCapabilities?.prompts ? client.listPrompts({ meta: injectContext() }) : Promise.resolve([])));
@@ -596,8 +638,15 @@ export class UpstreamConnection {
 	private watchLists(connected: Connected): void {
 		const { client } = connected;
 		const capabilities = client.serverCapabilities ?? {};
-		const kinds = (Object.keys(LIST_NOTIFICATIONS) as ListKind[]).filter((kind) => capabilities[kind]?.listChanged === true);
-		if (kinds.length === 0) return;
+		const kinds = (Object.keys(LIST_NOTIFICATIONS) as Exclude<ListKind, "events">[]).filter((kind) => capabilities[kind]?.listChanged === true);
+		// Event types that change (Events extension): announced on the same stream, modern servers only.
+		const events = client.era === "modern" && client.serverExtension(EVENTS_EXTENSION)?.listChanged === true;
+		if (kinds.length === 0 && !events) return;
+		if (events) {
+			client.onNotification("notifications/events/list_changed", () => {
+				if (this.phase === connected) this.deps.onListChanged?.(this.name, "events");
+			});
+		}
 		for (const kind of kinds) {
 			client.onNotification(LIST_NOTIFICATIONS[kind], () => {
 				if (this.phase !== connected) return;
@@ -610,6 +659,7 @@ export class UpstreamConnection {
 			...(kinds.includes("tools") ? { toolsListChanged: true } : {}),
 			...(kinds.includes("prompts") ? { promptsListChanged: true } : {}),
 			...(kinds.includes("resources") ? { resourcesListChanged: true } : {}),
+			...(events ? { eventsListChanged: true } : {}),
 		};
 		const listen = (attempt: number) => {
 			if (this.phase !== connected || client.connectionState !== "connected") return;
@@ -663,7 +713,8 @@ export class UpstreamConnection {
 				// A slow call may come back as a task; callTool follows it to the result.
 				tasks: true,
 				// Agent Skills served as resources: Plugboard lists them and loads them for agents.
-				extensions: { [SKILLS_EXTENSION]: {} },
+				// Events: Plugboard follows the ones the user (or an agent) subscribed to.
+				extensions: { [SKILLS_EXTENSION]: {}, [EVENTS_EXTENSION]: {} },
 				// Servers may ask the user something mid-call: the calling agent's window, else the broker.
 				...(this.deps.elicit ? { onElicitation: (request: ElicitRequestParams, context: { signal: AbortSignal }) => this.answerQuestion(request, context.signal), elicitationModes: ["form", "url"] as const } : {}),
 				...(this.deps.requestTimeoutMs ? { requestTimeoutMs: this.deps.requestTimeoutMs } : {}),

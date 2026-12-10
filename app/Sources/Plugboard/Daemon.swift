@@ -468,6 +468,87 @@ struct ApprovalList: Decodable, Sendable {
 	}
 }
 
+/// Something a server can tell Plugboard about as it happens (MCP Events extension).
+struct EventTypeInfo: Decodable, Identifiable, Hashable, Sendable {
+	let server: String
+	let name: String
+	let description: String?
+	let delivery: [String]
+	let inputSchema: JSONValue?
+
+	var id: String { "\(server)\u{0}\(name)" }
+	/// Poll or push: Plugboard can follow it. Webhook-only types need an address on the internet.
+	var followable: Bool { delivery.contains("poll") || delivery.contains("push") }
+	/// Arguments it can't do without: the app's switch follows only types that need none.
+	var requiredArguments: [String] {
+		if case let .array(items)? = inputSchema?["required"] { return items.compactMap(\.string) }
+		return []
+	}
+}
+
+/// An event type Plugboard follows, with its arguments.
+struct EventSubscriptionInfo: Decodable, Identifiable, Hashable, Sendable {
+	let id: String
+	let server: String
+	let name: String
+	let arguments: [String: JSONValue]
+	let enabled: Bool
+	/// Show each event as a notification.
+	let notify: Bool
+	/// Run the user's server.event command for each event.
+	let command: Bool
+	/// "user", or the agent that made it.
+	let createdBy: String
+	let mode: String?
+	/// starting, following, retrying, or stopped.
+	let status: String
+	let error: String?
+	let lastEventAt: Double?
+
+	var argumentsText: String {
+		arguments.keys.sorted().map { "\($0): \(arguments[$0]?.string ?? "…")" }.joined(separator: ", ")
+	}
+}
+
+/// One event that came in.
+struct InboxEventInfo: Decodable, Identifiable, Hashable, Sendable {
+	let seq: Int
+	let subscription: String
+	let server: String
+	let name: String
+	let eventId: String
+	let timestamp: String
+	let data: JSONValue
+	let receivedAt: Double
+	let gap: Bool
+
+	var id: Int { seq }
+	/// The data's first few fields, for a notification.
+	var summary: String {
+		data.objectKeys.prefix(4).compactMap { key in data[key]?.string.map { "\(key): \($0)" } }.joined(separator: " · ")
+	}
+}
+
+/// `/api/events`: types, subscriptions, and events after the `seq` asked for.
+struct EventFeed: Decodable, Sendable {
+	let version: Int
+	let lastSeq: Int
+	let types: [EventTypeInfo]
+	let subscriptions: [EventSubscriptionInfo]
+	let events: [InboxEventInfo]
+
+	private enum CodingKeys: String, CodingKey { case version, lastSeq, types, subscriptions, events }
+
+	init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		version = try container.decode(Int.self, forKey: .version)
+		lastSeq = try container.decode(Int.self, forKey: .lastSeq)
+		types = try container.decode(Lossy<EventTypeInfo>.self, forKey: .types).items
+		subscriptions = try container.decode(Lossy<EventSubscriptionInfo>.self, forKey: .subscriptions).items
+		events = try container.decode(Lossy<InboxEventInfo>.self, forKey: .events).items
+	}
+}
+
 /// A skill a server publishes (MCP Skills extension): instructions for a task, with files, that agents load.
 struct SkillInfo: Decodable, Identifiable, Hashable, Sendable {
 	let server: String

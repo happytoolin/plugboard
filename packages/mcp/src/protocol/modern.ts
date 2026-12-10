@@ -60,6 +60,8 @@ export interface SubscriptionFilters {
 	promptsListChanged?: boolean;
 	resourcesListChanged?: boolean;
 	resourceSubscriptions?: string[];
+	/** Events extension: `notifications/events/list_changed`. */
+	eventsListChanged?: boolean;
 }
 
 /** Cache hints of a list or read result (2026-07-28 caching). */

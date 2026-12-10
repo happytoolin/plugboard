@@ -463,6 +463,23 @@ private func countdown(to expires: Date, at now: Date) -> String {
 		}
 	}
 
+	/// Events from subscriptions that notify. A click opens the server's page; nothing is answered.
+	static func post(events: [InboxEventInfo]) {
+		Task {
+			let center = UNUserNotificationCenter.current()
+			guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+			// A burst (a backlog after sleep) is one notification, not dozens.
+			let shown = events.count > 3 ? Array(events.suffix(1)) : events
+			for event in shown {
+				let content = UNMutableNotificationContent()
+				content.title = events.count > 3 ? "\(events.count) events from your servers" : "\(event.server): \(event.name)"
+				content.body = shortened(event.summary, to: 300)
+				content.userInfo = ["server": event.server]
+				try? await center.add(UNNotificationRequest(identifier: "event:\(event.seq)", content: content, trigger: nil))
+			}
+		}
+	}
+
 	static func remove(_ ids: [String]) {
 		UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
 	}
@@ -474,9 +491,12 @@ private final class NotificationDelegate: NSObject, UNUserNotificationCenterDele
 	nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
 		let id = response.notification.request.content.userInfo["id"] as? String
 		let learned = response.notification.request.content.userInfo["learned"] as? String
+		let server = response.notification.request.content.userInfo["server"] as? String
 		let action = response.actionIdentifier
 		Task { @MainActor in
-			if let learned {
+			if let server {
+				NSWorkspace.shared.open(Route.servers(server).url)
+			} else if let learned {
 				if action == "undo" {
 					await Store.shared.settleLearned(toolId: learned, "undo")
 				} else {
@@ -495,7 +515,8 @@ private final class NotificationDelegate: NSObject, UNUserNotificationCenterDele
 	/// The panel already shows the request while the app is in front: no banner on top of it. A
 	/// learned tool is shown nowhere else at that moment, so its banner (with Undo) still shows.
 	nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-		completionHandler(notification.request.content.userInfo["learned"] != nil ? [.banner, .list] : [])
+		let info = notification.request.content.userInfo
+		completionHandler(info["learned"] != nil || info["server"] != nil ? [.banner, .list] : [])
 	}
 }
 

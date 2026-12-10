@@ -118,6 +118,23 @@ struct ServerDetailView: View {
 				}
 			}
 
+			let eventTypes = store.eventTypes.filter { $0.server == name }
+			let subscriptions = store.eventSubscriptions.filter { $0.server == name }
+			if !eventTypes.isEmpty || !subscriptions.isEmpty {
+				Section {
+					ForEach(eventTypes) { type in
+						EventTypeRow(type: type, subscription: subscriptions.first { $0.name == type.name && $0.arguments.isEmpty })
+					}
+					// Ones with arguments (made with plug events follow, or by an agent): each on its own row.
+					ForEach(subscriptions.filter { sub in !sub.arguments.isEmpty || !eventTypes.contains(where: { $0.name == sub.name }) }) { subscription in
+						EventSubscriptionRow(subscription: subscription)
+					}
+				} header: {
+					Text("Events")
+						.help("Things \(name) can tell Plugboard about as they happen. Turn one on and Plugboard checks for new ones in the background, keeps them for agents, and shows each as a notification.")
+				}
+			}
+
 			Section {
 				if let error = store.toolsError[name], tools.isEmpty {
 					LoadFailure(title: "Couldn’t load the tools", detail: error) { await store.loadTools(name) }
@@ -237,6 +254,99 @@ struct ServerDetailView: View {
 		var n = 2
 		while store.servers.contains(where: { $0.name == "\(base)-\(n)" }) { n += 1 }
 		return "\(base)-\(n)"
+	}
+}
+
+/// An event type: its switch follows it with no arguments; the menu says what happens with each event.
+private struct EventTypeRow: View {
+	@Environment(Store.self) private var store
+	let type: EventTypeInfo
+	let subscription: EventSubscriptionInfo?
+
+	var body: some View {
+		let needs = type.requiredArguments
+		LabeledContent {
+			HStack(spacing: 8) {
+				if let subscription, subscription.enabled { EventActions(subscription: subscription) }
+				Toggle("", isOn: Binding(get: { subscription?.enabled == true }, set: { on in Task { await store.follow(type, on) } }))
+					.labelsHidden()
+					.toggleStyle(.switch)
+					.disabled(!type.followable || (subscription == nil && !needs.isEmpty))
+					.help(!type.followable ? "\(type.server) sends this only to an address on the internet (webhooks), which Plugboard doesn’t have." : !needs.isEmpty && subscription == nil ? "It needs \(needs.joined(separator: ", ")): plug events follow \(type.server) \(type.name) \(needs.map { "\($0)=…" }.joined(separator: " "))" : "Follow it")
+			}
+		} label: {
+			VStack(alignment: .leading, spacing: 2) {
+				Text(type.name)
+				Text(subscription.flatMap(statusText) ?? type.description ?? "")
+					.font(.caption)
+					.foregroundStyle(subscription?.status == "stopped" || subscription?.status == "retrying" ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+					.lineLimit(3)
+			}
+		}
+	}
+}
+
+/// A subscription with arguments: what it follows, its state, and its own switch and menu.
+private struct EventSubscriptionRow: View {
+	@Environment(Store.self) private var store
+	let subscription: EventSubscriptionInfo
+
+	var body: some View {
+		LabeledContent {
+			HStack(spacing: 8) {
+				EventActions(subscription: subscription, canRemove: true)
+				Toggle("", isOn: Binding(get: { subscription.enabled }, set: { on in Task { await store.change(subscription, enabled: on) } }))
+					.labelsHidden()
+					.toggleStyle(.switch)
+			}
+		} label: {
+			VStack(alignment: .leading, spacing: 2) {
+				Text("\(subscription.name) (\(subscription.argumentsText))")
+				Text(statusText(subscription) ?? (subscription.createdBy == "user" ? "" : "Made by \(subscription.createdBy)"))
+					.font(.caption)
+					.foregroundStyle(.secondary)
+					.lineLimit(3)
+			}
+		}
+	}
+}
+
+/// What happens with each event: kept for agents always; a notification, and the user's command, by choice.
+private struct EventActions: View {
+	@Environment(Store.self) private var store
+	let subscription: EventSubscriptionInfo
+	var canRemove = false
+
+	var body: some View {
+		Menu {
+			Toggle("Show a Notification", isOn: Binding(get: { subscription.notify }, set: { on in Task { await store.change(subscription, notify: on) } }))
+			Toggle("Run My Event Command", isOn: Binding(get: { subscription.command }, set: { on in Task { await store.change(subscription, command: on) } }))
+				.help("Runs the command set for server.event (plug event set server.event '<command>'), with the event as JSON on stdin.")
+			Text("Agents can always read it with recentEvents().")
+			if canRemove {
+				Divider()
+				Button("Stop Following", role: .destructive) { Task { await store.change(subscription, remove: true) } }
+			}
+		} label: {
+			Image(systemName: subscription.notify ? "bell" : "bell.slash")
+		}
+		.menuStyle(.borderlessButton)
+		.menuIndicator(.hidden)
+		.fixedSize()
+		.help("What happens with each event")
+	}
+}
+
+/// A subscription's state in words, when there's something to say.
+private func statusText(_ subscription: EventSubscriptionInfo) -> String? {
+	if !subscription.enabled { return nil }
+	switch subscription.status {
+	case "stopped": return "Stopped: \(subscription.error ?? "the server ended it")."
+	case "retrying": return "Trying again: \(subscription.error ?? "it failed")."
+	case "starting": return "Starting…"
+	default:
+		if let last = subscription.lastEventAt { return "Following\(subscription.mode == "push" ? " live" : ""). Last event \(Date(timeIntervalSince1970: last / 1000).formatted(.relative(presentation: .named)))." }
+		return "Following\(subscription.mode == "push" ? " live" : ""). No events yet."
 	}
 }
 

@@ -1,6 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { Catalog } from "../catalog/catalog.ts";
 import { SkillStore } from "../catalog/skills.ts";
+import { EventStore } from "../catalog/events.ts";
+import type { EventWatcher } from "../server/event-watcher.ts";
 import { ExecutionLog } from "../codemode/log.ts";
 import { CodeRunner } from "../codemode/runner.ts";
 import { ShapeStore } from "../codemode/shape.ts";
@@ -25,6 +27,9 @@ export class Context {
 	private dbValue: Database | undefined;
 	private catalogValue: Catalog | undefined;
 	private skillsValue: SkillStore | undefined;
+	private eventsValue: EventStore | undefined;
+	/** Follows event subscriptions: in the daemon only. */
+	eventWatcher: EventWatcher | undefined;
 	private eraCacheValue: EraCache | undefined;
 	private poolValue: UpstreamPool | undefined;
 	private poolPromise: Promise<UpstreamPool> | undefined;
@@ -84,6 +89,8 @@ export class Context {
 		// "plugboard" holds Plugboard's own tools and "recipes" the approved recipes, not configured servers (both names are reserved).
 		for (const { server } of this.catalog.servers()) if (server !== "plugboard" && server !== RECIPES_SERVER && !loaded.config.servers[server]) this.catalog.removeServer(server);
 		for (const server of this.skills.servers().keys()) if (!loaded.config.servers[server]) this.skills.remove(server);
+		for (const server of this.events.servers()) if (!loaded.config.servers[server]) this.events.removeServer(server);
+		this.eventWatcher?.sync();
 	}
 
 	get db(): Database {
@@ -100,6 +107,12 @@ export class Context {
 	get skills(): SkillStore {
 		this.skillsValue ??= new SkillStore(this.db);
 		return this.skillsValue;
+	}
+
+	/** Event types servers offer, the subscriptions Plugboard follows, and the events they brought in. */
+	get events(): EventStore {
+		this.eventsValue ??= new EventStore(this.db);
+		return this.eventsValue;
 	}
 
 	get eraCache(): EraCache {
@@ -137,6 +150,8 @@ export class Context {
 		this.runnerPromise ??= this.pool().then((pool) => new CodeRunner({
 			catalog: this.catalog,
 			skills: this.skills,
+			events: this.events,
+			eventWatcher: () => this.eventWatcher,
 			pool,
 			config: () => this.currentConfig(),
 			log: this.log,

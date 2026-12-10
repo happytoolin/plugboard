@@ -59,6 +59,17 @@ import {
 	type ToolAnnotations,
 } from "./protocol/types.ts";
 import { isSkillEntry, type ListSkillsResult, type SkillEntry } from "./protocol/skills.ts";
+import {
+	cursorOf,
+	type EventOccurrence,
+	type EventSubscriptionParams,
+	type EventType,
+	isEventOccurrence,
+	isEventType,
+	type PollEventsParams,
+	type PollEventsResult,
+	validatePollResult,
+} from "./protocol/events.ts";
 import { McpMessageTooLargeError, type McpTransport } from "./transports/transport.ts";
 import { McpHttpError } from "./transports/streamable-http.ts";
 
@@ -82,6 +93,9 @@ const REPEATABLE_METHODS: ReadonlySet<string> = new Set([
 	"tasks/get",
 	"skills/list",
 	"skills/get",
+	"events/list",
+	// A poll with the same cursor asks for the same events again: safe to repeat.
+	"events/poll",
 	"resources/directory/read",
 ]);
 
@@ -201,6 +215,36 @@ interface InternalRequestOptions {
 	onId?: (id: JsonRpcId) => void;
 }
 
+/** What `notifications/events/active` says: where the stream starts, and how often it beats. */
+export interface EventStreamActive {
+	cursor: string | null;
+	truncated: boolean;
+	heartbeatMs?: number;
+}
+
+/** What an `events/stream` delivers, as it arrives. */
+export interface EventStreamHandlers {
+	/** First, and again whenever the server restarts from a later position (`truncated`). */
+	onActive?: (active: EventStreamActive) => void;
+	onEvent: (event: EventOccurrence) => void;
+	/** The position the server has checked up to, with nothing to deliver. */
+	onHeartbeat?: (cursor: string | null) => void;
+	/** One event failed upstream; the stream goes on. */
+	onError?: (error: { code: number; message: string; data?: unknown }) => void;
+}
+
+/** An open `events/stream` (Events extension). */
+export interface McpEventStream {
+	/** Settles with the first `notifications/events/active`, or rejects when the stream fails first. */
+	active: Promise<EventStreamActive>;
+	/**
+	 * Resolves when the server ends the stream. Rejects when it terminates the subscription
+	 * (`data.terminated`), goes quiet for three heartbeats (`data.stale`), or the connection fails.
+	 */
+	done: Promise<void>;
+	close(): void;
+}
+
 /** A `subscriptions/listen` stream (modern) or the server's own change notifications (legacy). */
 export interface McpSubscription {
 	/** The filters the server honours: its acknowledgement (modern), or what its capabilities promise (legacy). */
@@ -267,6 +311,17 @@ function toResource(item: Record<string, unknown>): Resource {
 
 function toResourceTemplate(item: Record<string, unknown>): ResourceTemplate {
 	return { ...item, name: item.name ?? item.uriTemplate } as ResourceTemplate;
+}
+
+/** A subscription's params as sent: the cursor always (null starts from now), the rest when set. */
+function eventParams(params: PollEventsParams): Record<string, unknown> {
+	return {
+		name: params.name,
+		arguments: params.arguments ?? {},
+		cursor: params.cursor ?? null,
+		...(params.maxAgeMs === undefined ? {} : { maxAgeMs: params.maxAgeMs }),
+		...(params.maxEvents === undefined ? {} : { maxEvents: params.maxEvents }),
+	};
 }
 
 function pageCursor(page: { nextCursor?: string }): { nextCursor?: string } {
@@ -362,6 +417,8 @@ export class McpClient {
 	private envelope: Record<string, unknown> | undefined;
 	/** Modern era over HTTP: `x-mcp-header` annotations of each listed tool. */
 	private toolHeaders = new Map<string, HeaderParam[]>();
+	/** Events extension: `x-mcp-header` arguments per event type, from the last `events/list`. */
+	private eventHeaders = new Map<string, HeaderParam[]>();
 	/** Annotations of each listed tool, to decide whether a lost call may be re-issued. */
 	private toolAnnotations = new Map<string, ToolAnnotations>();
 	/** Ids of timed-out probes, whose late replies are dropped quietly. */
@@ -786,6 +843,132 @@ export class McpClient {
 		throw new Error(`MCP resources/directory/read exceeded ${MAX_LIST_PAGES} pages`);
 	}
 
+	/** Every event type the server offers (Events extension). Malformed ones are left out, with a warning. */
+	async listEvents(options: McpRequestOptions = {}): Promise<EventType[]> {
+		const types = (await this.listAll("events/list", "events", isEventType, options)) as unknown as EventType[];
+		if (this.eraValue !== "modern" || this.transport?.kind !== "http") return types;
+		// Streamable HTTP: as with tools, an event type with invalid `x-mcp-header` annotations is left out.
+		this.eventHeaders.clear();
+		return types.filter((type) => {
+			const parsed = headerParams(type.inputSchema ?? {});
+			if ("error" in parsed) {
+				this.options.onWarning?.(`Ignoring MCP event ${type.name}: ${parsed.error}`);
+				return false;
+			}
+			if (parsed.params.length > 0) this.eventHeaders.set(type.name, parsed.params);
+			return true;
+		});
+	}
+
+	/** One poll of one subscription (Events extension). A null cursor starts from now. */
+	async pollEvents(params: PollEventsParams, options: McpRequestOptions = {}): Promise<PollEventsResult> {
+		const result = validatePollResult(await this.requestWithInput("events/poll", eventParams(params), options));
+		if (!result) throw invalid("Invalid MCP events/poll result");
+		return result;
+	}
+
+	/**
+	 * Follow one subscription over a long-lived `events/stream` (Events extension). No request timeout:
+	 * the heartbeat is the sign of life, and a stream silent for three of them ends as stale.
+	 */
+	streamEvents(params: EventSubscriptionParams & { heartbeatMs?: number }, handlers: EventStreamHandlers, options: { signal?: AbortSignal } = {}): McpEventStream {
+		if (this.eraValue !== "modern") {
+			const error = new Error("events/stream needs protocol 2026-07-28 or later");
+			const failed = Promise.reject(error);
+			failed.catch(() => {});
+			return { active: failed, done: failed, close: () => {} };
+		}
+		const controller = new AbortController();
+		const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+		let subscriptionId: JsonRpcId | undefined;
+		let settled = false;
+		let resolveActive!: (active: EventStreamActive) => void;
+		let rejectActive!: (error: unknown) => void;
+		const active = new Promise<EventStreamActive>((resolve, reject) => {
+			resolveActive = resolve;
+			rejectActive = reject;
+		});
+		let resolveDone!: () => void;
+		let rejectDone!: (error: unknown) => void;
+		const done = new Promise<void>((resolve, reject) => {
+			resolveDone = resolve;
+			rejectDone = reject;
+		});
+		active.catch(() => {});
+		done.catch(() => {});
+		let watchdog: ReturnType<typeof setTimeout> | undefined;
+		let heartbeatMs: number | undefined;
+		const disposers: (() => void)[] = [];
+		const finish = (error?: unknown) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(watchdog);
+			for (const dispose of disposers) dispose();
+			if (error === undefined) {
+				rejectActive(new Error("MCP event stream ended before it was active"));
+				resolveDone();
+			} else {
+				rejectActive(error);
+				rejectDone(error);
+			}
+			controller.abort();
+		};
+		// Silent for three heartbeats: the stream is dead, whatever the connection says.
+		const alive = () => {
+			if (heartbeatMs === undefined || settled) return;
+			clearTimeout(watchdog);
+			watchdog = setTimeout(() => finish(new McpError(JSON_RPC_ERROR_CODES.internalError, `MCP event stream sent nothing for ${3 * heartbeatMs!} ms`, { stale: true })), 3 * heartbeatMs);
+			(watchdog as { unref?: () => void }).unref?.();
+		};
+		const on = (method: string, handle: (params: Record<string, unknown>) => void) => {
+			disposers.push(
+				this.onNotification(method, (params) => {
+					if (settled || !isObject(params)) return;
+					const meta = params._meta;
+					if (!isObject(meta) || meta[META_KEYS.subscriptionId] !== subscriptionId) return;
+					alive();
+					handle(params);
+				}),
+			);
+		};
+		on("notifications/events/active", (params) => {
+			const cursor = cursorOf(params.cursor);
+			const granted = typeof params.heartbeatMs === "number" && params.heartbeatMs > 0 ? params.heartbeatMs : undefined;
+			const info: EventStreamActive = { cursor: cursor ?? null, truncated: params.truncated === true, ...(granted === undefined ? {} : { heartbeatMs: granted }) };
+			if (granted !== undefined) heartbeatMs = granted;
+			alive();
+			resolveActive(info);
+			handlers.onActive?.(info);
+		});
+		on("notifications/events/event", (params) => {
+			const { _meta: _ignored, ...event } = params;
+			if (isEventOccurrence(event)) handlers.onEvent(event);
+			else this.options.onWarning?.("Ignoring a malformed MCP event: it needs eventId, name, timestamp, and data");
+		});
+		on("notifications/events/heartbeat", (params) => handlers.onHeartbeat?.(cursorOf(params.cursor) ?? null));
+		on("notifications/events/error", (params) => {
+			const error = isObject(params.error) ? params.error : {};
+			handlers.onError?.({ code: typeof error.code === "number" ? error.code : JSON_RPC_ERROR_CODES.internalError, message: typeof error.message === "string" ? error.message : "event error", ...(error.data === undefined ? {} : { data: error.data }) });
+		});
+		on("notifications/events/terminated", (params) => {
+			const error = isObject(params.error) ? params.error : {};
+			const data = isObject(error.data) ? error.data : {};
+			finish(new McpError(typeof error.code === "number" ? error.code : JSON_RPC_ERROR_CODES.internalError, typeof error.message === "string" ? error.message : "MCP event subscription terminated", { ...data, terminated: true }));
+		});
+		const { heartbeatMs: suggested, ...subscription } = params;
+		this.requestInternal(
+			"events/stream",
+			{ ...eventParams(subscription), ...(suggested === undefined ? {} : { heartbeatMs: suggested }) },
+			{ signal, timeoutMs: 0 },
+			false,
+			{ onId: (id) => (subscriptionId = id) },
+		).then(
+			() => finish(),
+			(error) => finish(error),
+		);
+		return { active, done, close: () => finish(new McpAbortError()) };
+	}
+
 	private async listPage(
 		method: string,
 		key: string,
@@ -803,7 +986,12 @@ export class McpClient {
 						const name = isObject(item) && typeof item.name === "string" ? item.name : "(no name)";
 						this.options.onWarning?.(`Ignoring MCP tool ${name}: it needs a string name and an object inputSchema`);
 					}
-				: method === "skills/list"
+				: method === "events/list"
+					? (item: unknown) => {
+							const name = isObject(item) && typeof item.name === "string" ? item.name : "(no name)";
+							this.options.onWarning?.(`Ignoring MCP event ${name}: it needs a name and a non-empty delivery list of poll, push, or webhook`);
+						}
+					: method === "skills/list"
 					? (item: unknown) => {
 							const uri = isObject(item) && typeof item.uri === "string" ? item.uri : "(no uri)";
 							this.options.onWarning?.(`Ignoring MCP skill ${uri}: it needs a uri, a frontmatter with name and description, and resources (a file list or "dynamic")`);
@@ -1015,6 +1203,10 @@ export class McpClient {
 		const headers = standardHeaders(version, method, params);
 		if (method === "tools/call" && typeof params?.name === "string") {
 			const annotated = this.toolHeaders.get(params.name);
+			if (annotated) Object.assign(headers, paramHeaders(annotated, params.arguments));
+		}
+		if (method.startsWith("events/") && method !== "events/list" && typeof params?.name === "string") {
+			const annotated = this.eventHeaders.get(params.name);
 			if (annotated) Object.assign(headers, paramHeaders(annotated, params.arguments));
 		}
 		return headers;
@@ -1248,7 +1440,7 @@ export class McpClient {
 		this.incoming.get(params.requestId)?.abort(params.reason);
 		// Modern stdio: the server ends a subscription by cancelling its `subscriptions/listen` request.
 		const entry = this.pending.get(params.requestId);
-		if (entry?.method === "subscriptions/listen") {
+		if (entry?.method === "subscriptions/listen" || entry?.method === "events/stream") {
 			this.removePending(params.requestId, entry);
 			const reason = typeof params.reason === "string" ? `: ${params.reason}` : "";
 			entry.reject(new McpError(JSON_RPC_ERROR_CODES.internalError, `MCP server ended the subscription${reason}`, { serverCancelled: true }));

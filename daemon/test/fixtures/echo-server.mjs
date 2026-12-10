@@ -10,6 +10,8 @@
 //   of "working", then the result); otherwise answers at once.
 // - resources (notes://a, notes://b) and a prompt (greet).
 // - modern only: a skill (Skills extension), skill://note-taking/SKILL.md with references/STYLE.md.
+// - modern only: events (Events extension). Each grow is an event: tool.added (poll), tool.streamed
+//   (push), plus tool.secret (poll, always Forbidden) and tool.hooked (webhook only).
 // - hang: never answers. tick: answers after 2.5 s, reporting progress every 400 ms when asked to.
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
@@ -53,7 +55,19 @@ const SKILL_ENTRY = {
 	frontmatter: { name: "note-taking", description: "Write notes the way this team does" },
 	resources: Object.entries(SKILL_FILES).map(([uri, text]) => ({ uri, digest: `sha256:${createHash("sha256").update(text).digest("hex")}`, size: Buffer.byteLength(text) })),
 };
-const capabilities = extras ? { tools: { listChanged: true }, resources: {}, prompts: {}, ...(era === "modern" ? { extensions: { [TASKS]: {}, [SKILLS]: {} } } : {}) } : { tools: {} };
+const EVENTS = "io.modelcontextprotocol/events";
+const EVENT_TYPES = [
+	{ name: "tool.added", description: "A tool was added", delivery: ["poll"], inputSchema: { type: "object", properties: { prefix: { type: "string" } } } },
+	{ name: "tool.streamed", description: "A tool was added, as it happens", delivery: ["push"] },
+	{ name: "tool.secret", description: "Never allowed", delivery: ["poll"] },
+	{ name: "tool.hooked", description: "Webhooks only", delivery: ["webhook"] },
+];
+// Every grow, in order: an event's cursor is its index.
+const happened = [];
+// Open events/stream requests: id → the event name they follow.
+const streams = new Map();
+const occurrence = (index, name) => ({ eventId: `ev${index}`, name, timestamp: new Date().toISOString(), data: { tool: happened[index] } });
+const capabilities = extras ? { tools: { listChanged: true }, resources: {}, prompts: {}, ...(era === "modern" ? { extensions: { [TASKS]: {}, [SKILLS]: {}, [EVENTS]: {} } } : {}) } : { tools: {} };
 const QUESTION = { message: "Pay $5?", requestedSchema: { type: "object", properties: { ok: { type: "boolean", title: "Pay" } }, required: ["ok"] } };
 const said = (answer) => `answer: ${answer?.action ?? "none"}${answer?.content ? ` ${JSON.stringify(answer.content)}` : ""}`;
 
@@ -78,6 +92,7 @@ const task = (taskId, status, extra = {}) => ({ taskId, status, createdAt: new D
 
 for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
 	const message = JSON.parse(line);
+	if (message.method === "notifications/cancelled") streams.delete(message.params?.requestId);
 	if (!("id" in message)) continue;
 	if (!("method" in message)) {
 		waiting.get(message.id)?.(message.result);
@@ -108,6 +123,10 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
 		reply({ content: [{ type: "text", text: "it failed" }], isError: true });
 	} else if (method === "tools/call" && params.name === "grow") {
 		tools.push({ name: params.arguments.name, description: "A tool added at run time.", inputSchema: { type: "object" } });
+		happened.push(params.arguments.name);
+		for (const [streamId, name] of streams) {
+			send({ jsonrpc: "2.0", method: "notifications/events/event", params: { ...occurrence(happened.length - 1, name), cursor: String(happened.length), _meta: { "io.modelcontextprotocol/subscriptionId": streamId } } });
+		}
 		text(`added ${params.arguments.name}`);
 		announce();
 	} else if (method === "tools/call" && params.name === "confirm") {
@@ -160,6 +179,19 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
 		reply({ resources: [{ uri: "notes://a", name: "a", mimeType: "text/plain" }, { uri: "notes://b", name: "b", description: "The second note" }] });
 	} else if (method === "resources/templates/list" && extras) {
 		reply({ resourceTemplates: [{ uriTemplate: "notes://{name}", name: "note" }] });
+	} else if (method === "events/list" && extras && era === "modern") {
+		reply({ events: EVENT_TYPES });
+	} else if (method === "events/poll" && extras && era === "modern" && params.name === "tool.secret") {
+		send({ jsonrpc: "2.0", id, error: { code: -32024, message: "Forbidden", data: { reason: "not for you" } } });
+	} else if (method === "events/poll" && extras && era === "modern" && params.name === "tool.added") {
+		const from = params.cursor === null || params.cursor === undefined ? happened.length : Number(params.cursor);
+		const prefix = params.arguments?.prefix ?? "";
+		const events = [];
+		for (let i = from; i < happened.length; i++) if (happened[i].startsWith(prefix)) events.push(occurrence(i, "tool.added"));
+		reply({ events, cursor: String(happened.length), truncated: false, hasMore: false, nextPollMs: 100 });
+	} else if (method === "events/stream" && extras && era === "modern" && params.name === "tool.streamed") {
+		streams.set(id, "tool.streamed");
+		send({ jsonrpc: "2.0", method: "notifications/events/active", params: { cursor: String(happened.length), truncated: false, heartbeatMs: 30000, _meta: { "io.modelcontextprotocol/subscriptionId": id } } });
 	} else if (method === "skills/list" && extras && era === "modern") {
 		reply({ skills: [SKILL_ENTRY] });
 	} else if (method === "skills/get" && extras && era === "modern") {

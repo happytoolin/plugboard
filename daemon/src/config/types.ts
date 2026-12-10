@@ -92,7 +92,7 @@ export interface UserPrompt {
 }
 
 /** Plugboard events a shell command can follow (`events` in the config). */
-export const EVENT_NAMES = ["approval.waiting", "server.down", "server.up", "proposal.new", "policy.learned"] as const;
+export const EVENT_NAMES = ["approval.waiting", "server.down", "server.up", "proposal.new", "policy.learned", "server.event"] as const;
 export type EventName = (typeof EVENT_NAMES)[number];
 
 /** Who may change Plugboard's settings through its own tools: as usual (tightening runs, loosening asks), every change asks, or none. */

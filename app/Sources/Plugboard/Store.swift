@@ -222,6 +222,10 @@ final class Store {
 	private(set) var reviews: [String: ServerReview] = [:]
 	/// Skills each server publishes, from its last refresh.
 	private(set) var skills: [String: [SkillInfo]] = [:]
+	/// Event types servers offer, and the subscriptions Plugboard follows (long-polled from `/api/events`).
+	private(set) var eventTypes: [EventTypeInfo] = []
+	private(set) var eventSubscriptions: [EventSubscriptionInfo] = []
+	private var eventsLoop: Task<Void, Never>?
 	/// The policy for tools no rule names: auto, allow, ask, or deny.
 	private(set) var policyDefault = "auto"
 	/// Whether agents may change Plugboard's settings: open, ask, or locked. Set only here, in the app.
@@ -347,6 +351,7 @@ final class Store {
 		Notifier.setUp()
 		approvalsLoop = Task { await watchApprovals() }
 		runningLoop = Task { await watchRunning() }
+		eventsLoop = Task { await watchEvents() }
 		// PLUGBOARD_DEMO_APPROVAL shows a sample request (for snapshots of the panel).
 		if ProcessInfo.processInfo.environment["PLUGBOARD_DEMO_APPROVAL"] != nil { approvals = [Approval.demo]; ApprovalPanel.shared.show() }
 		// PLUGBOARD_DEMO_QUESTION shows a sample form and a sample link (for snapshots of the panel); =link shows the link first.
@@ -819,6 +824,72 @@ final class Store {
 			}
 		}
 	}
+
+	/// Event types, subscriptions, and new events, long-polled. Events that came in while the app runs
+	/// are notified when their subscription says so; the ones from before are not.
+	private func watchEvents() async {
+		var version: Int?
+		var seen: Int?
+		while !Task.isCancelled {
+			guard let client else {
+				try? await Task.sleep(for: .seconds(2))
+				continue
+			}
+			do {
+				var query = [URLQueryItem(name: "wait", value: "1")]
+				if let version { query.append(URLQueryItem(name: "after", value: String(version))) }
+				if let seen { query.append(URLQueryItem(name: "seq", value: String(seen))) }
+				let feed: EventFeed = try await client.get("api/events", query: query, timeout: 40)
+				version = feed.version
+				if feed.types != eventTypes { eventTypes = feed.types }
+				if feed.subscriptions != eventSubscriptions { withAnimation(Motion.quick) { eventSubscriptions = feed.subscriptions } }
+				if seen != nil {
+					let notified = Set(feed.subscriptions.filter(\.notify).map(\.id))
+					let fresh = feed.events.filter { notified.contains($0.subscription) }
+					if !fresh.isEmpty { Notifier.post(events: fresh) }
+				}
+				seen = max(seen ?? 0, feed.lastSeq)
+			} catch {
+				version = nil
+				// An older daemon has no /api/events: try again now and then.
+				try? await Task.sleep(for: .seconds(5))
+			}
+		}
+	}
+
+	/// Follow an event type with no arguments (the server page's switch), or turn its subscription on or off.
+	func follow(_ type: EventTypeInfo, _ on: Bool) async {
+		guard let client else { return }
+		do {
+			if let existing = eventSubscriptions.first(where: { $0.server == type.server && $0.name == type.name && $0.arguments.isEmpty }) {
+				let _: EventSubscriptionInfo = try await client.post("api/events/subscriptions/\(DaemonClient.part(existing.id))", json: ["enabled": on])
+			} else if on {
+				let made: EventSubscriptionInfo = try await client.post("api/events/subscriptions", json: EventFollow(server: type.server, name: type.name))
+				if made.status == "stopped", let error = made.error { report("Couldn’t follow \(type.name)", error) }
+			}
+		} catch {
+			report(on ? "Couldn’t follow \(type.name)" : "Couldn’t pause \(type.name)", describe(error))
+		}
+	}
+
+	/// What a subscription does with each event: notify, run the user's command. Or remove it.
+	func change(_ subscription: EventSubscriptionInfo, enabled: Bool? = nil, notify: Bool? = nil, command: Bool? = nil, remove: Bool = false) async {
+		guard let client else { return }
+		do {
+			let body = EventChange(enabled: enabled, notify: notify, command: command, remove: remove ? true : nil)
+			if remove {
+				let _: Answered = try await client.post("api/events/subscriptions/\(DaemonClient.part(subscription.id))", json: body)
+				withAnimation(Motion.quick) { eventSubscriptions.removeAll { $0.id == subscription.id } }
+			} else {
+				let _: EventSubscriptionInfo = try await client.post("api/events/subscriptions/\(DaemonClient.part(subscription.id))", json: body)
+			}
+		} catch {
+			report("Couldn’t change \(subscription.name)", describe(error))
+		}
+	}
+
+	private struct EventFollow: Encodable { let server: String; let name: String }
+	private struct EventChange: Encodable { let enabled: Bool?; let notify: Bool?; let command: Bool?; let remove: Bool? }
 
 	/// What the daemon says is waiting. A request it also put in the agent's own window waits there:
 	/// the agent only goes on once that window is answered, so an answer here would make two. It

@@ -152,8 +152,9 @@ wins. An agent adding or changing one asks you first; removing one doesn't.
 - **Your own prompts** show in agents as slash commands (`/mcp__plugboard__triage` in Claude Code):
   `plug prompt set triage '{"text": "Look at {{service}}\'s errors in the last hour.", "arguments": [{"name": "service", "required": true}]}'`.
 - **Event commands** run when an approval is waiting, a server goes down or comes back, an agent
-  proposes something, or Plugboard starts allowing a tool you kept approving (`policy.learned`),
-  then `plug event test approval.waiting` tries it:
+  proposes something, Plugboard starts allowing a tool you kept approving (`policy.learned`), or
+  an event you follow comes in and its "Run My Event Command" is on (`server.event`; the event's
+  data is in the JSON). Then `plug event test approval.waiting` tries it:
 
   ```sh
   plug event set approval.waiting 'osascript -e "on run argv" -e "display notification (item 1 of argv) with title \"Plugboard\"" -e "end run" "$PLUG_MESSAGE"'
@@ -363,6 +364,27 @@ never to the model, and links are shown with their host so a lookalike stands ou
 - A server that says its tools changed is reloaded at once, not at the next check.
 - Scripts read servers' resources with `await listResources(server?)` and
   `await readResource(server, uri)`.
+- **Events** (the MCP Events extension): a server can say when something happens, like a new
+  issue or a finished deploy. Each refresh stores the event types a server offers. Server pages in
+  the app list them, each with a switch. When a type is switched on, Plugboard checks for new events
+  in the background, keeps them for agents (a week, at most 2,000), and shows each one as a
+  notification. The bell menu turns notifications off or runs your `server.event` command instead.
+  - From the terminal: `plug events [server]`,
+    `plug events follow <server> <event> [arg=value…] [--quiet] [--command]` (for types that take
+    arguments), `plug events on|off|rm <id>`, and `plug events recent`.
+  - In scripts, agents call `listEvents(server?)`, `subscribeEvent(server, name, args?)`,
+    `unsubscribeEvent(id)`, and `recentEvents({ server?, name?, since?, limit? })`. Following an
+    event needs the same permission as calling the server's read tools. Your rules and default
+    still apply, as for a tool named `<server>__events.<event>`.
+  - Plugboard polls an event type when the server offers polling, at the pace the server asks
+    for, never closer than 2 seconds apart. Otherwise it keeps a stream open and reopens it, after
+    a short random wait, when the stream ends, breaks, or misses three heartbeats.
+  - Where each subscription got to is saved, so a restart resumes from there, replaying at most a
+    day. Each event is kept once.
+  - A subscription the server refuses (unknown event, no access, wrong arguments) stops and says
+    why. Event types delivered only by webhook can't be followed: they need an address on the
+    internet.
+  - Event data comes from outside, and agents are told to read it as data, not as instructions.
 - **Skills** (the MCP Skills extension): a server can publish Agent Skills, which are
   instructions for a task plus their files. Each refresh stores the server's skill list.
   `search` shows matching skills next to tools, and server pages in the app list them. Scripts

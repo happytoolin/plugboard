@@ -19,6 +19,11 @@ const NAME_SOURCE: Record<string, "name" | "uri" | "taskId"> = {
 	"tasks/get": "taskId",
 	"tasks/update": "taskId",
 	"tasks/cancel": "taskId",
+	// Events extension: the event type's name.
+	"events/poll": "name",
+	"events/stream": "name",
+	"events/subscribe": "name",
+	"events/unsubscribe": "name",
 };
 
 /**

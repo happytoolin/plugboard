@@ -310,6 +310,51 @@ return { name: skill.name, files: skill.files, note: skill.note, style, all: (aw
 	});
 });
 
+describe("events", () => {
+	type Sub = { id: string; name: string; status: string; mode?: string; error?: string; created?: boolean };
+	type Feed = { version: number; lastSeq: number; types: { server: string; name: string }[]; subscriptions: Sub[]; events: { seq: number; name: string; data: { tool: string }; subscription: string }[] };
+	const follow = (name: string, args: Record<string, unknown> = {}) =>
+		api<Sub>("/api/events/subscriptions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ server: "new", name, arguments: args }) });
+
+	it("follows events by polling and by streaming, keeps each once, and stops what the server refuses", async () => {
+		const feed = await api<Feed>("/api/events");
+		expect(feed.types.filter((t) => t.server === "new").map((t) => t.name)).toEqual(["tool.added", "tool.hooked", "tool.secret", "tool.streamed"]);
+		const polled = await follow("tool.added", { prefix: "ev-" });
+		expect(polled).toMatchObject({ status: "following", mode: "poll", created: true });
+		expect((await follow("tool.added", { prefix: "ev-" })).id).toBe(polled.id);
+		expect(await follow("tool.streamed")).toMatchObject({ status: "following", mode: "push" });
+		expect((await follow("tool.secret")).error).toContain("Forbidden");
+		expect((await follow("tool.hooked")).error).toContain("webhook");
+
+		const client = await agent();
+		for (const name of ["ev-one", "other"]) await client.callTool("call", { tool: "new__grow", args: { name } });
+		const got = await until(async () => {
+			const events = (await api<Feed>(`/api/events?seq=${feed.lastSeq}`)).events;
+			return events.some((e) => e.name === "tool.added") && events.filter((e) => e.name === "tool.streamed").length === 2 ? events : undefined;
+		}, 10_000);
+		expect(got.filter((e) => e.name === "tool.added").map((e) => e.data.tool)).toEqual(["ev-one"]);
+		expect(got.filter((e) => e.name === "tool.streamed").map((e) => e.data.tool)).toEqual(["ev-one", "other"]);
+
+		// Agents see the same, and follow events of their own.
+		const result = await client.callTool("execute", {
+			code: `const types = await listEvents("new");
+const mine = await subscribeEvent("new", "tool.added", { prefix: "zz" });
+const recent = await recentEvents({ server: "new", name: "tool.streamed" });
+return { types: types.map((t) => t.name + ":" + t.subscriptions.length), mine: [mine.status, mine.created], recent: recent.map((e) => e.data.tool) };`,
+		});
+		expect(result.isError).toBeUndefined();
+		const value = JSON.parse(text(result).split("\n\n").slice(1).join("\n\n")) as { types: string[]; mine: [string, boolean]; recent: string[] };
+		expect(value).toEqual({ types: ["tool.added:1", "tool.hooked:1", "tool.secret:1", "tool.streamed:1"], mine: ["following", true], recent: ["other", "ev-one"] });
+
+		// Off, then removed.
+		const off = await api<Sub & { enabled: boolean }>(`/api/events/subscriptions/${polled.id}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: false }) });
+		expect(off.enabled).toBe(false);
+		await api(`/api/events/subscriptions/${polled.id}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ remove: true }) });
+		expect((await api<Feed>("/api/events")).subscriptions.some((s) => s.id === polled.id)).toBe(false);
+		await client.close();
+	}, 20_000);
+});
+
 describe("prompts", () => {
 	it("offers the servers' prompts as Plugboard's, and fetches them", async () => {
 		const client = await agent();

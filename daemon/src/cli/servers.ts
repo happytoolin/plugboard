@@ -27,6 +27,8 @@ export interface RefreshOutcome {
 	tools?: number;
 	/** Skills it publishes (MCP Skills extension). */
 	skills?: number;
+	/** Event types it offers (MCP Events extension). */
+	events?: number;
 	added?: string[];
 	removed?: string[];
 	changed?: string[];
@@ -72,6 +74,14 @@ async function refreshNow(ctx: Context, name: string): Promise<RefreshOutcome> {
 			...(listed.ttlMs === undefined ? {} : { ttlMs: listed.ttlMs }),
 			...(connection.instructions ? { instructions: connection.instructions } : {}),
 		});
+		// Event types are extra too.
+		const events = await connection.listEventTypes().then(
+			(types) => {
+				ctx.events.replaceTypes(name, types);
+				return { count: types?.length };
+			},
+			(error: unknown) => ({ warning: `events left out: ${error instanceof Error ? error.message : String(error)}` }),
+		);
 		// Skills are extra: a server whose skills/list fails still has its tools.
 		const skills = await connection.listSkills().then(
 			(listing) => {
@@ -80,7 +90,16 @@ async function refreshNow(ctx: Context, name: string): Promise<RefreshOutcome> {
 			},
 			(error: unknown) => ({ warning: `skills left out: ${error instanceof Error ? error.message : String(error)}` }),
 		);
-		return { server: name, ok: true, tools: tools.length, ...diff, ...("count" in skills && skills.count ? { skills: skills.count } : {}), ...("warning" in skills ? { warnings: [skills.warning] } : {}) };
+		const warnings = [..."warning" in skills ? [skills.warning] : [], ..."warning" in events ? [events.warning] : []];
+		return {
+			server: name,
+			ok: true,
+			tools: tools.length,
+			...diff,
+			...("count" in skills && skills.count ? { skills: skills.count } : {}),
+			...("count" in events && events.count ? { events: events.count } : {}),
+			...(warnings.length ? { warnings } : {}),
+		};
 	} catch (error) {
 		const health = error instanceof UpstreamUnavailableError ? error.health : undefined;
 		return {
@@ -103,7 +122,7 @@ export function describeRefresh(outcome: RefreshOutcome): string {
 		outcome.changed?.length ? `~${outcome.changed.length} changed` : "",
 	].filter(Boolean);
 	const warnings = (outcome.warnings ?? []).map((warning) => `\n  ${sym.warn()} ${warning}`).join("");
-	return `${sym.ok()} ${c.bold(outcome.server)}: ${outcome.tools} tools${outcome.skills ? `, ${plural(outcome.skills, "skill")}` : ""}${changes.length ? c.dim(` (${changes.join(", ")})`) : ""}${warnings}`;
+	return `${sym.ok()} ${c.bold(outcome.server)}: ${outcome.tools} tools${outcome.skills ? `, ${plural(outcome.skills, "skill")}` : ""}${outcome.events ? `, ${plural(outcome.events, "event type")}` : ""}${changes.length ? c.dim(` (${changes.join(", ")})`) : ""}${warnings}`;
 }
 
 /**
@@ -219,6 +238,7 @@ export async function rmCommand(ctx: Context, argv: string[]): Promise<number> {
 	ctx.reloadConfig(await removeServer(path, name));
 	ctx.catalog.removeServer(name);
 	ctx.skills.remove(name);
+	ctx.events.removeServer(name);
 	ctx.eraCache.forget(name);
 	// OAuth tokens belong to this server's URL; ${secret:…} values may be shared, so they stay.
 	const hadTokens = (await vault().get(`oauth:${name}`)) !== undefined;

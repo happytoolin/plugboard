@@ -25,6 +25,7 @@ Servers
   plug approvals                  calls and server questions waiting for you; plug approve <id> [--always], plug deny <id>
   plug answer <id> [field=value…]  answer a server's question (--decline, --cancel; a link opens in your browser)
   plug review [server]            a safety review of a server's tools, with suggestions (--apply)
+  plug events [server]            events servers offer, and the ones you follow (follow, on, off, rm, recent)
 
 Customize
   plug set <tool> <setting> <v>   defaults, params, rules, mask, limit, description, or hooks for tools matching a pattern
@@ -82,6 +83,7 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
 	approve: async () => (await import("./cli/approvals.ts")).approveCommand,
 	deny: async () => (await import("./cli/approvals.ts")).denyCommand,
 	answer: async () => (await import("./cli/approvals.ts")).answerCommand,
+	events: async () => (await import("./cli/events-follow.ts")).eventsCommand,
 	review: async () => (await import("./cli/review.ts")).reviewCommand,
 	mcp: async () => (await import("./cli/mcp.ts")).mcpCommand,
 	daemon: async () => (await import("./cli/daemon.ts")).daemonCommand,
