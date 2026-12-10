@@ -1,6 +1,6 @@
 import { idPattern } from "../catalog/ids.ts";
 import { setPolicyDefault, setPolicyRule } from "../config/file.ts";
-import { decide } from "../policy/policy.ts";
+import { standingDecision } from "../policy/smart.ts";
 import { parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
 import { emit, table } from "./output.ts";
@@ -61,7 +61,7 @@ export async function policyCommand(ctx: Context, argv: string[]): Promise<numbe
 	if (action === "check") {
 		const tool = pattern ? ctx.catalog.get(pattern) : undefined;
 		if (!tool) throw new UsageError(`No tool "${pattern ?? ""}" in the catalog. List tools with: plug tools`);
-		const decision = decide(config, tool);
+		const decision = standingDecision(config, tool);
 		emit(ctx, `${toolId(tool.id)}  ${levelMark(decision.level)}  ${c.dim(`(${decision.reason})`)}`, { tool: tool.id, ...decision });
 		return 0;
 	}

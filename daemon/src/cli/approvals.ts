@@ -7,7 +7,8 @@ import { c, fields, heading, hint, plural, sym, toolId } from "./style.ts";
 
 const USAGE = `Usage:
   plug approvals                 calls and server questions waiting for your answer
-  plug approve <id> [--always]   let one call run (--always: also allow this tool from now on)
+  plug approve <id> [--8h|--always]   let one call run (--8h: this agent may run this tool for 8 hours;
+                                      --always: allow this tool from now on)
   plug deny <id>                 refuse it`;
 
 const ANSWER_USAGE = `Usage:
@@ -53,7 +54,7 @@ export async function approvalsCommand(ctx: Context, argv: string[]): Promise<nu
 				].join("\n");
 			});
 			const hints = [
-				...(pending.length ? [`plug approve <id> [--always] · plug deny <id> · ${plural(pending.length, "call")} waiting`] : []),
+				...(pending.length ? [`plug approve <id> [--8h|--always] · plug deny <id> · ${plural(pending.length, "call")} waiting`] : []),
 				...(questions.length ? [`plug answer <id> [field=value…] · --decline · ${plural(questions.length, "question")} waiting`] : []),
 			];
 			return `${[...blocks, ...asked].join("\n\n")}\n\n${hints.map((line) => hint(line)).join("\n")}`;
@@ -65,14 +66,15 @@ export async function approvalsCommand(ctx: Context, argv: string[]): Promise<nu
 
 export function approveCommand(ctx: Context, argv: string[]): Promise<number> {
 	const args = parseArgs(argv);
-	return answer(ctx, args.positionals, args.booleans.has("always") ? "always" : "once");
+	if (args.booleans.has("always") && args.booleans.has("8h")) throw new UsageError(USAGE);
+	return answer(ctx, args.positionals, args.booleans.has("always") ? "always" : args.booleans.has("8h") ? "session" : "once");
 }
 
 export function denyCommand(ctx: Context, argv: string[]): Promise<number> {
 	return answer(ctx, parseArgs(argv).positionals, "deny");
 }
 
-async function answer(ctx: Context, positionals: string[], kind: "once" | "always" | "deny"): Promise<number> {
+async function answer(ctx: Context, positionals: string[], kind: "once" | "session" | "always" | "deny"): Promise<number> {
 	const [id] = positionals;
 	if (!id || positionals.length > 1) throw new UsageError(USAGE);
 	// Approving is the user's call. An agent's shell usually has no terminal; refusing there keeps a
@@ -84,7 +86,7 @@ async function answer(ctx: Context, positionals: string[], kind: "once" | "alway
 	const response = await daemon.fetch(`/api/approvals/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ answer: kind, channel: "cli" }) });
 	const body = (await response.json().catch(() => ({}))) as { error?: string; savedRule?: boolean };
 	if (!response.ok) throw new UsageError(body.error ?? `The daemon answered ${response.status}.`);
-	const done = kind === "deny" ? `${sym.ok()} Denied ${c.bold(id)}.` : `${sym.ok()} Approved ${c.bold(id)}${body.savedRule ? ", and allowed that tool from now on" : kind === "always" ? c.dim(" (once: Plugboard's own changes are never allowed for good)") : ""}.`;
+	const done = kind === "deny" ? `${sym.ok()} Denied ${c.bold(id)}.` : `${sym.ok()} Approved ${c.bold(id)}${body.savedRule ? ", and allowed that tool from now on" : kind === "session" ? ", and allowed that tool for this agent for 8 hours" : kind === "always" ? c.dim(" (once: Plugboard's own changes are never allowed for good)") : ""}.`;
 	emit(ctx, done, { id, answer: kind });
 	return 0;
 }

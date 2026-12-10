@@ -1,6 +1,7 @@
 import type { CatalogTool } from "../catalog/types.ts";
 import type { PlugConfig } from "../config/types.ts";
-import { decide, toolOffBy } from "./policy.ts";
+import { toolOffBy } from "./policy.ts";
+import { standingDecision } from "./smart.ts";
 
 /**
  * A safety review of one server's tools, with no AI: what the server's labels say, plus the things
@@ -83,6 +84,18 @@ function kindOf(tool: CatalogTool): ToolKind {
 	return "unlabeled";
 }
 
+/** The input through which a tool runs any SQL, by its own name in the schema; undefined for other tools. */
+export function sqlInputOf(tool: CatalogTool): string | undefined {
+	const props = Object.keys((tool.inputSchema?.properties ?? {}) as Record<string, unknown>);
+	const find = (...names: string[]) => props.find((p) => names.includes(p.toLowerCase()));
+	const sql = find("sql", "statement", "sql_query", "query_sql", "raw_sql");
+	if (sql) return sql;
+	const query = find("query");
+	const about = `${words(tool.name).join(" ")} ${tool.description ?? ""}`.toLowerCase();
+	if (query && !/\bgraphql\b/.test(about) && /\bsql\b|clickhouse|postgres|mysql|sqlite|bigquery|snowflake/.test(about)) return query;
+	return undefined;
+}
+
 /** Inputs that hand the tool a whole program, query, command, or request. */
 function doesAnything(tool: CatalogTool): string | undefined {
 	const props = Object.keys((tool.inputSchema?.properties ?? {}) as Record<string, unknown>).map((p) => p.toLowerCase());
@@ -107,6 +120,19 @@ function doesAnything(tool: CatalogTool): string | undefined {
 	return undefined;
 }
 
+/**
+ * The verb a tool's name reads as. The verb leads (list_issues) or trails (issue_read, pods_list);
+ * words in between are nouns (get_agent_run).
+ */
+export function nameVerbs(name: string): { read?: string; write?: string } {
+	const nameWords = words(name);
+	const first = nameWords[0] ?? "";
+	const last = nameWords.at(-1) ?? "";
+	const write = WRITE_VERBS.has(first) ? first : !READ_VERBS.has(first) && WRITE_VERBS.has(last) ? last : undefined;
+	const read = READ_VERBS.has(first) ? first : !WRITE_VERBS.has(first) && READ_VERBS.has(last) ? last : undefined;
+	return { ...(read ? { read } : {}), ...(write ? { write } : {}) };
+}
+
 export function reviewTool(tool: CatalogTool): { kind: ToolKind; flags: ToolFlag[] } {
 	const kind = kindOf(tool);
 	const flags: ToolFlag[] = [];
@@ -115,11 +141,7 @@ export function reviewTool(tool: CatalogTool): { kind: ToolKind; flags: ToolFlag
 	const nameWords = words(tool.name);
 	const secret = SECRET_NAME.exec(nameWords.join("_"))?.[0];
 	if (secret) flags.push({ type: "secrets", text: `It may reveal or change secrets (its name mentions “${secret.replaceAll("_", " ")}”).` });
-	// The verb leads (list_issues) or trails (issue_read, pods_list); words in between are nouns (get_agent_run).
-	const first = nameWords[0] ?? "";
-	const last = nameWords.at(-1) ?? "";
-	const write = WRITE_VERBS.has(first) ? first : !READ_VERBS.has(first) && WRITE_VERBS.has(last) ? last : undefined;
-	const read = READ_VERBS.has(first) ? first : !WRITE_VERBS.has(first) && READ_VERBS.has(last) ? last : undefined;
+	const { read, write } = nameVerbs(tool.name);
 	if (kind === "read" && write) {
 		flags.push({ type: "label", text: `It’s labeled read-only, but its name says “${write}”.` });
 	} else if ((kind === "change" || kind === "destructive") && read && !write && !anything) {
@@ -138,7 +160,7 @@ export function reviewServer(config: PlugConfig, server: string, tools: CatalogT
 	const suggestions: Suggestion[] = [];
 	for (const tool of tools) {
 		const { kind, flags } = reviewTool(tool);
-		const level = decide(config, tool).level;
+		const level = standingDecision(config, tool).level;
 		const on = toolOffBy(config, tool) === undefined;
 		counts[kind]++;
 		for (const flag of flags) flagged[flag.type]++;

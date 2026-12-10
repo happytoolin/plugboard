@@ -15,7 +15,7 @@ export interface Decision {
 	level: PolicyLevel;
 	reason: string;
 	/** What decided it, for explaining it to the user. */
-	kind?: "rule" | "read-only" | "destructive" | "read" | "default" | "manage";
+	kind?: "rule" | "read-only" | "destructive" | "read" | "default" | "manage" | "read-sql" | "read-name";
 }
 
 /** Whether a tool id matches a pattern: exact, or `*` for any run of characters. */

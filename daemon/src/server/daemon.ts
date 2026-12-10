@@ -16,6 +16,7 @@ import { refreshServer } from "../cli/servers.ts";
 import { loadConfig, setConfigValue, setPolicyRule, watchConfig } from "../config/file.ts";
 import { BUILTIN_SERVER, BUILTIN_TOOLS, Builtin } from "../manage/builtin.ts";
 import { type Answer, ApprovalBroker } from "../policy/approvals.ts";
+import { ApprovalHistory, canLearn, LEARN_AFTER, standingDecision } from "../policy/smart.ts";
 import { beginSignIn, completeSignIn, type SignIn } from "../upstream/sign-in.ts";
 import { decide, toolOffBy } from "../policy/policy.ts";
 import { reviewServer, reviewTool } from "../policy/review.ts";
@@ -104,6 +105,14 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 	const approvals = new ApprovalBroker({
 		timeoutMs: () => ctx.currentConfig().approvals.timeoutMs,
 		allowAlways: async (toolId) => ctx.reloadConfig(await setPolicyRule(ctx.path, toolId, "allow")),
+		history: new ApprovalHistory(ctx.db),
+		canLearn: (tool, decision) => canLearn(ctx.currentConfig(), tool, decision),
+		onLearned: (approval) => {
+			const message = `You allowed ${approval.toolId} ${LEARN_AFTER} times in a row, so Plugboard now allows it without asking. To ask again: plug policy set ${approval.toolId} ask`;
+			emitEvent("plugboard.approval.learned", { [PB.toolId]: approval.toolId, [PB.server]: approval.server });
+			console.error(`[approvals] ${message}`);
+			fire("policy.learned", { tool: approval.toolId, server: approval.server, client: approval.client, message });
+		},
 		onRequest: (approval, watched) => {
 			emitEvent("plugboard.approval.requested", { [PB.toolId]: approval.toolId, [PB.server]: approval.server, [PB.client]: approval.client, watched });
 			console.error(`[approvals] ${approval.client} wants ${approval.toolId}; waiting for the user (plug approvals)`);
@@ -304,7 +313,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 		})
 		.post("/api/approvals/:id", async ({ request, params }) => {
 			const body = await jsonBody<{ answer: unknown; channel: unknown }>(request);
-			if (body.answer !== "once" && body.answer !== "always" && body.answer !== "deny") throw ApiError.badRequest('"answer" must be "once", "always", or "deny".');
+			if (body.answer !== "once" && body.answer !== "session" && body.answer !== "always" && body.answer !== "deny") throw ApiError.badRequest('"answer" must be "once", "session", "always", or "deny".');
 			const id = params.id as string;
 			// Plugboard's own changes never become a standing rule, whatever the answer says.
 			const savedRule = body.answer === "always" && approvals.list().find((p) => p.id === id)?.permanent === true;
@@ -402,7 +411,7 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			const config = ctx.currentConfig();
 			return ctx.catalog.tools(name).map((tool) => {
 				const offBy = toolOffBy(config, tool);
-				const decision = decide(config, tool);
+				const decision = standingDecision(config, tool);
 				const { kind, flags } = reviewTool(tool);
 				return {
 					kind,

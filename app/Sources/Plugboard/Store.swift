@@ -855,7 +855,7 @@ final class Store {
 		if waitingCount == 0 { ApprovalPanel.shared.hide() }
 	}
 
-	/// "once", "always", or "deny". The request leaves the list at once; the long poll confirms.
+	/// "once", "session" (8 hours), "always", or "deny". The request leaves the list at once; the long poll confirms.
 	func answer(_ approval: Approval, _ answer: String) async {
 		withAnimation(Motion.quick) { approvals.removeAll { $0.id == approval.id } }
 		Notifier.remove([approval.id])

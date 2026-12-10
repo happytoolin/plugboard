@@ -134,6 +134,8 @@ private struct ApprovalCard: View {
 				if approval.permanent != false {
 					Button("Always Allow") { Task { await store.answer(approval, "always") } }
 						.help("Allow \(approval.toolId) now and from now on. You can change it on the server’s page.")
+					Button("For 8 Hours") { Task { await store.answer(approval, "session") } }
+						.help("Let \(approval.client) run \(approval.toolId) without asking for the next 8 hours, or until Plugboard restarts.")
 				}
 				// No Return shortcut: allowing takes a deliberate click.
 				Button("Allow Once") { Task { await store.answer(approval, "once") } }

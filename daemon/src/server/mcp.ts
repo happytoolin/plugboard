@@ -23,7 +23,8 @@ import { renderPrompt } from "./events.ts";
 import type { ExecutionLog } from "../codemode/log.ts";
 import type { PlugConfig } from "../config/types.ts";
 import type { Approver } from "../policy/policy.ts";
-import type { ApprovalBroker, PendingApproval } from "../policy/approvals.ts";
+import type { Answer, ApprovalBroker, PendingApproval } from "../policy/approvals.ts";
+import { oncePerRun } from "../policy/smart.ts";
 import { type AgentRun, type AgentRuns, requestFingerprint } from "./agent-runs.ts";
 import type { UpstreamPrompts } from "./upstream-prompts.ts";
 
@@ -474,7 +475,7 @@ function progressSender(ctx: ServerContext): ((done: number, message: string) =>
  * agent's own window as well. The first answer anywhere counts; the others are dropped.
  */
 function askers(broker: ApprovalBroker, client: string, script: string | undefined, run?: AgentRun<ToolResult>, window?: AgentWindow): { approver: Approver; elicit: ElicitorFor } {
-	const approver: Approver = async (tool, args, decision, signal) => {
+	const approver: Approver = oncePerRun(async (tool, args, decision, signal) => {
 		const inWindow = run && window?.form;
 		let key: string | undefined;
 		const outcome = await broker.request(
@@ -489,15 +490,15 @@ function askers(broker: ApprovalBroker, client: string, script: string | undefin
 						run.ask({
 							key,
 							request: approvalForm(approval),
-							// Accept runs it once and Decline blocks it; dismissing leaves it to the app and the CLI.
-							answer: (result) => (result.action === "cancel" ? broker.unanswered(approval.id) : void broker.answer(approval.id, result.action === "accept" ? "once" : "deny", "agent")),
+							// Accept allows it (once, for 8 hours, or always, as chosen) and Decline blocks it; dismissing leaves it to the app and the CLI.
+							answer: (result) => (result.action === "cancel" ? broker.unanswered(approval.id) : void broker.answer(approval.id, result.action === "accept" ? chosenAnswer(result.content) : "deny", "agent")),
 						});
 					}
 				: undefined,
 		);
 		if (key) run?.drop(key);
 		return outcome;
-	};
+	});
 	const elicit: ElicitorFor = (tool) => async (request, signal) => {
 		const relay = run && (request.mode === "url" ? window?.url : window?.form);
 		let key: string | undefined;
@@ -524,9 +525,22 @@ function askers(broker: ApprovalBroker, client: string, script: string | undefin
 
 const MAX_FORM_ARGS = 1_500;
 
-/** The approval as a confirmation in the agent's window: Accept runs the call once, Decline blocks it. */
-function approvalForm(approval: PendingApproval): ElicitRequestParams {
+/** The choices in the agent's window, by the answer each one gives. */
+const ALLOW_CHOICES = { "Just this once": "once", "For 8 hours": "session", Always: "always" } as const;
+
+/** The answer an accepted approval form chose; once when it chose nothing (a client that shows no fields). */
+export function chosenAnswer(content: unknown): Answer {
+	const choice = content && typeof content === "object" ? (content as Record<string, unknown>).allow : undefined;
+	return typeof choice === "string" && Object.hasOwn(ALLOW_CHOICES, choice) ? ALLOW_CHOICES[choice as keyof typeof ALLOW_CHOICES] : "once";
+}
+
+/**
+ * The approval as a confirmation in the agent's window: Accept allows it (once, for 8 hours, or
+ * always, as chosen), Decline blocks it. Plugboard's own changes only ever run once.
+ */
+export function approvalForm(approval: PendingApproval): ElicitRequestParams {
 	const args = approval.args.length > MAX_FORM_ARGS ? `${approval.args.slice(0, MAX_FORM_ARGS)}\n…` : approval.args;
+	const choices = Object.keys(ALLOW_CHOICES);
 	return {
 		message: [
 			`Plugboard: allow ${approval.client} to run ${approval.toolId}${approval.title ? ` (${approval.title})` : ""}?`,
@@ -534,9 +548,11 @@ function approvalForm(approval: PendingApproval): ElicitRequestParams {
 			"",
 			`Arguments:\n${args}`,
 			"",
-			"Accept runs it once. Decline blocks it.",
+			approval.permanent ? "Accept allows it for as long as you choose. Decline blocks it." : "Accept runs it once. Decline blocks it.",
 		].join("\n"),
-		requestedSchema: { type: "object", properties: {} },
+		requestedSchema: approval.permanent
+			? { type: "object", properties: { allow: { type: "string", title: "Allow", description: `How long ${approval.client} may run ${approval.toolId} without asking`, enum: choices, default: choices[0] } } }
+			: { type: "object", properties: {} },
 	};
 }
 

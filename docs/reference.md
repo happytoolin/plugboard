@@ -151,8 +151,9 @@ wins. An agent adding or changing one asks you first; removing one doesn't.
   Agents list one with `search({ query: "", server: "oncall" })`.
 - **Your own prompts** show in agents as slash commands (`/mcp__plugboard__triage` in Claude Code):
   `plug prompt set triage '{"text": "Look at {{service}}\'s errors in the last hour.", "arguments": [{"name": "service", "required": true}]}'`.
-- **Event commands** run when an approval is waiting, a server goes down or comes back, or an agent
-  proposes something, then `plug event test approval.waiting` tries it:
+- **Event commands** run when an approval is waiting, a server goes down or comes back, an agent
+  proposes something, or Plugboard starts allowing a tool you kept approving (`policy.learned`),
+  then `plug event test approval.waiting` tries it:
 
   ```sh
   plug event set approval.waiting 'osascript -e "on run argv" -e "display notification (item 1 of argv) with title \"Plugboard\"" -e "end run" "$PLUG_MESSAGE"'
@@ -314,13 +315,33 @@ you:
 
 - **The agent's own window**, when its client can show questions (MCP elicitation): a 2026-07-28
   client gets the question and sends the call again with your answer, while the script waits in the
-  daemon; `plug mcp` does the same for 2025 clients. **Accept** runs the call once; **Decline**
-  blocks it. Set `approvals.channel` to `"app"` or `"cli"` to keep questions out of agents' windows.
+  daemon; `plug mcp` does the same for 2025 clients. **Accept** allows it for as long as you pick
+  (**Just this once**, **For 8 hours**, or **Always**); **Decline** blocks it. Set `approvals.channel` to `"app"` or `"cli"` to keep questions out of agents' windows.
 - **The Mac app** shows a panel with the agent, the tool, why it asks, the arguments, and the
-  script that made the call: **Allow Once**, **Always Allow** (saves a rule for that tool), or
-  **Deny**. A notification appears too, and the menu bar icon becomes a raised hand.
-- **The CLI:** `plug approvals` lists what is waiting; `plug approve <id> [--always]` and
+  script that made the call: **Allow Once**, **For 8 Hours**, **Always Allow** (saves a rule for
+  that tool), or **Deny**. A notification appears too, and the menu bar icon becomes a raised hand.
+- **The CLI:** `plug approvals` lists what is waiting; `plug approve <id> [--8h|--always]` and
   `plug deny <id>` answer. Approving only works in a terminal you type in.
+
+**Fewer questions.** Plugboard asks only when it has to, and never loosens a rule or default you set
+yourself:
+
+- **SQL that only reads runs.** A tool that runs any SQL (`execute_sql`, `run_select_query`) on a
+  read-only server, or one labeled as changing data, runs without asking when its SQL only reads:
+  every statement is a SELECT, WITH, SHOW, EXPLAIN, DESCRIBE, or VALUES; nothing inside writes or
+  locks (a CTE that deletes, `SELECT … INTO`, `FOR UPDATE`, `EXPLAIN ANALYZE`); and every function
+  it calls is one known only to compute a value. Anything unclear asks, and the question says why.
+- **Reads by name.** On a read-only server, a tool with no label whose name reads (`list_…`,
+  `get_…`, `search_…`) runs, unless the safety review flags it.
+- **One question per script.** A script calling the same tool many times asks once. Tools labeled
+  destructive still ask for each call.
+- **For 8 hours:** that agent runs that tool without asking until the time is up or Plugboard
+  restarts.
+- **Learning.** After you allow a tool 3 times in a row, Plugboard allows it from then on (it writes
+  the same rule as Always Allow, and runs the `policy.learned` event command if you set one). The
+  question tells you beforehand. It never learns tools labeled destructive, tools that run any code
+  or SQL or touch secrets, writes on read-only servers, or tools you set to `ask` by name. Undo with
+  `plug policy set <tool> ask`.
 
 The first answer wins. With no answer in 2 minutes (`approvals.timeoutMs`), the call is denied
 and the agent is told so. Agents never get a way to approve: they only hear whether they may go

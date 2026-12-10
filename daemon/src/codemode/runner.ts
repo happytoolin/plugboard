@@ -10,6 +10,8 @@ import type { CatalogTool } from "../catalog/types.ts";
 import type { PlugConfig } from "../config/types.ts";
 import { context, type Span, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import { type Approver, decide, matchesPattern, PolicyBlockedError, toolOffBy } from "../policy/policy.ts";
+import { smartDecision } from "../policy/smart.ts";
+import { sqlInputOf } from "../policy/review.ts";
 import { addedParamsTool, applyDefaults, defaultsFor, maskMessage, maskResult, presentTool, RateLimiter, ruleDecision, settingsFor, withoutAddedParams } from "../policy/tool-settings.ts";
 import { HookBlocked, replaceResult, runHook } from "../policy/hooks.ts";
 import { jsonBytes, payloadPreview } from "../trace/redact.ts";
@@ -563,7 +565,7 @@ export class CodeRunner {
 			throw new Error(held);
 		}
 		// Plugboard's own tools decide by the change asked for: tightening runs, loosening asks.
-		let decision = builtin ? await builtin.decide(tool, (args ?? {}) as Record<string, unknown>) : decide(this.deps.config(), tool);
+		let decision = builtin ? await builtin.decide(tool, (args ?? {}) as Record<string, unknown>) : smartDecision(tool, args, decide(this.deps.config(), tool));
 		// Argument rules only tighten: the stricter of the policy and the first matching rule.
 		const ruled = settings ? ruleDecision(settings.rules, given) : undefined;
 		const strictness = { allow: 0, ask: 1, deny: 2 } as const;
@@ -711,8 +713,13 @@ export class CodeRunner {
 			if (tool.server === RECIPES_SERVER) return " [recipe]";
 			const unavailable = unavailableTag(statuses.get(tool.server));
 			if (unavailable) return ` [${unavailable}]`;
-			const decision = decide(config, tool);
+			const decision = smartDecision(tool, undefined, decide(config, tool));
 			if (decision.level === "deny") return ` [blocked: ${decision.reason}]`;
+			// A "run any SQL" tool that asks: reads run, anything else asks.
+			const sql = decision.level === "ask" ? sqlInputOf(tool) : undefined;
+			if (sql && smartDecision(tool, { [sql]: "select 1" }, decision).level === "allow") {
+				return this.deps.approver ? " [read-only SQL runs; other SQL asks the user first]" : " [read-only SQL runs; other SQL is blocked]";
+			}
 			// Without an approval channel, `ask` cannot be answered, so the call is blocked too.
 			if (decision.level === "ask") return this.deps.approver ? " [asks the user first]" : ` [blocked: needs approval, and none is set up; the user can allow it with: plug policy set ${tool.id} allow]`;
 			return "";

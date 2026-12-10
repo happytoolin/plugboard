@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { ElicitRequestParams, ElicitResult } from "@plugboard/mcp";
 import type { CatalogTool } from "../catalog/types.ts";
 import type { ApprovalOutcome, Approver, Decision } from "./policy.ts";
+import { type ApprovalHistory, GRANT_MS, Grants, LEARN_AFTER, sqlNote } from "./smart.ts";
 
 /**
  * Approvals in the daemon (PLAN.md §9). A call the policy says to ask about waits here until the
@@ -10,7 +11,8 @@ import type { ApprovalOutcome, Approver, Decision } from "./policy.ts";
  * human, and what the agent hears back says only whether it may go ahead.
  */
 
-export type Answer = "once" | "always" | "deny";
+/** "session": allow this agent to run this tool for the next 8 hours. */
+export type Answer = "once" | "session" | "always" | "deny";
 
 /** What the app and the CLI show about one waiting call. */
 export interface PendingApproval {
@@ -32,6 +34,10 @@ export interface PendingApproval {
 	destructive: boolean;
 	/** False for Plugboard's own changes (adding a server, loosening a setting): those never get "always allow". */
 	permanent: boolean;
+	/** Whether approving it a few more times makes Plugboard allow it from then on. */
+	learnable: boolean;
+	/** How many times in a row the user has approved this tool. */
+	streak: number;
 	/** The agent whose own window was asked too (MCP elicitation); the first answer anywhere counts. */
 	askedIn?: string;
 	createdAt: number;
@@ -74,6 +80,12 @@ export interface BrokerOptions {
 	timeoutMs: () => number;
 	/** "Always allow": write a rule that allows this exact tool. */
 	allowAlways: (toolId: string) => Promise<void>;
+	/** The user's past answers, to learn from. Without it, nothing is learned. */
+	history?: ApprovalHistory;
+	/** Whether this tool may be learned (see `canLearn`). */
+	canLearn?: (tool: CatalogTool, decision: Decision) => boolean;
+	/** Plugboard now allows a tool because the user kept approving it. */
+	onLearned?: (approval: PendingApproval) => void;
 	/** A new approval. `watched` says whether the app is listening; if not, it can be opened. */
 	onRequest?: (approval: PendingApproval, watched: boolean) => void;
 	/** A new question from an upstream server. */
@@ -106,6 +118,7 @@ export class ApprovalBroker {
 	private lastWatchedAt = 0;
 	/** Set by close(): why nothing can be asked any more. */
 	private closed: string | undefined;
+	readonly grants = new Grants();
 
 	constructor(private readonly options: BrokerOptions) {}
 
@@ -117,6 +130,10 @@ export class ApprovalBroker {
 	request(tool: CatalogTool, args: unknown, decision: Decision, context: { client: string; script?: string; askedIn?: string }, signal?: AbortSignal, onPending?: OnPending<PendingApproval>): Promise<ApprovalOutcome> {
 		if (signal?.aborted) return Promise.resolve({ approved: false, detail: "the call was cancelled before anyone answered", channel: "cancelled" });
 		if (this.closed !== undefined) return Promise.resolve({ approved: false, detail: this.closed, channel: "cancelled" });
+		const permanent = decision.kind !== "manage";
+		if (permanent && this.grants.has(context.client, tool.id)) return Promise.resolve({ approved: true, detail: "allowed for 8 hours by the user", channel: "grant" });
+		const learnable = permanent && (this.options.canLearn?.(tool, decision) ?? false) && this.options.history !== undefined;
+		const streak = permanent ? (this.options.history?.streak(tool.id) ?? 0) : 0;
 		const timeoutMs = this.options.timeoutMs();
 		const now = Date.now();
 		const approval: PendingApproval = {
@@ -126,12 +143,14 @@ export class ApprovalBroker {
 			tool: tool.name,
 			...(tool.title ? { title: tool.title } : {}),
 			client: context.client,
-			why: why(tool, decision),
+			why: [why(tool, decision), tool.annotations?.destructiveHint === true ? undefined : sqlNote(tool, args), hint(streak, learnable)].filter(Boolean).join(" "),
 			reason: decision.reason,
 			args: cut(pretty(args), MAX_ARGS),
 			...(context.script ? { script: cut(context.script, MAX_SCRIPT) } : {}),
 			destructive: tool.annotations?.destructiveHint === true,
-			permanent: decision.kind !== "manage",
+			permanent,
+			learnable,
+			streak,
 			...(context.askedIn ? { askedIn: context.askedIn } : {}),
 			createdAt: now,
 			expiresAt: now + timeoutMs,
@@ -242,12 +261,25 @@ export class ApprovalBroker {
 		const entry = this.entries.get(id);
 		if (!entry) return false;
 		const where = channel === "app" ? "in the Plugboard app" : channel === "cli" ? "with plug approve" : channel === "agent" ? "in the agent's window" : `(${channel})`;
-		entry.settle({ approved: answer !== "deny", detail: answer === "deny" ? `declined ${where}` : `approved ${where}`, channel });
-		if (answer === "always" && entry.approval.permanent) {
+		const { approval } = entry;
+		// Plugboard's own changes are approved one at a time: never for 8 hours, never for good.
+		const kept = approval.permanent ? answer : answer === "deny" ? "deny" : "once";
+		entry.settle({ approved: kept !== "deny", detail: kept === "deny" ? `declined ${where}` : kept === "session" ? `allowed for 8 hours ${where}` : `approved ${where}`, channel });
+		if (!approval.permanent) return true;
+		try {
+			this.options.history?.record(approval.toolId, approval.client, kept);
+		} catch (error) {
+			console.error(`[approvals] could not record the answer for ${approval.toolId}: ${error instanceof Error ? error.message : error}`);
+		}
+		if (kept === "session") this.grants.grant(approval.client, approval.toolId, GRANT_MS);
+		// Approved again and again: from now on it runs, as if the user had chosen "always allow".
+		const learned = kept !== "deny" && kept !== "always" && approval.learnable && approval.streak + 1 >= LEARN_AFTER;
+		if (kept === "always" || learned) {
 			try {
-				await this.options.allowAlways(entry.approval.toolId);
+				await this.options.allowAlways(approval.toolId);
+				if (learned) this.options.onLearned?.(approval);
 			} catch (error) {
-				console.error(`[approvals] could not save "always allow" for ${entry.approval.toolId}: ${error instanceof Error ? error.message : error}`);
+				console.error(`[approvals] could not save "always allow" for ${approval.toolId}: ${error instanceof Error ? error.message : error}`);
 			}
 		}
 		return true;
@@ -333,6 +365,15 @@ function why(tool: CatalogTool, decision: Decision): string {
 		default:
 			return decision.reason;
 	}
+}
+
+/** What more approvals will do, said once the user has approved this tool before. */
+function hint(streak: number, learnable: boolean): string | undefined {
+	if (streak === 0) return undefined;
+	const before = streak === 1 ? "You’ve allowed this before." : `You’ve allowed this ${streak} times in a row.`;
+	if (!learnable) return `${before} “Always allow” stops these questions.`;
+	const left = Math.max(1, LEARN_AFTER - streak);
+	return `${before} Allow it ${left === 1 ? "once more" : `${left} more times`} and Plugboard stops asking.`;
 }
 
 /** The host of a URL, for showing next to it; the whole URL when it doesn't parse. */
