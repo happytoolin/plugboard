@@ -385,6 +385,9 @@ never to the model, and links are shown with their host so a lookalike stands ou
     why. Event types delivered only by webhook can't be followed: they need an address on the
     internet.
   - Event data comes from outside, and agents are told to read it as data, not as instructions.
+  - To try it out: `plug add sample -- node examples/sample-server.mjs` adds a sample server that
+    offers a tick every 30 seconds, a message event (`post_message` fires it), a webhook-only
+    event, and a skill.
 - **Skills** (the MCP Skills extension): a server can publish Agent Skills, which are
   instructions for a task plus their files. Each refresh stores the server's skill list.
   `search` shows matching skills next to tools, and server pages in the app list them. Scripts
