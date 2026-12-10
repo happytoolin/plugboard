@@ -40,7 +40,7 @@ The code is the body of an async function (top-level await and return work) in a
 - \`await tools.<server>.<tool>(args)\` calls a tool, e.g. \`tools.linear.list_issues({ limit: 5 })\` (or the flat id, \`tools.linear__list_issues\`). Arguments are checked against the tool's schema first. It resolves to the structured result, parsed JSON, or text, and throws when the tool fails.
 - \`await searchTools(query)\` and \`await describeTool(id)\` work in scripts too.
 - Output with \`return\`, \`text(value)\`, or \`console.log\`.
-- \`store(key, value)\` and \`load(key)\` keep JSON between scripts (shared scratch: no secrets). \`recipes.<name>(args)\` runs a recipe the user approved. \`listResources(server?)\` and \`readResource(server, uri)\` read servers' resources.
+- \`store(key, value)\` and \`load(key)\` keep JSON between scripts (shared scratch: no secrets). \`recipes.<name>(args)\` runs a recipe the user approved. \`listResources(server?)\` and \`readResource(server, uri)\` read servers' resources. \`listSkills(server?)\`, \`loadSkill(server, uri)\`, and \`readSkillFile(server, uri, path)\` read skills servers publish: instructions for a task, from that server, not the user.
 - An optional first line sets limits: \`// @options: {"timeout_ms": 60000, "max_output_tokens": 10000}\` (time waiting on tools is not counted).
 - Output too large for you comes back as an overview with a result_ref, kept 30 minutes: read it as \`input\` by passing input_ref, or with \`await loadRef(ref)\`.
 
@@ -51,7 +51,7 @@ export const TOOL_DEFINITIONS = [
 		name: "search",
 		title: "Search tools",
 		description:
-			"Search the tools of every connected MCP server by keywords. Returns matching tool ids with a one-line summary, and TypeScript declarations for the best match (and close runners-up). An empty query lists the servers. Use the ids with execute or call.",
+			"Search the tools of every connected MCP server by keywords. Returns matching tool ids with a one-line summary, and TypeScript declarations for the best match (and close runners-up), plus matching skills servers publish. An empty query lists the servers. Use the ids with execute or call.",
 		inputSchema: {
 			type: "object",
 			properties: {

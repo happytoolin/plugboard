@@ -40,6 +40,17 @@ export {
 	type TaskStatus,
 } from "./protocol/modern.ts";
 export {
+	isSkillEntry,
+	type ListSkillsResult,
+	SKILL_MAX_BYTES,
+	SKILL_MAX_FILES,
+	type SkillEntry,
+	skillEntryProblem,
+	type SkillFile,
+	SKILLS_EXTENSION,
+	skillRoot,
+} from "./protocol/skills.ts";
+export {
 	type AudioContent,
 	type BlobResourceContents,
 	type CallToolResult,

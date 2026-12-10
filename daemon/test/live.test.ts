@@ -288,6 +288,28 @@ return { uris: resources.map((r) => r.server + " " + r.uri), templates: template
 	});
 });
 
+describe("skills", () => {
+	it("lists a server's skills, finds them in search, and loads one with its files from a script", async () => {
+		const listed = await api<{ server: string; uri: string; verified: boolean; files: number }[]>("/api/skills");
+		expect(listed).toMatchObject([{ server: "new", uri: "skill://note-taking/SKILL.md", verified: true, files: 2 }]);
+		const client = await agent();
+		const found = await client.callTool("search", { query: "write notes" });
+		expect(text(found)).toContain("new skill://note-taking/SKILL.md");
+		const result = await client.callTool("execute", {
+			code: `const skill = await loadSkill("new", "skill://note-taking/SKILL.md");
+const style = await readSkillFile("new", skill.uri, "references/STYLE.md");
+return { name: skill.name, files: skill.files, note: skill.note, style, all: (await listSkills()).map((s) => s.server + " " + s.name) };`,
+		});
+		expect(result.isError).toBeUndefined();
+		const value = JSON.parse(text(result).split("\n\n").slice(1).join("\n\n")) as { name: string; files: string[]; note: string; style: string; all: string[] };
+		expect(value).toMatchObject({ name: "note-taking", files: ["references/"], style: "Short lines. No jargon.\n", all: ["new note-taking"] });
+		expect(value.note).toContain("“new”");
+		const elsewhere = await client.callTool("execute", { code: `return await loadSkill("old", "skill://note-taking/SKILL.md");` });
+		expect(elsewhere.isError).toBe(true);
+		await client.close();
+	});
+});
+
 describe("prompts", () => {
 	it("offers the servers' prompts as Plugboard's, and fetches them", async () => {
 		const client = await agent();

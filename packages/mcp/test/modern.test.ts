@@ -19,6 +19,11 @@ import {
 	META_KEYS,
 	MODERN_PROTOCOL_VERSION,
 	paramHeaders,
+	SKILL_MAX_BYTES,
+	type SkillEntry,
+	skillEntryProblem,
+	type SkillFile,
+	SKILLS_EXTENSION,
 	StdioTransport,
 	StreamableHttpTransport,
 	standardHeaders,
@@ -926,5 +931,51 @@ describe("hardening (Plugboard fork)", () => {
 		await client.connect(pair.client);
 		expect((await client.callTool("x", {})).content).toEqual([{ type: "text", text: "answered" }]);
 		await client.close();
+	});
+});
+
+describe("Skills extension", () => {
+	const sha = (c: string) => `sha256:${c.repeat(64)}`;
+	const entry = (name: string, files: unknown = [{ uri: `skill://${name}/SKILL.md`, digest: sha("a"), size: 10 }]) => ({
+		uri: `skill://${name}/SKILL.md`,
+		frontmatter: { name, description: `${name} things` },
+		resources: files,
+	});
+
+	it("declares client extensions, reads the server's, and lists, gets, and reads directories", async () => {
+		const { client: transport, seen } = await memoryServer({
+			"server/discover": () => ({ ...DISCOVER, capabilities: { resources: {}, extensions: { [SKILLS_EXTENSION]: { directoryRead: true } } } }),
+			"skills/list": (request) =>
+				(request.params as { cursor?: string }).cursor === "2"
+					? { resultType: "complete", skills: [entry("pdf", "dynamic")] }
+					: { resultType: "complete", skills: [entry("git"), { uri: "skill://bad/SKILL.md", frontmatter: { name: "bad" }, resources: [] }, entry("odd", "maybe")], nextCursor: "2" },
+			"skills/get": (request) => ({ resultType: "complete", skill: entry(String((request.params as { uri: string }).uri).split("/")[2] ?? "") }),
+			"resources/directory/read": (request) =>
+				(request.params as { cursor?: string }).cursor
+					? { resultType: "complete", resources: [{ uri: "skill://pdf/templates/b.md", name: "b.md" }] }
+					: { resultType: "complete", resources: [{ uri: "skill://pdf/templates/a.md" }], nextCursor: "x" },
+		});
+		const warnings: string[] = [];
+		const client = new McpClient({ name: "c", version: "1", negotiation: "auto", extensions: { [SKILLS_EXTENSION]: {} }, onWarning: (w) => warnings.push(w) });
+		await client.connect(transport);
+		expect(meta(seen[0] as JsonRpcMessage)?.[META_KEYS.clientCapabilities]).toEqual({ extensions: { [SKILLS_EXTENSION]: {} } });
+		expect(client.serverExtension(SKILLS_EXTENSION)).toEqual({ directoryRead: true });
+		expect(client.serverExtension("io.modelcontextprotocol/events")).toBeUndefined();
+		expect((await client.listSkills()).map((s) => s.uri)).toEqual(["skill://git/SKILL.md", "skill://pdf/SKILL.md"]);
+		expect(warnings).toHaveLength(2);
+		expect((await client.getSkill("skill://git/SKILL.md")).frontmatter.name).toBe("git");
+		expect((await client.readDirectory("skill://pdf/templates")).map((r) => r.name)).toEqual(["skill://pdf/templates/a.md", "b.md"]);
+		await client.close();
+	});
+
+	it("says why an entry can't be loaded", () => {
+		const ok = entry("git") as SkillEntry;
+		expect(skillEntryProblem(ok)).toBeUndefined();
+		expect(skillEntryProblem({ ...ok, frontmatter: { name: "other", description: "" } })).toContain("its name is “other”");
+		expect(skillEntryProblem({ ...ok, uri: "skill://git/README.md" })).toContain("SKILL.md");
+		expect(skillEntryProblem({ ...ok, resources: [{ uri: "skill://gitx/SKILL.md", digest: sha("a"), size: 1 }] })).toContain("outside");
+		expect(skillEntryProblem({ ...ok, resources: [{ uri: "skill://git/a.md", digest: sha("a"), size: 1 }] })).toContain("leaves out SKILL.md");
+		expect(skillEntryProblem({ ...ok, resources: [...(ok.resources as SkillFile[]), { uri: "skill://git/big", digest: sha("b"), size: SKILL_MAX_BYTES }] })).toContain("16 MiB");
+		expect(skillEntryProblem({ ...ok, resources: "dynamic" })).toBeUndefined();
 	});
 });

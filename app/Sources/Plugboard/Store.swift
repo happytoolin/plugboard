@@ -220,6 +220,8 @@ final class Store {
 	private(set) var tools: [String: [ToolInfo]] = [:]
 	/// Each server's safety review, loaded with its tools.
 	private(set) var reviews: [String: ServerReview] = [:]
+	/// Skills each server publishes, from its last refresh.
+	private(set) var skills: [String: [SkillInfo]] = [:]
 	/// The policy for tools no rule names: auto, allow, ask, or deny.
 	private(set) var policyDefault = "auto"
 	/// Whether agents may change Plugboard's settings: open, ask, or locked. Set only here, in the app.
@@ -589,6 +591,13 @@ final class Store {
 			Log.daemon.error("Tools of \(server, privacy: .public) failed: \(describe(error), privacy: .public)")
 			toolsError[server] = describe(error)
 			return
+		}
+		do {
+			// Read one by one: one odd entry mustn't hide the others.
+			skills[server] = (try await client.get("api/skills", query: query) as Lossy<SkillInfo>).items
+		} catch {
+			// Extra too, and an older daemon has no skills.
+			Log.daemon.error("Skills of \(server, privacy: .public) failed: \(describe(error), privacy: .public)")
 		}
 		do {
 			reviews[server] = try await client.get("api/review", query: query) as ServerReview

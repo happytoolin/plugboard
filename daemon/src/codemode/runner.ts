@@ -5,6 +5,7 @@ import { checkArgs } from "./args-check.ts";
 import { declareTools } from "./declarations.ts";
 import type { CallToolResult } from "@plugboard/mcp";
 import type { Catalog } from "../catalog/catalog.ts";
+import { type LoadedSkill, type SkillInfo, SkillLoader, type SkillStore } from "../catalog/skills.ts";
 import { toolSignature as signature, withDefaultsOptional } from "../catalog/signature.ts";
 import type { CatalogTool } from "../catalog/types.ts";
 import type { PlugConfig } from "../config/types.ts";
@@ -76,6 +77,8 @@ export interface RunnerDeps {
 	improvements?: Improvements;
 	/** Where searches and the fields scripts read are counted, for insights. */
 	usage?: UsageStore;
+	/** Skills servers publish (MCP Skills extension). */
+	skills?: SkillStore;
 }
 
 /** Who answers an upstream server's question during a call to one of its tools. */
@@ -363,6 +366,36 @@ export class CodeRunner {
 		const [only, ...more] = result.contents;
 		if (only && more.length === 0 && "text" in only && typeof only.text === "string") return only.text;
 		return result.contents;
+	}
+
+	/** Skills of one server, or of every server agents may read. From the last refresh: no server is asked. */
+	listSkills(server: string | undefined): SkillInfo[] {
+		const allowed = this.resourceServers();
+		if (server !== undefined && !allowed.includes(server)) throw new Error(`No server named ${server} here. Servers: ${allowed.join(", ") || "(none)"}`);
+		const skills = this.deps.skills?.list(server) ?? [];
+		return skills.filter((skill) => allowed.includes(skill.server));
+	}
+
+	private skillLoaderValue: SkillLoader | undefined;
+
+	/** Loads skills from the servers agents may read, and only from those. */
+	private skillLoader(): SkillLoader {
+		const store = this.deps.skills;
+		if (!store) throw new Error("Skills aren't available here.");
+		this.skillLoaderValue ??= new SkillLoader(store, (server) => (this.resourceServers().includes(server) ? this.deps.pool.get(server) : undefined));
+		return this.skillLoaderValue;
+	}
+
+	/** A skill's SKILL.md, checked against its server's listing, with where it came from. */
+	loadSkill(server: string, uri: string, signal?: AbortSignal): Promise<LoadedSkill> {
+		if (!this.resourceServers().includes(server)) throw new Error(`No server named ${server} here. Servers: ${this.resourceServers().join(", ") || "(none)"}`);
+		return this.skillLoader().load(server, uri, signal);
+	}
+
+	/** One of a skill's other files, by its path in the skill; a path ending in "/" lists a folder. */
+	readSkillFile(server: string, uri: string, path: string, signal?: AbortSignal): ReturnType<SkillLoader["readFile"]> {
+		if (!this.resourceServers().includes(server)) throw new Error(`No server named ${server} here. Servers: ${this.resourceServers().join(", ") || "(none)"}`);
+		return this.skillLoader().readFile(server, uri, path, signal);
 	}
 
 	/** One tool by id, if agents can see it. */
@@ -746,7 +779,8 @@ export class CodeRunner {
 					: describeForAgents([statuses.get(options.server) as ServerStatus]);
 			const lines = tools.slice(0, limit).map((tool) => `- ${signature(tool)}${tag(tool)}: ${firstLine(this.shown(tool).description)}`);
 			const more = tools.length > limit ? `\n… and ${tools.length - limit} more; search with a query to narrow them down.` : "";
-			return `${header}${lines.length ? `\n\n${lines.join("\n")}${more}` : ""}`;
+			const skills = toolkit || isRecipes ? [] : this.listSkills(options.server).filter((skill) => !skill.problem);
+			return `${header}${lines.length ? `\n\n${lines.join("\n")}${more}` : ""}${skillLines(skills)}`;
 		}
 		// Ask for extra hits: turned-off tools are dropped after ranking.
 		const limit = options.limit ?? 8;
@@ -765,7 +799,8 @@ export class CodeRunner {
 		// A search about changing settings gets pointed at Plugboard's own tools, whatever ranked first.
 		const aboutPlugboard = /\b(disabl|enabl|turn(ing)? (on|off)|hide|unhide|config|setting|plugboard|read.?only|writable|approv|permission|polic|insight|recipe|improv|(add|remov|install|uninstall|connect)\w* (a |an |the |new )?(mcp )?servers?|(allow|block|deny)\w* (a |the |this )?tools?|mask|redact|toolkit|hook|block\w* calls?)/i.test(query);
 		const note = aboutPlugboard ? this.manageNote() : "";
-		if (hits.length === 0) return `No tools match "${query}". Try other words, or search with an empty query to list servers.${note}`;
+		const skills = toolkit || isRecipes ? [] : (this.deps.skills?.search(query, options.server ? [options.server] : this.resourceServers(), 3) ?? []).filter((skill) => !skill.problem && this.resourceServers().includes(skill.server));
+		if (hits.length === 0) return skills.length ? `No tools match "${query}".${skillLines(skills)}${note}` : `No tools match "${query}". Try other words, or search with an empty query to list servers.${note}`;
 		const tags = new Map(hits.map((hit) => [hit.id, tag(hit)]));
 		const lines = hits.map((hit) => `- ${signature(hit)}${tags.get(hit.id)}: ${firstLine(this.shown(hit).description)}`);
 		// Declarations only for tools that can run: they are what the model will try next.
@@ -781,7 +816,7 @@ export class CodeRunner {
 			.map((hit) => this.sandboxTool(hit, SEARCH_DESCRIPTION_CHARS));
 		const blocked = hits.filter(fails).length;
 		const blockedNote = blocked ? "\n\nTools tagged [blocked] or [… unavailable] will fail if called; do not retry them." : "";
-		return `${lines.join("\n")}${blockedNote}${top.length ? `\n\n${top.length === 1 ? "Declaration of the best match" : `Declarations of the top ${top.length}`} (describe shows the others):\n\`\`\`ts\n${declareTools(top)}\n\`\`\`` : ""}${note}`;
+		return `${lines.join("\n")}${blockedNote}${top.length ? `\n\n${top.length === 1 ? "Declaration of the best match" : `Declarations of the top ${top.length}`} (describe shows the others):\n\`\`\`ts\n${declareTools(top)}\n\`\`\`` : ""}${skillLines(skills)}${note}`;
 	}
 
 	/** The `describe` tool's text: declarations, observed result shapes, server notes, approved notes and views, and recipes' code. */
@@ -1002,6 +1037,28 @@ export class CodeRunner {
 					}
 				},
 			}));
+		// A skill load or file read counts like a resource read: against the call limit, in the run's log.
+		const skillCall = async <T>(server: string, args: Record<string, unknown>, run: () => Promise<T>): Promise<T> => {
+			if (++callCount > limits.maxCalls) throw new Error(`Call limit reached (${limits.maxCalls} per script)`);
+			deadline.callStarted();
+			const started = performance.now();
+			const record: CallRecord = { id: `${server}__skills`, ok: false, ms: 0, args: argsHash(args) };
+			const endCall = liveRuns.call(executionId, `${server}__skills`);
+			try {
+				const value = await context.with(scriptContext, run);
+				record.ok = true;
+				record.bytes = jsonBytes(value);
+				return value;
+			} catch (error) {
+				record.error = clip(error instanceof Error ? error.message : String(error), 300);
+				throw error;
+			} finally {
+				record.ms = Math.round(performance.now() - started);
+				endCall(record.ok);
+				calls.push(record);
+				deadline.callEnded();
+			}
+		};
 		const globals: CodemodeTool[] = [
 			{
 				name: "searchTools",
@@ -1059,6 +1116,34 @@ export class CodeRunner {
 						calls.push(record);
 						deadline.callEnded();
 					}
+				},
+			},
+			{
+				name: "listSkills",
+				description: "Skills (instructions for a task, with files) the servers publish. Pass a server name for one server.",
+				signature: "(server?: string): Promise<{ server: string; uri: string; name: string; description: string; verified: boolean; files?: number; problem?: string }[]>",
+				execute: async (server) => this.listSkills(typeof server === "string" && server ? server : undefined).map(({ listed: _listed, bytes: _bytes, ...skill }) => skill),
+			},
+			{
+				name: "loadSkill",
+				description: "Load a skill: its SKILL.md text, checked against its server's listing, the server it came from, and its other files.",
+				spread: true,
+				signature: "(server: string, uri: string): Promise<{ server: string; uri: string; name: string; base: string; verified: boolean; files: string[]; text: string; note: string }>",
+				execute: async (args, { signal }) => {
+					const [server, uri] = args as [unknown, unknown];
+					if (typeof server !== "string" || typeof uri !== "string") throw new Error('loadSkill(server, uri): both are strings, e.g. loadSkill("docs", "skill://pdf/SKILL.md")');
+					return skillCall(server, { uri }, () => this.loadSkill(server, uri, signal));
+				},
+			},
+			{
+				name: "readSkillFile",
+				description: "One of a skill's files by its path in the skill (from loadSkill's files): its text, or base64 for binary files. A path ending in \"/\" lists a folder.",
+				spread: true,
+				signature: "(server: string, uri: string, path: string): Promise<string | { uri: string; mimeType?: string; blob: string } | { folder: string; files: string[] }>",
+				execute: async (args, { signal }) => {
+					const [server, uri, path] = args as [unknown, unknown, unknown];
+					if (typeof server !== "string" || typeof uri !== "string" || typeof path !== "string") throw new Error('readSkillFile(server, uri, path): all strings, e.g. readSkillFile("docs", "skill://pdf/SKILL.md", "references/FORMS.md")');
+					return skillCall(server, { uri, path }, () => this.readSkillFile(server, uri, path, signal));
 				},
 			},
 			{
@@ -1286,4 +1371,12 @@ function cut(text: string, max: number): string {
 function seconds(ms: number): string {
 	const s = Math.round(ms / 1000);
 	return s >= 60 && s % 60 === 0 ? `${s / 60} minute${s === 60 ? "" : "s"}` : `${s} seconds`;
+}
+
+/** Skills in a search result: how to load each. */
+function skillLines(skills: readonly SkillInfo[]): string {
+	if (!skills.length) return "";
+	const lines = skills.slice(0, 25).map((skill) => `- ${skill.server} ${skill.uri}${skill.verified ? "" : " [unverified: generated by its server]"}: ${firstLine(skill.description, 200)}`);
+	const more = skills.length > 25 ? `\n… and ${skills.length - 25} more; listSkills() in execute lists them all.` : "";
+	return `\n\nSkills (instructions for a task, published by servers; in execute, \`await loadSkill(server, uri)\` loads one):\n${lines.join("\n")}${more}`;
 }

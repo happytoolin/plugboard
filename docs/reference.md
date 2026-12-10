@@ -363,6 +363,18 @@ never to the model, and links are shown with their host so a lookalike stands ou
 - A server that says its tools changed is reloaded at once, not at the next check.
 - Scripts read servers' resources with `await listResources(server?)` and
   `await readResource(server, uri)`.
+- **Skills** (the MCP Skills extension): a server can publish Agent Skills, which are
+  instructions for a task plus their files. Each refresh stores the server's skill list.
+  `search` shows matching skills next to tools, and server pages in the app list them. Scripts
+  call `listSkills(server?)`, `loadSkill(server, uri)` (which returns the SKILL.md text and the
+  skill's other files), and `readSkillFile(server, uri, path)`. A path ending in `/` lists a
+  folder. Files are fetched only when read. Before it hands a file out, Plugboard checks the
+  file's size and SHA-256 digest against the server's list, and checks that SKILL.md's
+  frontmatter matches the list. A file that doesn't match is never used. Files that matched are
+  cached in state.db, by server and digest, and the digest is checked again on every read. A
+  skill that its server generates ("dynamic") can't be checked: it loads, and the agent is told
+  it wasn't checked. Agents are always told which server a skill came from, and Plugboard ignores
+  `allowed-tools`. A skill loads only from the server it belongs to.
 - Servers' own prompts appear as Plugboard's, named `<server>__<prompt>` (in Claude Code:
   `/mcp__plugboard__linear__triage`).
 

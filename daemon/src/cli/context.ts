@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { Catalog } from "../catalog/catalog.ts";
+import { SkillStore } from "../catalog/skills.ts";
 import { ExecutionLog } from "../codemode/log.ts";
 import { CodeRunner } from "../codemode/runner.ts";
 import { ShapeStore } from "../codemode/shape.ts";
@@ -23,6 +24,7 @@ export class Context {
 	private loading: Promise<LoadedConfig> | undefined;
 	private dbValue: Database | undefined;
 	private catalogValue: Catalog | undefined;
+	private skillsValue: SkillStore | undefined;
 	private eraCacheValue: EraCache | undefined;
 	private poolValue: UpstreamPool | undefined;
 	private poolPromise: Promise<UpstreamPool> | undefined;
@@ -81,6 +83,7 @@ export class Context {
 		this.poolValue?.update(loaded.config);
 		// "plugboard" holds Plugboard's own tools and "recipes" the approved recipes, not configured servers (both names are reserved).
 		for (const { server } of this.catalog.servers()) if (server !== "plugboard" && server !== RECIPES_SERVER && !loaded.config.servers[server]) this.catalog.removeServer(server);
+		for (const server of this.skills.servers().keys()) if (!loaded.config.servers[server]) this.skills.remove(server);
 	}
 
 	get db(): Database {
@@ -91,6 +94,12 @@ export class Context {
 	get catalog(): Catalog {
 		this.catalogValue ??= new Catalog(this.db);
 		return this.catalogValue;
+	}
+
+	/** Skills servers publish (MCP Skills extension), and the files agents read from them. */
+	get skills(): SkillStore {
+		this.skillsValue ??= new SkillStore(this.db);
+		return this.skillsValue;
 	}
 
 	get eraCache(): EraCache {
@@ -127,6 +136,7 @@ export class Context {
 	runner(interactive = false, approver?: Approver, builtin?: import("../manage/builtin.ts").Builtin): Promise<CodeRunner> {
 		this.runnerPromise ??= this.pool().then((pool) => new CodeRunner({
 			catalog: this.catalog,
+			skills: this.skills,
 			pool,
 			config: () => this.currentConfig(),
 			log: this.log,

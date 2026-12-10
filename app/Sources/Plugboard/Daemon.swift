@@ -468,6 +468,22 @@ struct ApprovalList: Decodable, Sendable {
 	}
 }
 
+/// A skill a server publishes (MCP Skills extension): instructions for a task, with files, that agents load.
+struct SkillInfo: Decodable, Identifiable, Hashable, Sendable {
+	let server: String
+	let uri: String
+	let name: String
+	let description: String
+	/// False when the server generates it, so Plugboard can't check its content.
+	let verified: Bool
+	let files: Int?
+	let bytes: Int?
+	/// Why Plugboard won't load it.
+	let problem: String?
+
+	var id: String { "\(server)\u{0}\(uri)" }
+}
+
 /// A tool Plugboard now allows because the user approved it again and again, until they keep or undo it.
 struct LearnedRule: Decodable, Identifiable, Hashable, Sendable {
 	let toolId: String

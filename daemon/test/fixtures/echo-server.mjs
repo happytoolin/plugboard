@@ -9,7 +9,9 @@
 // - slow: in the modern era, runs as a task when the request declares the Tasks extension (two polls
 //   of "working", then the result); otherwise answers at once.
 // - resources (notes://a, notes://b) and a prompt (greet).
+// - modern only: a skill (Skills extension), skill://note-taking/SKILL.md with references/STYLE.md.
 // - hang: never answers. tick: answers after 2.5 s, reporting progress every 400 ms when asked to.
+import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
@@ -41,7 +43,17 @@ if (extras) {
 		{ name: "forever", description: "Reports progress every 300 ms and never answers.", inputSchema: { type: "object" } },
 	);
 }
-const capabilities = extras ? { tools: { listChanged: true }, resources: {}, prompts: {}, ...(era === "modern" ? { extensions: { [TASKS]: {} } } : {}) } : { tools: {} };
+const SKILLS = "io.modelcontextprotocol/skills";
+const SKILL_FILES = {
+	"skill://note-taking/SKILL.md": "---\nname: note-taking\ndescription: Write notes the way this team does\n---\n\nFollow references/STYLE.md.\n",
+	"skill://note-taking/references/STYLE.md": "Short lines. No jargon.\n",
+};
+const SKILL_ENTRY = {
+	uri: "skill://note-taking/SKILL.md",
+	frontmatter: { name: "note-taking", description: "Write notes the way this team does" },
+	resources: Object.entries(SKILL_FILES).map(([uri, text]) => ({ uri, digest: `sha256:${createHash("sha256").update(text).digest("hex")}`, size: Buffer.byteLength(text) })),
+};
+const capabilities = extras ? { tools: { listChanged: true }, resources: {}, prompts: {}, ...(era === "modern" ? { extensions: { [TASKS]: {}, [SKILLS]: {} } } : {}) } : { tools: {} };
 const QUESTION = { message: "Pay $5?", requestedSchema: { type: "object", properties: { ok: { type: "boolean", title: "Pay" } }, required: ["ok"] } };
 const said = (answer) => `answer: ${answer?.action ?? "none"}${answer?.content ? ` ${JSON.stringify(answer.content)}` : ""}`;
 
@@ -148,6 +160,13 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
 		reply({ resources: [{ uri: "notes://a", name: "a", mimeType: "text/plain" }, { uri: "notes://b", name: "b", description: "The second note" }] });
 	} else if (method === "resources/templates/list" && extras) {
 		reply({ resourceTemplates: [{ uriTemplate: "notes://{name}", name: "note" }] });
+	} else if (method === "skills/list" && extras && era === "modern") {
+		reply({ skills: [SKILL_ENTRY] });
+	} else if (method === "skills/get" && extras && era === "modern") {
+		if (params.uri === SKILL_ENTRY.uri) reply({ skill: SKILL_ENTRY });
+		else send({ jsonrpc: "2.0", id, error: { code: -32602, message: "Not a skill" } });
+	} else if (method === "resources/read" && extras && SKILL_FILES[params.uri] !== undefined) {
+		reply({ contents: [{ uri: params.uri, mimeType: "text/markdown", text: SKILL_FILES[params.uri] }] });
 	} else if (method === "resources/read" && extras) {
 		reply({ contents: [{ uri: params.uri, mimeType: "text/plain", text: `contents of ${params.uri}` }] });
 	} else if (method === "prompts/list" && extras) {

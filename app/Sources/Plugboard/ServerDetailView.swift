@@ -109,6 +109,15 @@ struct ServerDetailView: View {
 				}
 			}
 
+			if let skills = store.skills[name], !skills.isEmpty {
+				Section {
+					ForEach(skills) { skill in SkillRow(skill: skill) }
+				} header: {
+					Text("Skills")
+						.help("Instructions for a task, with files, that \(name) publishes. Agents find them with search and load them when they need one; Plugboard checks each file against the server’s list and tells agents where it came from.")
+				}
+			}
+
 			Section {
 				if let error = store.toolsError[name], tools.isEmpty {
 					LoadFailure(title: "Couldn’t load the tools", detail: error) { await store.loadTools(name) }
@@ -228,6 +237,38 @@ struct ServerDetailView: View {
 		var n = 2
 		while store.servers.contains(where: { $0.name == "\(base)-\(n)" }) { n += 1 }
 		return "\(base)-\(n)"
+	}
+}
+
+/// A skill: its name and what it's for, and whether Plugboard can check it or won't load it.
+private struct SkillRow: View {
+	let skill: SkillInfo
+
+	var body: some View {
+		LabeledContent {
+			if skill.problem != nil {
+				Text("Won’t Load").foregroundStyle(.orange)
+			} else if !skill.verified {
+				Text("Unchecked").foregroundStyle(.secondary).help("\(skill.server) generates this skill, so Plugboard can’t check its files against a list. Agents are told so when they load it.")
+			} else if let files = skill.files {
+				Text(plural(files, "file")).foregroundStyle(.secondary)
+			}
+		} label: {
+			VStack(alignment: .leading, spacing: 2) {
+				Text(skill.name)
+				Text(skill.problem.map { "Plugboard won’t load it: \($0)." } ?? skill.description)
+					.font(.caption)
+					.foregroundStyle(.secondary)
+					.lineLimit(3)
+			}
+		}
+		.help(skill.uri)
+		.contextMenu {
+			Button("Copy URI") {
+				NSPasteboard.general.clearContents()
+				NSPasteboard.general.setString(skill.uri, forType: .string)
+			}
+		}
 	}
 }
 

@@ -51,6 +51,7 @@ import { ApiError, errorResponse, jsonBody, query, Router } from "./router.ts";
  *   /api/questions/   answers to upstream servers' questions (MCP elicitation)  bearer token
  *   /api/learned/     keep or undo a tool Plugboard learned to allow          bearer token
  *   /api/grants       stop an "allow for 8 hours" grant                       bearer token
+ *   /api/skills       skills servers publish (MCP Skills extension)           bearer token
  *   /api/review       a safety review of one server's tools             bearer token
  *   /api/insights     what keeps failing, repeating, or returning too much  bearer token
  *   /api/lock         whether agents may change settings (only the app sets it)  bearer token
@@ -354,6 +355,12 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 			const answered = approvals.answerQuestion(params.id as string, { action: body.action, ...(body.content ? { content: body.content as Record<string, string> } : {}) });
 			if (!answered) throw ApiError.notFound("That question is no longer waiting: it was answered, timed out, or cancelled.");
 			return { ok: true };
+		})
+		// Skills servers publish (MCP Skills extension), from the last refresh; one server's with ?server=.
+		.get("/api/skills", ({ url }) => {
+			const server = url.searchParams.get("server") ?? undefined;
+			if (server !== undefined) knownServer(server);
+			return ctx.skills.list(server);
 		})
 		.get("/api/review", ({ url }) => {
 			const name = query(url, "server", "<name>");

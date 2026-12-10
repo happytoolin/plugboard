@@ -58,6 +58,7 @@ import {
 	type Tool,
 	type ToolAnnotations,
 } from "./protocol/types.ts";
+import { isSkillEntry, type ListSkillsResult, type SkillEntry } from "./protocol/skills.ts";
 import { McpMessageTooLargeError, type McpTransport } from "./transports/transport.ts";
 import { McpHttpError } from "./transports/streamable-http.ts";
 
@@ -79,6 +80,9 @@ const REPEATABLE_METHODS: ReadonlySet<string> = new Set([
 	"resources/read",
 	"completion/complete",
 	"tasks/get",
+	"skills/list",
+	"skills/get",
+	"resources/directory/read",
 ]);
 
 /** The longest `Retry-After` waited out before trying a request again; longer ones go to the caller. */
@@ -129,6 +133,11 @@ export interface McpClientOptions extends Implementation {
 	 * answer a slow `tools/call` with a task. `callTool` follows the task to its result either way.
 	 */
 	tasks?: boolean;
+	/**
+	 * Extensions this client supports, by identifier, with their settings: declared in the client's
+	 * capabilities (SEP-2133). Plugboard fork addition.
+	 */
+	extensions?: Record<string, Record<string, unknown>>;
 }
 
 export interface McpRequestOptions {
@@ -395,6 +404,15 @@ export class McpClient {
 
 	get serverInfo(): Implementation | undefined {
 		return this.serverInfoValue;
+	}
+
+	/**
+	 * The settings the server declared for an extension (`{}` when it declared none), or undefined
+	 * when it doesn't support it. Plugboard fork addition.
+	 */
+	serverExtension(id: string): Record<string, unknown> | undefined {
+		const settings = this.serverCapabilitiesValue?.extensions?.[id];
+		return isObject(settings) ? settings : undefined;
 	}
 
 	get serverCapabilities(): ServerCapabilities | undefined {
@@ -730,6 +748,44 @@ export class McpClient {
 		return validateGetPromptResult(await this.requestWithInput("prompts/get", params, options));
 	}
 
+	/** Every skill the server lists (Skills extension). Entries of the wrong shape are left out, with a warning. */
+	async listSkills(options: McpRequestOptions = {}): Promise<SkillEntry[]> {
+		return (await this.listAll("skills/list", "skills", isSkillEntry, options)) as unknown as SkillEntry[];
+	}
+
+	/** One page of skills, starting at `cursor`. */
+	async listSkillsPage(cursor?: string, options: McpRequestOptions = {}): Promise<ListSkillsResult> {
+		const page = await this.listPage("skills/list", "skills", isSkillEntry, cursor, options);
+		return { skills: page.items as unknown as SkillEntry[], ...pageCursor(page) };
+	}
+
+	/** One skill's entry by its `SKILL.md` URI, listed or not (Skills extension). */
+	async getSkill(uri: string, options: McpRequestOptions = {}): Promise<SkillEntry> {
+		const result = await this.requestWithInput("skills/get", { uri }, options);
+		if (!isObject(result) || !isSkillEntry(result.skill)) throw invalid("Invalid MCP skills/get result");
+		return result.skill;
+	}
+
+	/**
+	 * The direct children of a directory resource (`resources/directory/read`), every page. Only for
+	 * servers that declare `directoryRead` in the Skills extension.
+	 */
+	async readDirectory(uri: string, options: McpRequestOptions = {}): Promise<Resource[]> {
+		const items: Resource[] = [];
+		const cursors = new Set<string>();
+		let cursor: string | undefined;
+		for (let pageNumber = 0; pageNumber < MAX_LIST_PAGES; pageNumber++) {
+			const result = await this.requestWithInput("resources/directory/read", { uri, ...(cursor === undefined ? {} : { cursor }) }, options);
+			const page = validateListPage("resources/directory/read", "resources", result, isResource);
+			items.push(...page.items.map(toResource));
+			if (page.nextCursor === undefined) return items;
+			if (cursors.has(page.nextCursor)) throw new Error(`MCP resources/directory/read returned duplicate cursor: ${page.nextCursor}`);
+			cursors.add(page.nextCursor);
+			cursor = page.nextCursor;
+		}
+		throw new Error(`MCP resources/directory/read exceeded ${MAX_LIST_PAGES} pages`);
+	}
+
 	private async listPage(
 		method: string,
 		key: string,
@@ -740,13 +796,19 @@ export class McpClient {
 		const result = await this.request(method, cursor === undefined ? undefined : { cursor }, options);
 		if (cursor === undefined) this.recordCacheHints(method, result);
 		// One malformed tool must not hide the server's other tools.
+		// One malformed skill must not hide the others either.
 		const skip =
 			method === "tools/list"
 				? (item: unknown) => {
 						const name = isObject(item) && typeof item.name === "string" ? item.name : "(no name)";
 						this.options.onWarning?.(`Ignoring MCP tool ${name}: it needs a string name and an object inputSchema`);
 					}
-				: undefined;
+				: method === "skills/list"
+					? (item: unknown) => {
+							const uri = isObject(item) && typeof item.uri === "string" ? item.uri : "(no uri)";
+							this.options.onWarning?.(`Ignoring MCP skill ${uri}: it needs a uri, a frontmatter with name and description, and resources (a file list or "dynamic")`);
+						}
+					: undefined;
 		return validateListPage(method, key, result, isItem, skip);
 	}
 
@@ -942,6 +1004,7 @@ export class McpClient {
 			capabilities.elicitation = Object.fromEntries(modes.map((mode) => [mode, {}]));
 		}
 		if (this.options.tasks) capabilities.extensions = { ...capabilities.extensions, [TASKS_EXTENSION]: {} };
+		if (this.options.extensions) capabilities.extensions = { ...capabilities.extensions, ...this.options.extensions };
 		return capabilities;
 	}
 

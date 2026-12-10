@@ -18,6 +18,8 @@ import {
 	type ReadResourceResult,
 	type Resource,
 	type ResourceTemplate,
+	type SkillEntry,
+	SKILLS_EXTENSION,
 	StdioTransport,
 	StreamableHttpTransport,
 	type Task,
@@ -376,6 +378,34 @@ export class UpstreamConnection {
 		});
 	}
 
+	/**
+	 * The skills the server lists (Skills extension), or undefined when it doesn't declare the
+	 * extension. `directoryRead`: it can list a directory's children.
+	 */
+	async listSkills(): Promise<{ skills: SkillEntry[]; directoryRead: boolean } | undefined> {
+		return this.traced("skills/list", async (client) => {
+			const settings = client.serverExtension(SKILLS_EXTENSION);
+			if (!settings) return undefined;
+			return { skills: await client.listSkills({ meta: injectContext() }), directoryRead: settings.directoryRead === true };
+		});
+	}
+
+	/** One skill's entry by its SKILL.md URI, listed or not. */
+	async getSkill(uri: string, options: { signal?: AbortSignal } = {}): Promise<SkillEntry> {
+		return this.traced("skills/get", (client) => {
+			if (!client.serverExtension(SKILLS_EXTENSION)) throw new Error(`${this.name} serves no skills.`);
+			return client.getSkill(uri, { ...(options.signal ? { signal: options.signal } : {}), meta: injectContext() });
+		});
+	}
+
+	/** A directory's children (`resources/directory/read`), for servers that declare `directoryRead`. */
+	async readDirectory(uri: string, options: { signal?: AbortSignal } = {}): Promise<Resource[]> {
+		return this.traced("resources/directory/read", (client) => {
+			if (client.serverExtension(SKILLS_EXTENSION)?.directoryRead !== true) throw new Error(`${this.name} can't list directories.`);
+			return client.readDirectory(uri, { ...(options.signal ? { signal: options.signal } : {}), meta: injectContext() });
+		});
+	}
+
 	/** The server's prompts, or none when it offers no prompts. */
 	async listPrompts(): Promise<Prompt[]> {
 		return this.traced("prompts/list", (client) => (client.serverCapabilities?.prompts ? client.listPrompts({ meta: injectContext() }) : Promise.resolve([])));
@@ -632,6 +662,8 @@ export class UpstreamConnection {
 				negotiation: mode,
 				// A slow call may come back as a task; callTool follows it to the result.
 				tasks: true,
+				// Agent Skills served as resources: Plugboard lists them and loads them for agents.
+				extensions: { [SKILLS_EXTENSION]: {} },
 				// Servers may ask the user something mid-call: the calling agent's window, else the broker.
 				...(this.deps.elicit ? { onElicitation: (request: ElicitRequestParams, context: { signal: AbortSignal }) => this.answerQuestion(request, context.signal), elicitationModes: ["form", "url"] as const } : {}),
 				...(this.deps.requestTimeoutMs ? { requestTimeoutMs: this.deps.requestTimeoutMs } : {}),
