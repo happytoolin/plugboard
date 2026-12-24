@@ -14,6 +14,7 @@ import { TASKS as OWN_TASKS, type Task } from "./tasks.ts";
 import { TASKS as POPULAR_TASKS } from "./tasks-popular.ts";
 import { TASKS as USE_TASKS } from "./tasks-use.ts";
 import { TASKS as OPS_TASKS } from "./tasks-ops.ts";
+import { TASKS as SLOW_TASKS } from "./tasks-slow.ts";
 
 const enc = getEncoding("o200k_base");
 const tok = (s: string) => enc.encode(s).length;
@@ -28,10 +29,11 @@ const opts = (name: string) => argv.flatMap((a, i) => (a === `--${name}` ? [argv
 const ROOT = "/tmp/pb-eval";
 // --taskset popular: GitHub and docs servers, in the eval-only Plugboard at /tmp/pb-eval/iso.
 // --taskset use: the same Plugboard, with and without approved improvements (tasks-use.ts).
+// --taskset slow: the same server, with work that takes a minute (tasks-slow.ts).
 // --taskset ops: made-up data that never changes (tasks-ops.ts); setup-ops.ts builds a Plugboard per variant.
 const TASKSET = opt("taskset", "own") as string;
 const POPULAR = TASKSET === "popular" || TASKSET === "use";
-const TASKS = TASKSET === "ops" ? OPS_TASKS : TASKSET === "use" ? USE_TASKS : POPULAR ? POPULAR_TASKS : OWN_TASKS;
+const TASKS = TASKSET === "slow" ? SLOW_TASKS : TASKSET === "ops" ? OPS_TASKS : TASKSET === "use" ? USE_TASKS : POPULAR ? POPULAR_TASKS : OWN_TASKS;
 const PLUG_ENV: Record<string, string> = POPULAR ? { PLUG_HOME: `${ROOT}/iso/home`, PLUG_CONFIG: join(import.meta.dir, "popular.config.jsonc"), PLUG_KEYCHAIN_SERVICE: "dev.plugboard.eval" } : {};
 /** The same servers connected directly, for `native-*` variants (Claude Code's mcp-config form). */
 const NATIVE_CONFIG = opt("native-config", join(import.meta.dir, "popular.native.json")) as string;
@@ -119,6 +121,35 @@ export function mcpServer(src: string, env: Record<string, string> = PLUG_ENV, s
 	return { command: BUN, args: [join(src, "main.ts"), "mcp", ...(standalone ? ["--standalone"] : [])], ...(Object.keys(env).length ? { env } : {}) };
 }
 
+/**
+ * A Claude Code session as someone at a terminal has it: it stays open after an answer while a task runs in the
+ * background, and Claude goes on when the task ends. Ends with the first answer that leaves none running.
+ */
+async function claudeSession(prompt: string, cmd: string[], options: { cwd: string; env?: Record<string, string> }) {
+	const proc = Bun.spawn(cmd, { cwd: options.cwd, env: { ...process.env, CLAUDE_AUTO_BACKGROUND_TASKS: "1", ...options.env }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+	const timer = setTimeout(() => proc.kill(), 300_000);
+	proc.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: prompt }] } })}\n`);
+	proc.stdin.flush();
+	const stderr = new Response(proc.stderr).text();
+	const decoder = new TextDecoder();
+	let stdout = "";
+	let read = 0;
+	let running = 0;
+	for await (const chunk of proc.stdout) {
+		stdout += decoder.decode(chunk, { stream: true });
+		for (let end = stdout.indexOf("\n", read); end >= 0; read = end + 1, end = stdout.indexOf("\n", read)) {
+			const line = stdout.slice(read, end);
+			if (line.includes('"background_tasks_changed"')) running = (JSON.parse(line).tasks ?? []).length;
+			if (line.startsWith('{"type":"result"') || line.includes('"type":"result"')) {
+				// A task that ended just before this answer still gets a turn of its own.
+				if (running === 0) setTimeout(() => running === 0 && proc.stdin.end(), 1_500);
+			}
+		}
+	}
+	clearTimeout(timer);
+	return { code: await proc.exited, stdout, stderr: await stderr };
+}
+
 /** A variant is a daemon source tree, or `native-all` / `native-search` / `native-codemode`: the servers connected directly. */
 const isNative = (src: string) => src.startsWith("native");
 
@@ -129,9 +160,10 @@ export async function runClaude(task: Pick<Task, "prompt">, variant: string, src
 	const native = isNative(src);
 	writeFileSync(config, native ? readFileSync(NATIVE_CONFIG) : JSON.stringify({ mcpServers: { plugboard: server } }));
 	const started = Date.now();
-	const r = await sh(
+	const r = await claudeSession(
+		task.prompt,
 		[
-			"claude", "-p", task.prompt,
+			"claude", "-p", "--input-format", "stream-json",
 			"--output-format", "stream-json", "--verbose",
 			"--strict-mcp-config", "--mcp-config", config,
 			// Claude in Chrome connects on its own, whatever the MCP config says: an eval must not reach the user's browser.
@@ -160,6 +192,8 @@ export async function runClaude(task: Pick<Task, "prompt">, variant: string, src
 	const calls = new Map<string, Call>();
 	const order: Call[] = [];
 	let answer = "";
+	const results: string[] = [];
+	const usages: Record<string, number>[] = [];
 	let fresh = 0, cacheRead = 0, cacheWrite = 0, output = 0, turns = 0, cost = 0;
 	const seenMsg = new Set<string>();
 	for (const e of events) {
@@ -195,15 +229,16 @@ export async function runClaude(task: Pick<Task, "prompt">, variant: string, src
 		}
 		if (e.type === "result") {
 			cost = e.total_cost_usd ?? 0;
-			if (typeof e.result === "string" && e.result) answer = e.result;
-			// The result's usage is the authority when present.
-			if (e.usage) {
-				fresh = e.usage.input_tokens ?? fresh;
-				cacheRead = e.usage.cache_read_input_tokens ?? cacheRead;
-				cacheWrite = e.usage.cache_creation_input_tokens ?? cacheWrite;
-				output = e.usage.output_tokens ?? output;
-			}
+			// One result per answer: a session that went on after a background task has several, each with its own usage.
+			if (typeof e.result === "string" && e.result) results.push(e.result);
+			if (e.usage) usages.push(e.usage);
 		}
+	}
+	if (results.length) answer = results.join("\n\n");
+	if (usages.length) {
+		// The results' usage is the authority when present.
+		const sum = (key: string) => usages.reduce((n, usage) => n + (usage[key] ?? 0), 0);
+		[fresh, cacheRead, cacheWrite, output] = [sum("input_tokens"), sum("cache_read_input_tokens"), sum("cache_creation_input_tokens"), sum("output_tokens")];
 	}
 	return { answer, turns, inputTokens: fresh + cacheRead + cacheWrite, freshInput: fresh + cacheWrite, cacheRead, outputTokens: output, costUsd: cost, wallMs: Date.now() - started, calls: order, ...(r.code !== 0 ? { error: r.stderr.slice(0, 500) } : {}) };
 }
@@ -224,7 +259,8 @@ function piAgentDir(variant: string, src: string, exposure: string, server = mcp
 }
 
 export async function runPi(task: Pick<Task, "prompt">, variant: string, src: string, model: string | undefined, exposure: string, file: string, server?: PlugServer, dirName?: string): Promise<Run> {
-	const dir = piAgentDir(variant, src, exposure, server, dirName);
+	// Per model as well: two models at once would otherwise write each other's server settings.
+	const dir = piAgentDir(variant, src, exposure, server, dirName ?? `pi-${variant}-${exposure}${model ? `-${model.replace(/[^\w.-]+/g, "_")}` : ""}`);
 	const started = Date.now();
 	// No built-in tools: only Plugboard (pi's codemode tool, or the four tools directly).
 	const r = await sh(["pi", "-p", "--mode", "json", "--no-session", "--no-context-files", "--no-skills", "--no-builtin-tools", ...(model ? ["--model", model] : []), task.prompt], { cwd: join(ROOT, "cwd"), env: { PI_CODING_AGENT_DIR: dir, ...(isNative(src) ? tokenEnv() : {}) } });
@@ -290,7 +326,8 @@ function codexServers(src: string, server = mcpServer(src)): string[] {
 					return [name, { url, ...(auth ? { bearer_token_env_var: "GITHUB_TOKEN" } : {}), ...(Object.keys(rest).length ? { http_headers: rest } : {}) }];
 				}),
 			)
-		: { plugboard: server };
+		: // Unattended, Codex refuses tools that may change something. On the made-up data nothing real can change.
+			{ plugboard: { ...server, ...(TASKSET === "ops" || TASKSET === "slow" ? { default_tools_approval_mode: "approve" } : {}) } };
 	return Object.entries(servers).flatMap(([name, server]) => Object.entries(server).flatMap(([key, value]) => ["-c", `mcp_servers.${name.replaceAll("-", "_")}.${key}=${toml(value)}`]));
 }
 
@@ -368,7 +405,7 @@ const parallel = Number(opt("parallel", "4"));
 const only = opt("tasks")?.split(",");
 const variants = (opts("variant").length ? opts("variant") : [`main=${MAIN_SRC}`]).map((v) => v.split("=") as [string, string]);
 const tasks = TASKS.filter((t) => !only || only.includes(t.id));
-const truth: Record<string, unknown> = TASKSET === "ops" ? {} : existsSync(truthFile) && !argv.includes("--refresh") ? JSON.parse(readFileSync(truthFile, "utf8")) : await refreshTruth();
+const truth: Record<string, unknown> = TASKSET === "ops" || TASKSET === "slow" ? {} : existsSync(truthFile) && !argv.includes("--refresh") ? JSON.parse(readFileSync(truthFile, "utf8")) : await refreshTruth();
 
 // Variants interleave (task, rep, then variant), so live data drifting during a batch hits all of them alike.
 const jobs = tasks.flatMap((task) =>

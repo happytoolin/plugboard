@@ -17,7 +17,9 @@ for (const t of TICKETS) db.run("insert into tickets values (?,?,?,?,?)", [t.id,
 db.run("pragma query_only = 1");
 
 const jobs = new Map<string, { table: string; readyAt: number }>();
-const EXPORT_MS: Record<string, number> = { customers: 4_000, orders: 7_000, tickets: 5_000 };
+const EXPORT_MS: Record<string, number> = { customers: 4_000, orders: 7_000, tickets: 5_000, archive: 75_000 };
+/** build_report answers only when the report is there. */
+const REPORT_MS = 40_000;
 const text = (value: unknown) => ({ content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }] });
 const fail = (message: string) => ({ ...text(message), isError: true });
 const object = (properties: object, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
@@ -60,8 +62,8 @@ const TOOLS: { name: string; description: string; inputSchema: object; run: (arg
 	},
 	{
 		name: "start_export",
-		description: "Start exporting a table. Returns a job id at once; the export takes a few seconds. Check it with get_export.",
-		inputSchema: object({ table: { type: "string", enum: ["customers", "orders", "tickets"] } }, ["table"]),
+		description: "Start exporting a table. Returns a job id at once; the export takes a few seconds (archive: over a minute). Check it with get_export.",
+		inputSchema: object({ table: { type: "string", enum: ["customers", "orders", "tickets", "archive"] } }, ["table"]),
 		run: ({ table }) => {
 			const id = `exp_${randomUUID().slice(0, 8)}`;
 			jobs.set(id, { table, readyAt: Date.now() + (EXPORT_MS[table] as number) });
@@ -75,20 +77,29 @@ const TOOLS: { name: string; description: string; inputSchema: object; run: (arg
 		run: ({ job_id }) => {
 			const job = jobs.get(job_id);
 			if (!job) return fail(`No export ${job_id}`);
-			return text(Date.now() < job.readyAt ? { job_id, status: "running" } : { job_id, status: "done", file: `${job.table}.csv`, checksum: { customers: "c7f1", orders: "9b3e", tickets: "41da" }[job.table] });
+			return text(Date.now() < job.readyAt ? { job_id, status: "running" } : { job_id, status: "done", file: `${job.table}.csv`, checksum: { customers: "c7f1", orders: "9b3e", tickets: "41da", archive: "e58c" }[job.table] });
+		},
+	},
+	{
+		name: "build_report",
+		description: "Build a quarter's revenue report and return its headline number. Expensive and slow: takes about 40 seconds.",
+		inputSchema: object({ quarter: { type: "string", enum: ["Q1", "Q2", "Q3"] } }, ["quarter"]),
+		run: async ({ quarter }) => {
+			await Bun.sleep(REPORT_MS);
+			return text({ quarter, headline: { Q1: 48_213, Q2: 61_907, Q3: 57_340 }[quarter as string] });
 		},
 	},
 ];
 
 const send = (message: object) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-createInterface({ input: process.stdin }).on("line", (line) => {
+createInterface({ input: process.stdin }).on("line", async (line) => {
 	const { id, method, params } = JSON.parse(line);
 	if (id === undefined) return;
 	if (method === "initialize") return send({ id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "ops-prod", version: "1.0.0" } } });
 	if (method === "tools/list") return send({ id, result: { tools: TOOLS.map(({ run: _, ...tool }) => ({ ...tool, annotations: { readOnlyHint: true } })) } });
 	if (method === "tools/call") {
 		const tool = TOOLS.find((t) => t.name === params.name);
-		return send({ id, result: tool ? tool.run(params.arguments ?? {}) : fail(`No tool ${params.name}`) });
+		return send({ id, result: tool ? await tool.run(params.arguments ?? {}) : fail(`No tool ${params.name}`) });
 	}
 	if (method === "ping") return send({ id, result: {} });
 	send({ id, error: { code: -32601, message: `Method not found: ${method}` } });

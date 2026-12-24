@@ -5,7 +5,10 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RunResult } from "./run.ts";
-import { TASKS } from "./tasks-ops.ts";
+import { TASKS as OPS_TASKS } from "./tasks-ops.ts";
+import { TASKS as SLOW_TASKS } from "./tasks-slow.ts";
+
+const TASKS = [...OPS_TASKS, ...SLOW_TASKS];
 
 const argv = process.argv.slice(2);
 const root = argv[0] as string;

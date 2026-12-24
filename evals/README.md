@@ -55,6 +55,9 @@ bun evals/compare.ts /tmp/pb-eval/results/oN --tasks   # change against base wit
 
 Don't edit SRC while a batch runs: each run starts from it.
 
+`tasks-slow.ts` (`--taskset slow`) is the same server with work that takes a minute; `starts.ts` counts how often agents
+started it. Claude Code runs as an open session, as at a terminal, so tasks in the background can report back.
+
 ## Agents changing Plugboard
 
 `tasks-edit.ts` asks agents to change Plugboard itself: recipes that combine tools (on one server

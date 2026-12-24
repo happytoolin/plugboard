@@ -73,6 +73,25 @@ describe("forgiving scripts", () => {
 	});
 });
 
+describe("store", () => {
+	it("keeps what each of two overlapping scripts stored, and what neither touched", async () => {
+		const client = new McpClient({ name: "store-agent", version: "1" });
+		await client.connect(new StdioTransport({ command: process.execPath, args: [join(daemon, "src", "main.ts"), "mcp", "--standalone"], env: { ...(process.env as Record<string, string>), PLUG_HOME: home, PLUG_CONFIG: join(home, "config.jsonc") }, cwd: daemon }));
+		const run = async (code: string) => JSON.stringify((await client.callTool("execute", { code })).content);
+		try {
+			await run(`store("before", 0); store("gone", 1);`);
+			// The slow one starts first and ends last: it must not bring back what it saw when it started.
+			const slow = run(`store("slow", 1); await sleep(700); return "slow done";`);
+			await Bun.sleep(250);
+			await run(`store("quick", 2); store("gone", undefined);`);
+			expect(await slow).toContain("slow done");
+			expect(await run(`return ["before", "slow", "quick", "gone"].map((key) => load(key) ?? "none").join();`)).toContain("0,1,2,none");
+		} finally {
+			await client.close();
+		}
+	});
+});
+
 describe("search", () => {
 	it("takes a server's name as tool ids write it", async () => {
 		const named = await run("", `return [await searchTools("sql", { server: "ops_prod" }), await searchTools("sql", { server: "ops-prod" }), await searchTools("sql", { server: "nope" })].map((hits) => hits.length > 0).join();`);

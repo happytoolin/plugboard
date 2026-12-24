@@ -1326,7 +1326,8 @@ export class CodeRunner {
 			await sandbox.close();
 		}
 		if (result.ok) {
-			const next = { ...store, ...result.storeWrites.set };
+			// What other scripts of this agent stored meanwhile stays: this one changes only the keys it wrote.
+			const next = { ...this.stores.get(client), ...result.storeWrites.set };
 			for (const key of result.storeWrites.delete) delete next[key];
 			this.stores.set(client, next);
 		}

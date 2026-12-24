@@ -225,3 +225,39 @@ of script text repeats earlier lines. One looping health check repeats 71%; that
   Claude run (11–12k tokens a turn), and one Haiku run called two of them (both refused). `run.ts` now passes
   `--no-chrome` and stops when an agent has a tool from outside the eval. The first batch's Claude runs aren't used.
 - `search({ server: "ops_prod" })` found no server, though tool ids write it so. Both spellings work now.
+
+# Scripts that go on in the background, 2026-12-24: tried, not worth it
+
+The idea from Codex (`exec` hands back after 10 seconds, `wait` gets the rest) and OpenCode (after 2 minutes). A
+script still running after 20 seconds went on by itself, gave its slot back, and could sleep 10 minutes in all.
+Agents that take MCP tasks (Claude Code) got a task, the others a run id and a `wait` tool. Built, measured, and
+taken out again. Of 4,457 real scripts, 205 ran over 30 seconds and 82 over 60.
+
+`tasks-slow.ts`: an export of 75 seconds, a report that blocks for 40 seconds next to quick questions, and three
+such reports. 3–4 reps, change against base with 95% intervals:
+
+| Agent | Delivery | Pass, base → new | Turns | Input tokens | Time |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code, Haiku | tasks | 12/12 → 12/12 | +136% [+73, +196] | +184% [+102, +272] | +104% [+40, +213] |
+| Claude Code, Haiku | `wait` | 12/12 → 12/12 | +18% [−3, +43] | +23% [+1, +52] | +1% [−1, +3] |
+| Claude Code, Sonnet | tasks | 9/9 → 9/9 | +19% [0, +39] | +22% [+1, +43] | +4% [+1, +6] |
+| Codex (gpt-6-luna, low) | `wait` | 8/9 → 9/9 | +24% [+1, +58] | +9% [−5, +22] | +20% [−9, +75] |
+| Pi, GLM | `wait` | 11/12 → 10/12 | +12% [−21, +47] | +17% [−27, +75] | −19% [−40, +7] |
+| Pi, DeepSeek | `wait` | 12/12 → 12/12 | +4% [−13, +28] | +12% [−12, +44] | −2% [−5, +1] |
+
+- Nothing got reliably faster or cheaper. Agents already put slow and quick calls in one script with Promise.all, so
+  there was no other work to do meanwhile, and the hand-over is one more turn.
+- Haiku with tasks built the slow report 27 times where 16 were needed: told that a notification will come, it
+  started more scripts to sleep or ran the report again. With a tool that changes something, that is harm, not cost.
+  Sonnet never did (12 of 12), nor did any agent with `wait`.
+- For: Codex on the base once asked for the export nine times in a row and gave up; GLM on the base started the
+  export twice or more in 2 of 4 runs, and in none with `wait`. Too few runs to count on.
+- The everyday tasks (tasks-ops.ts, 2 reps): the `wait` tool adds 11–16% input tokens on Haiku, GLM, and DeepSeek,
+  each within noise.
+- Claude Code moves MCP calls past two minutes to the background by itself, and Codex waits up to five.
+- Not tested: jobs over five minutes, which end at the script's limit without this, and a person who keeps talking
+  to Claude while a script runs.
+
+Found on the way: two scripts of one agent that overlap overwrote each other's `store()` values, with or without
+this (fixed: a script changes only the keys it wrote). In the evals, GLM and DeepSeek shared one Plugboard state when
+run at once, since Pi's folder left out the model (fixed; both ran the right variant).
