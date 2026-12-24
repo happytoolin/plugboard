@@ -41,6 +41,20 @@ lets Claude Code's ToolSearch defer them, `native-codemode` and `native-direct` 
 `--harness codex` runs Codex (`codex exec`) with its own servers, apps, plugins, and web search off
 for the run (its config and login are left alone); the model is `gpt-6-luna` at low effort.
 
+## Code mode experiments
+
+`tasks-ops.ts` runs against `fixtures/ops-server.ts`: made-up data that never changes, and tools with the habits that
+trip real scripts. A variant written `name=src@dir#a,b` turns on those experiments (daemon/src/codemode/try.ts).
+
+```sh
+bun evals/setup-ops.ts /tmp/pb-eval/ops base unwrap#unwrap
+bun evals/run.ts --taskset ops --harness claude --model haiku --reps 3 --out /tmp/pb-eval/results/oN/haiku \
+  --variant base=SRC@/tmp/pb-eval/ops/base --variant unwrap=SRC@/tmp/pb-eval/ops/unwrap#unwrap
+bun evals/compare.ts /tmp/pb-eval/results/oN --tasks   # change against base with 95% intervals
+```
+
+Don't edit SRC while a batch runs: each run starts from it.
+
 ## Agents changing Plugboard
 
 `tasks-edit.ts` asks agents to change Plugboard itself: recipes that combine tools (on one server

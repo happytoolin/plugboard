@@ -66,6 +66,39 @@ function expected(prop: Prop): string {
 	return types.map((type) => (type === "integer" ? "a whole number" : type === "array" || type === "object" ? `an ${type}` : `a ${type}`)).join(" or ");
 }
 
+/** `value` as one of `types`, when the conversion loses nothing; otherwise undefined. */
+function converted(value: unknown, types: string[], items: Prop | undefined): unknown {
+	for (const type of types) {
+		if (type === "string" && (typeof value === "number" || typeof value === "boolean")) return String(value);
+		if ((type === "number" || type === "integer") && typeof value === "string" && value.trim() !== "" && String(Number(value)) === value.trim() && fits(Number(value), type)) return Number(value);
+		if (type === "boolean" && (value === "true" || value === "false")) return value === "true";
+		if (type === "array" && value !== null && ["string", "number", "boolean"].includes(typeof value) && typeof items?.type === "string" && fits(value, items.type)) return [value];
+	}
+	return undefined;
+}
+
+/**
+ * The arguments with top-level values of the wrong type converted where nothing is lost: `50` for a string,
+ * `"50"` for a number, one value for a list of them. The same object when nothing changed. A value outside
+ * an enum stays as it was, for checkArgs to explain.
+ */
+export function convertArgs(tool: CatalogTool, args: unknown): unknown {
+	if (args === null || typeof args !== "object" || Array.isArray(args)) return args;
+	const props = (tool.inputSchema as { properties?: Record<string, Prop & { items?: Prop }> }).properties ?? {};
+	let out: Record<string, unknown> | undefined;
+	for (const [key, value] of Object.entries(args)) {
+		const prop = Object.hasOwn(props, key) ? props[key] : undefined;
+		const types = Array.isArray(prop?.type) ? (prop.type as string[]) : typeof prop?.type === "string" ? [prop.type] : [];
+		if (!prop || value === undefined || !types.length || types.some((type) => fits(value, type))) continue;
+		const next = converted(value, types, prop.items);
+		const allowed = Array.isArray(next) ? prop.items?.enum : prop.enum;
+		if (next === undefined || (allowed?.length && !allowed.includes(Array.isArray(next) ? next[0] : next))) continue;
+		out ??= { ...args };
+		out[key] = next;
+	}
+	return out ?? args;
+}
+
 /** Why these arguments won't work, or undefined. */
 export function checkArgs(tool: CatalogTool, args: unknown): string | undefined {
 	const schema = tool.inputSchema as { properties?: Record<string, Prop>; required?: unknown; additionalProperties?: unknown; type?: unknown };

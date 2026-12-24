@@ -455,7 +455,7 @@ that needs it fresh can call `search` with no query.
 - `store()` / `load()` keep JSON across runs, per calling client.
 - `input` holds an earlier oversized result when the script is started with
   `"input_ref"`.
-- There is no network, file system, timers, or modules. Calling tools is the only
+- There is no network, file system, or modules. `sleep(ms)` and `setTimeout` wait, 60 seconds per script in all. Calling tools is the only
   capability.
 
 ### Tool results inside scripts
@@ -791,7 +791,7 @@ then turn Executor off.
 ## 13. Security model
 
 - **The sandbox:**
-  - It can only call enabled tools: no network, files, timers, or modules.
+  - It can only call enabled tools: no network, files, or modules.
   - Memory is capped at 128 MB, and time and the number of calls are bounded.
   - At most 4 worker threads run at once.
   - Credentials stay in the daemon.

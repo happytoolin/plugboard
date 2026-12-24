@@ -13,6 +13,7 @@ import { homedir } from "node:os";
 import { TASKS as OWN_TASKS, type Task } from "./tasks.ts";
 import { TASKS as POPULAR_TASKS } from "./tasks-popular.ts";
 import { TASKS as USE_TASKS } from "./tasks-use.ts";
+import { TASKS as OPS_TASKS } from "./tasks-ops.ts";
 
 const enc = getEncoding("o200k_base");
 const tok = (s: string) => enc.encode(s).length;
@@ -27,9 +28,10 @@ const opts = (name: string) => argv.flatMap((a, i) => (a === `--${name}` ? [argv
 const ROOT = "/tmp/pb-eval";
 // --taskset popular: GitHub and docs servers, in the eval-only Plugboard at /tmp/pb-eval/iso.
 // --taskset use: the same Plugboard, with and without approved improvements (tasks-use.ts).
+// --taskset ops: made-up data that never changes (tasks-ops.ts); setup-ops.ts builds a Plugboard per variant.
 const TASKSET = opt("taskset", "own") as string;
 const POPULAR = TASKSET === "popular" || TASKSET === "use";
-const TASKS = TASKSET === "use" ? USE_TASKS : POPULAR ? POPULAR_TASKS : OWN_TASKS;
+const TASKS = TASKSET === "ops" ? OPS_TASKS : TASKSET === "use" ? USE_TASKS : POPULAR ? POPULAR_TASKS : OWN_TASKS;
 const PLUG_ENV: Record<string, string> = POPULAR ? { PLUG_HOME: `${ROOT}/iso/home`, PLUG_CONFIG: join(import.meta.dir, "popular.config.jsonc"), PLUG_KEYCHAIN_SERVICE: "dev.plugboard.eval" } : {};
 /** The same servers connected directly, for `native-*` variants (Claude Code's mcp-config form). */
 const NATIVE_CONFIG = opt("native-config", join(import.meta.dir, "popular.native.json")) as string;
@@ -82,6 +84,8 @@ export interface Call {
 	argTokens: number;
 	resultTokens: number;
 	error: boolean;
+	/** The start of what a failed call said. */
+	problem?: string;
 	inner?: string; // for search/describe/call: what it asked for
 }
 export interface RunResult {
@@ -130,6 +134,8 @@ export async function runClaude(task: Pick<Task, "prompt">, variant: string, src
 			"claude", "-p", task.prompt,
 			"--output-format", "stream-json", "--verbose",
 			"--strict-mcp-config", "--mcp-config", config,
+			// Claude in Chrome connects on its own, whatever the MCP config says: an eval must not reach the user's browser.
+			"--no-chrome",
 			"--setting-sources", "",
 			// native-search: Claude Code's ToolSearch defers the tools, as it does by default.
 			"--tools", src === "native-search" ? "ToolSearch" : "",
@@ -147,6 +153,10 @@ export async function runClaude(task: Pick<Task, "prompt">, variant: string, src
 			return [];
 		}
 	});
+	// Only the servers under test: anything else could act on the user's machine, and its definitions count as tokens.
+	const allowed = native ? Object.keys(nativeServers()) : ["plugboard"];
+	const foreign = ((events.find((e) => e.type === "system" && e.subtype === "init")?.tools ?? []) as string[]).filter((name) => name.startsWith("mcp__") && !allowed.some((server) => name.startsWith(`mcp__${server}__`)));
+	if (foreign.length) throw new Error(`The agent had tools from outside the eval: ${foreign.slice(0, 5).join(", ")}`);
 	const calls = new Map<string, Call>();
 	const order: Call[] = [];
 	let answer = "";
@@ -180,6 +190,7 @@ export async function runClaude(task: Pick<Task, "prompt">, variant: string, src
 				const text = typeof b.content === "string" ? b.content : (b.content ?? []).map((x: any) => x.text ?? "").join("\n");
 				c.resultTokens = tok(text);
 				c.error = Boolean(b.is_error);
+				if (c.error || text.startsWith("Script failed")) c.problem = text.slice(0, 400);
 			}
 		}
 		if (e.type === "result") {
@@ -250,8 +261,10 @@ export async function runPi(task: Pick<Task, "prompt">, variant: string, src: st
 		if (m.role === "toolResult") {
 			const c = byId.get(m.toolCallId) ?? order.find((x) => x.resultTokens === 0);
 			if (c) {
-				c.resultTokens = tok((m.content ?? []).map((x: any) => x.text ?? "").join("\n"));
+				const text = (m.content ?? []).map((x: any) => x.text ?? "").join("\n");
+				c.resultTokens = tok(text);
 				c.error = Boolean(m.isError);
+				if (c.error || text.startsWith("Script failed")) c.problem = text.slice(0, 400);
 			}
 		}
 	}
@@ -355,15 +368,17 @@ const parallel = Number(opt("parallel", "4"));
 const only = opt("tasks")?.split(",");
 const variants = (opts("variant").length ? opts("variant") : [`main=${MAIN_SRC}`]).map((v) => v.split("=") as [string, string]);
 const tasks = TASKS.filter((t) => !only || only.includes(t.id));
-const truth: Record<string, unknown> = existsSync(truthFile) && !argv.includes("--refresh") ? JSON.parse(readFileSync(truthFile, "utf8")) : await refreshTruth();
+const truth: Record<string, unknown> = TASKSET === "ops" ? {} : existsSync(truthFile) && !argv.includes("--refresh") ? JSON.parse(readFileSync(truthFile, "utf8")) : await refreshTruth();
 
 // Variants interleave (task, rep, then variant), so live data drifting during a batch hits all of them alike.
 const jobs = tasks.flatMap((task) =>
 	Array.from({ length: reps }, (_, rep) =>
 		variants.map(([variant, spec]) => async (): Promise<RunResult> => {
 			// src@dir: the tree, serving the Plugboard in dir (its config.jsonc, improvements.json, and home).
-			const [src, plugDir] = spec.split("@") as [string, string | undefined];
-			const server = plugDir ? mcpServer(src, { PLUG_HOME: join(plugDir, "home"), PLUG_CONFIG: join(plugDir, "config.jsonc"), PLUG_KEYCHAIN_SERVICE: "dev.plugboard.eval" }) : undefined;
+			// src@dir#a,b: with those code mode experiments on (daemon/src/codemode/try.ts).
+			const [place, tried = ""] = spec.split("#") as [string, string | undefined];
+			const [src, plugDir] = place.split("@") as [string, string | undefined];
+			const server = plugDir ? mcpServer(src, { PLUG_HOME: join(plugDir, "home"), PLUG_CONFIG: join(plugDir, "config.jsonc"), PLUG_KEYCHAIN_SERVICE: "dev.plugboard.eval", ...(tried ? { PLUG_CODEMODE_TRY: tried } : {}) }) : undefined;
 			const label = `${harness}${harness === "pi" ? `-${exposure}` : ""}-${variant}-${task.id}-${rep}`;
 			const file = join(out, `${label}.jsonl`);
 			const r =

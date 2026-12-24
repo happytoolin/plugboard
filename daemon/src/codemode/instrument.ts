@@ -5,7 +5,9 @@
  *   They run in the same sandbox as the script, so every tool call inside them goes through the same
  *   policy, approvals, limits, and traces as the script's own calls.
  * - Namespaces: `tools.linear.list_issues(args)` as well as `tools.linear__list_issues(args)`, with
- *   "did you mean" for a misspelled tool within its server.
+ *   "did you mean" for a misspelled tool within its server. A server's own name works too (`tools["ops-prod"]`).
+ * - What scripts reach for that has another name here: `tools.search`, `search`, `call`, and timers
+ *   (`sleep`, `setTimeout`), which wait on the host for a limited time.
  * - Field tracking: which fields of each tool's result the script reads, reported at the end through
  *   the host function `__plugboardFields`. Reading a value whole (returning it, JSON.stringify, passing
  *   it to a tool) reads every field in it, which is what the model or the next tool then sees.
@@ -16,6 +18,10 @@
  */
 
 export const FIELDS_GLOBAL = "__plugboardFields";
+/** Host function behind `sleep` and `setTimeout`. */
+export const SLEEP_GLOBAL = "__plugboardSleep";
+/** How the host hands over a result it opened (see envelope.ts): the data, and the text it came in. */
+export const OPENED_KEY = "__plugboardOpened";
 
 export interface RecipeSource {
 	name: string;
@@ -66,6 +72,13 @@ const HELPERS = `function __pbInit(base, recipes) {
 		cache.set(value, proxy);
 		return proxy;
 	}
+	// The data itself, with the server's own text still at .result (unlisted, so output shows only the data).
+	function opened(value) {
+		if (value === null || typeof value !== "object" || !own.call(value, "${OPENED_KEY}")) return value;
+		const { data, text } = value.${OPENED_KEY};
+		if (!("result" in data)) Object.defineProperty(data, "result", { value: text, enumerable: false, configurable: true, writable: true });
+		return data;
+	}
 	const wrappers = new Map();
 	const call = (key) => {
 		if (key.startsWith("recipes__") && own.call(recipes, key.slice(9))) return recipes[key.slice(9)];
@@ -74,11 +87,33 @@ const HELPERS = `function __pbInit(base, recipes) {
 		// The same function each time: tools.x === tools.x, as before.
 		let wrapper = wrappers.get(key);
 		if (!wrapper) {
-			wrapper = (args) => fn(args).then((value) => wrap(key, value, ""));
+			wrapper = (args) => fn(args).then((value) => wrap(key, opened(value), ""));
 			wrappers.set(key, wrapper);
 		}
 		return wrapper;
 	};
+	// What scripts reach for that has another name here, or the agent has as a tool of its own.
+	const words = (query, options) => (query !== null && typeof query === "object" ? searchTools(query.query, query) : searchTools(query, options));
+	const run = (id, args) => (id !== null && typeof id === "object" ? tools[id.tool](id.args) : tools[id](args));
+	const aliases = { search: words, searchTools: words, describe: (id) => describeTool(id), describeTool: (id) => describeTool(id), call: run };
+	const cancelled = new Set();
+	let timers = 0;
+	const sleep = (ms) => ${SLEEP_GLOBAL}(Number(ms) || 0);
+	const later = (fn, ms, ...args) => {
+		const id = ++timers;
+		sleep(ms).then(() => {
+			if (cancelled.delete(id)) return;
+			// Nothing awaits a timer's callback, so its error would vanish: say it in the output.
+			const failed = (error) => console.error("Error in a setTimeout callback: " + (error instanceof Error ? error.name + ": " + error.message : String(error)));
+			try {
+				Promise.resolve(fn(...args)).catch(failed);
+			} catch (error) {
+				failed(error);
+			}
+		});
+		return id;
+	};
+	const globals = { sleep, setTimeout: later, clearTimeout: (id) => void cancelled.add(id), search: words, call: run };
 	const recipeIds = Object.keys(recipes).map((name) => "recipes__" + name);
 	// Servers as namespaces: tools.linear.list_issues is tools.linear__list_issues.
 	let spaces;
@@ -153,6 +188,13 @@ const HELPERS = `function __pbInit(base, recipes) {
 	const tools = new Proxy(Object.create(null), {
 		get(_, key) {
 			if (isSpace(key)) return space(key);
+			if (typeof key === "string" && !(key in base) && !recipeIds.includes(key)) {
+				if (own.call(aliases, key)) return aliases[key];
+				// A server's own name (ops-prod) where its id is ops_prod.
+				const plain = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+				const named = [...namespaces().keys()].filter((name) => name.toLowerCase().replace(/[^a-z0-9]/g, "") === plain);
+				if (named.length === 1) return space(named[0]);
+			}
 			return typeof key === "string" ? call(key) : base[key];
 		},
 		has(_, key) {
@@ -187,7 +229,7 @@ const HELPERS = `function __pbInit(base, recipes) {
 			await ${FIELDS_GLOBAL}(report);
 		} catch {}
 	}
-	return { tools, out, flush };
+	return { tools, out, flush, globals };
 }`;
 
 export interface Instrumented {
@@ -206,7 +248,7 @@ export function instrument(code: string, options: { recipes?: readonly RecipeSou
 	const recipes = options.recipes ?? [];
 	const entries = recipes.map((recipe) => `${recipe.name}: (args) => __pbRecipe_${recipe.name}(args === undefined ? {} : args)`).join(", ");
 	const input = options.input ? `const input = ${JSON.stringify(options.input.value) ?? "undefined"}; ` : "";
-	const prefix = `const recipes = Object.freeze({ ${entries} }); const __pb = __pbInit(tools, recipes); tools = __pb.tools; ${input}try { return __pb.out(await (async () => {`;
+	const prefix = `const recipes = Object.freeze({ ${entries} }); const __pb = __pbInit(tools, recipes); tools = __pb.tools; const { sleep, setTimeout, clearTimeout, search, call } = __pb.globals; ${input}try { return __pb.out(await (async () => {`;
 	const bodies = recipes.map((recipe) => `async function __pbRecipe_${recipe.name}(args) {\n${recipe.code}\n}`).join("\n");
 	return { code: `${prefix}${code}\n})()); } finally { await __pb.flush(); }\n${HELPERS}\n${bodies}`, lines: code.split("\n").length, prefix: prefix.length };
 }

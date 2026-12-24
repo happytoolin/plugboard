@@ -36,7 +36,7 @@ import type { UpstreamPrompts } from "./upstream-prompts.ts";
 
 const EXECUTE_DESCRIPTION = `Run JavaScript that calls tools: chain calls, run them in parallel, filter large results. Only what the script outputs or returns reaches you.
 
-The code is the body of an async function (top-level await and return work) in a sandbox with no network, files, timers, or modules.
+The code is the body of an async function (top-level await and return work) in a sandbox with no network, files, or modules. \`await sleep(ms)\` waits (60 seconds per script in all), e.g. to check on a job again.
 - \`await tools.<server>.<tool>(args)\` calls a tool, e.g. \`tools.linear.list_issues({ limit: 5 })\` (or the flat id, \`tools.linear__list_issues\`). Arguments are checked against the tool's schema first. It resolves to the structured result, parsed JSON, or text, and throws when the tool fails.
 - \`await searchTools(query)\` and \`await describeTool(id)\` work in scripts too.
 - Output with \`return\`, \`text(value)\`, or \`console.log\`.

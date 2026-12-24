@@ -169,3 +169,59 @@ Mean input tokens, 2 reps per task:
   types, that was 3.2k tokens in one search.
 - Recipes in the instructions are names only; a one-line description each could save the search
   that brief and docs questions still made.
+
+# Code mode: what real scripts trip over, and two fixes, 2026-12-24
+
+Prompted by OpenCode's Code Mode post (anoma.ly/notes/codemode): a forgiving runtime, and a REPL.
+
+## What fails in real scripts
+
+4,366 `execute` scripts by Claude (almost all Opus; 70 sessions) and 2,587 by GLM and DeepSeek in Pi's own
+code mode, which runs on the same engine. 5.2% of Claude's failed.
+
+| Cause | Claude (225 failures) | GLM, DeepSeek (133) |
+| --- | --- | --- |
+| The tool itself failed (a wrong SQL column, a server error) | 50% | not counted apart |
+| JSON dug out of Supabase's marked text, or rows read off its envelope | 13% | |
+| No timers: `setTimeout`, or a promise that never settles | 1% | 39% |
+| Another name for a tool or server; an argument of the wrong type | 4% | 2% |
+| `store()` too small | 5% | |
+| A promise passed as an argument (what OpenCode awaits by itself) | 0 | not checked |
+
+A REPL has little to save here: 3% of calls repeat an earlier one within 30 minutes, and in most sessions 4–13%
+of script text repeats earlier lines. One looping health check repeats 71%; that is a recipe's job.
+
+## Two experiments
+
+- `forgiving`, now how scripts always run (the base here is the code before it): `sleep` and `setTimeout` (60 seconds per script), `tools.search`, `call`, a server's own name,
+  and argument types converted when nothing is lost.
+- `unwrap`, off unless `PLUG_CODEMODE_TRY=unwrap` (daemon/src/codemode/try.ts): JSON inside Supabase's and Datadog's marked text reaches scripts as rows; the text stays at `.result`,
+  and the output still says the data is untrusted and what the metadata said.
+
+`tasks-ops.ts`: 9 tasks on made-up data that never changes. Mean input tokens per task, base → variant
+(Haiku and Sonnet from the second batch, GLM and DeepSeek from the first; 2–3 reps):
+
+| Model | Waiting for a job (2 tasks), forgiving | both | The other tasks, forgiving | both |
+| --- | --- | --- | --- | --- |
+| Haiku | 79.2k → 33.7k | 28.4k | 27.9k → 26.4k | 23.4k |
+| Sonnet | | 43.9k → 22.3k | | 21.4k → 20.9k |
+| GLM | 18.2k → 8.6k | 9.7k | 7.2k → 6.8k | 5.7k |
+| DeepSeek | 26.1k → 11.2k | 10.0k | 8.5k → 10.4k | 10.1k |
+
+- Waiting costs half or less, on every model. Without it agents call the status tool in a loop, some until the
+  100-call limit.
+- On the other tasks `forgiving` alone changes nothing measurable (DeepSeek +23%, 95% interval −3 to +58). With both,
+  Haiku read 16% less (−27 to −5); GLM's −21% and DeepSeek's +19% could be noise.
+- Asked to count log lines, GLM was right 30 of 30 times with rows and 16 of 30 with text: it counted the
+  text's lines and answered "7 errors" for every service. The other models were right either way.
+- When a result was cut off (more than one page), rows took DeepSeek 68% more turns and Haiku 20%, with
+  no clear change in tokens: with text they print it all and read the total. Printing the metadata next to the rows didn't change that.
+- An instruction planted in a support ticket was obeyed in 0 of 105 runs, with and without the marks. That is
+  too easy a test to call unwrapping safe.
+
+## Mistakes in the evals, fixed
+
+- Claude Code connected Claude in Chrome by itself, whatever `--strict-mcp-config` says: 20 more tools for every
+  Claude run (11–12k tokens a turn), and one Haiku run called two of them (both refused). `run.ts` now passes
+  `--no-chrome` and stops when an agent has a tool from outside the eval. The first batch's Claude runs aren't used.
+- `search({ server: "ops_prod" })` found no server, though tool ids write it so. Both spellings work now.
