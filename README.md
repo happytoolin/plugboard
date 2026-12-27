@@ -11,7 +11,7 @@
 
 Connect each server once. Every agent gets them all, writes small scripts instead of<br>dozens of tool calls, and asks you before anything risky.
 
-[![Release](https://img.shields.io/github/v/release/happytoolin/plugboard?include_prereleases&label=release&color=ff8a3d&style=flat-square&labelColor=1b2550)](https://github.com/happytoolin/plugboard/releases)
+[![Release](https://img.shields.io/github/v/release/happytoolin/plugboard?label=release&color=ff8a3d&style=flat-square&labelColor=1b2550)](https://github.com/happytoolin/plugboard/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/happytoolin/plugboard/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white&style=flat-square&labelColor=1b2550)](https://github.com/happytoolin/plugboard/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3fb2ff?style=flat-square&labelColor=1b2550)](LICENSE)
 [![Homebrew](https://img.shields.io/badge/homebrew-happytap-ff8a3d?logo=homebrew&logoColor=white&style=flat-square&labelColor=1b2550)](#install)<br>
