@@ -62,21 +62,43 @@ private extension NSWindow {
 	var contentLayoutHeight: CGFloat { contentView?.frame.height ?? 0 }
 }
 
-/// The oldest waiting request or question; the next one takes its place when it is answered.
+/// Keep selection tied to the request when another request expires.
 struct ApprovalView: View {
 	@Environment(Store.self) private var store
+	@State private var selected: String?
+	@State private var drafts: [String: FormInput] = [:]
 
 	var body: some View {
-		Group {
-			if let question = store.questions.first, store.approvals.first.map({ question.createdAt < $0.createdAt }) ?? true {
-				QuestionCard(question: question, waiting: store.waitingCount)
-					.id(question.id)
-					.transition(.opacity)
-			} else if let approval = store.approvals.first {
-				ApprovalCard(approval: approval, waiting: store.waitingCount)
-					.id(approval.id)
-					.transition(.opacity)
+		let queue = (store.approvals.map { (id: "call-" + $0.id, time: $0.createdAt) }
+			+ store.questions.map { (id: "ask-" + $0.id, time: $0.createdAt) })
+			.sorted { $0.time < $1.time }.map(\.id)
+		let index = queue.firstIndex { $0 == selected } ?? 0
+		VStack(spacing: 0) {
+			if queue.count > 1 {
+				HStack {
+					Text("Request \(index + 1) of \(queue.count)").monospacedDigit()
+					Spacer()
+					Button("Previous", systemImage: "chevron.left") { selected = queue[max(0, index - 1)] }
+						.disabled(index == 0)
+					Button("Next", systemImage: "chevron.right") { selected = queue[min(index + 1, queue.count - 1)] }
+						.disabled(index == queue.count - 1)
+				}
+				.controlSize(.small).padding(.horizontal, 20).padding(.top, 12)
 			}
+			if !queue.isEmpty {
+				let key = queue[index]
+				if let question = store.questions.first(where: { "ask-" + $0.id == key }) {
+					QuestionCard(question: question, input: Binding {
+						drafts[key] ?? FormInput(question.fields)
+					} set: { drafts[key] = $0 }).id(key)
+				} else if let approval = store.approvals.first(where: { "call-" + $0.id == key }) {
+					ApprovalCard(approval: approval).id(key)
+				}
+			}
+		}
+		.onChange(of: queue) { _, ids in
+			drafts = drafts.filter { ids.contains($0.key) }
+			if !ids.contains(selected ?? "") { selected = ids.first }
 		}
 		.frame(width: 480)
 		.fixedSize(horizontal: false, vertical: true)
@@ -88,7 +110,14 @@ struct ApprovalView: View {
 private struct ApprovalCard: View {
 	@Environment(Store.self) private var store
 	let approval: Approval
-	let waiting: Int
+	@State private var grant = Gallery.hooks?.approvalGrant
+	private var client: String { AgentIcon.name(approval.client, in: store) }
+	private var tool: String { approval.title ?? Readable.tool(approval.tool) }
+
+	private var reason: String {
+		guard approval.why.hasPrefix(approval.server + " ") else { return approval.why }
+		return store.title(of: approval.server) + approval.why.dropFirst(approval.server.count)
+	}
 
 	private var kind: String { store.servers.first { $0.name == approval.server }?.kind ?? "http" }
 	/// Plugboard's own tools: a change to Plugboard itself, not a call to a server.
@@ -103,9 +132,9 @@ private struct ApprovalCard: View {
 					ServerIcon(name: approval.server, kind: kind, size: 40)
 				}
 				VStack(alignment: .leading, spacing: 3) {
-					Text("\(approval.client) wants to run \(approval.title ?? approval.tool)")
+					Text("\(client) wants to run “\(tool)”")
 						.font(.headline)
-						.lineLimit(3)
+						.help(approval.toolId)
 						.fixedSize(horizontal: false, vertical: true)
 					HStack(spacing: 6) {
 						Text(isPlugboard ? "in Plugboard’s settings" : "on \(store.title(of: approval.server))").foregroundStyle(.secondary)
@@ -118,19 +147,21 @@ private struct ApprovalCard: View {
 					.font(.callout)
 				}
 				Spacer(minLength: 0)
-				if waiting > 1 {
-					Text("1 of \(waiting)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
-				}
 			}
 
-			Text(shortened(approval.why, to: 600)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+			Text(shortened(reason, to: 600)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 				// Cut by length, so Deny and Allow stay on screen; all of it in the tooltip. Not lineLimit: the
 				// panel sizes itself to its content, and a line-limited text can answer a different height on
 				// each pass, which resizes the window in a loop until AppKit gives up.
 				.help(shortened(approval.why, to: 4_000))
 
 			VStack(alignment: .leading, spacing: 6) {
-				Text("Arguments").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+				HStack {
+					Text("Arguments").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+					if let target = Readable.callTarget(approval.args) {
+						Text(target).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+					}
+				}
 				CodeBlock(text: approval.args, language: .json, maxHeight: 180)
 			}
 			if let script = approval.script {
@@ -139,31 +170,44 @@ private struct ApprovalCard: View {
 				}
 			}
 
+			Divider()
+			if let grant {
+				Text(grant == "session"
+					? "Allow this call and let \(client) use “\(tool)” on \(store.title(of: approval.server)) with any arguments for 8 hours or until Plugboard restarts."
+					: "Allow this call and let all agents use “\(tool)” on \(store.title(of: approval.server)) with any arguments until you change the server’s rule.")
+					.font(.callout).fixedSize(horizontal: false, vertical: true)
+			}
 			HStack(spacing: 8) {
 				TimelineView(.periodic(from: .now, by: 1)) { context in
 					Text("Denied in \(countdown(to: approval.expires, at: context.date))")
-						.font(.caption)
-						.foregroundStyle(.secondary)
-						.monospacedDigit()
+						.font(.caption).foregroundStyle(.secondary).monospacedDigit()
 				}
 				Spacer()
-				Button("Deny") { Task { await store.answer(approval, "deny") } }
-					.keyboardShortcut(.cancelAction)
-				// Plugboard's own changes are approved one at a time, never for good.
-				if approval.permanent != false {
-					Button("Always Allow") { Task { await store.answer(approval, "always") } }
-						.help("Allow \(approval.toolId) now and from now on. You can change it on the server’s page.")
-					Button("For 8 Hours") { Task { await store.answer(approval, "session") } }
-						.help("Let \(approval.client) run \(approval.toolId) without asking for the next 8 hours, or until Plugboard restarts.")
+				if let grant {
+					Button("Back") { self.grant = nil }
+					Button("Deny") { Task { await store.answer(approval, "deny") } }
+						.keyboardShortcut(.cancelAction)
+					Button(grant == "session" ? "Allow for 8 Hours" : "Always Allow") {
+						Task { await store.answer(approval, grant) }
+					}
+				} else {
+					if approval.permanent != false && !isPlugboard {
+						Menu("Future Calls") {
+							Button("Allow for 8 Hours…") { grant = "session" }
+							Button("Always Allow…") { grant = "always" }
+						}
+						.fixedSize().controlSize(.regular)
+					}
+					Button("Deny") { Task { await store.answer(approval, "deny") } }
+						.keyboardShortcut(.cancelAction).buttonStyle(.borderedProminent)
+					// No Return shortcut: allowing takes a deliberate click.
+					Button("Allow Once") { Task { await store.answer(approval, "once") } }
 				}
-				// No Return shortcut: allowing takes a deliberate click.
-				Button("Allow Once") { Task { await store.answer(approval, "once") } }
-					.buttonStyle(.borderedProminent)
 			}
 			.controlSize(.large)
 		}
 		.padding(20)
-		.padding(.top, 8)
+		.padding(.top, -4)
 	}
 }
 
@@ -171,15 +215,8 @@ private struct ApprovalCard: View {
 private struct QuestionCard: View {
 	@Environment(Store.self) private var store
 	let question: Question
-	let waiting: Int
-	@State private var input: FormInput
+	@Binding var input: FormInput
 	@FocusState private var focus: String?
-
-	init(question: Question, waiting: Int) {
-		self.question = question
-		self.waiting = waiting
-		_input = State(initialValue: FormInput(question.fields))
-	}
 
 	private var kind: String { store.servers.first { $0.name == question.server }?.kind ?? "http" }
 	private var content: [String: FormValue]? { input.content(question.fields) }
@@ -195,15 +232,13 @@ private struct QuestionCard: View {
 						.lineLimit(3)
 						.fixedSize(horizontal: false, vertical: true)
 					if let client = question.client {
-						Text(question.toolName.map { "While \(client) runs \($0)" } ?? "While \(client) uses it")
+						let name = AgentIcon.name(client, in: store)
+						Text(question.toolName.map { "\(name) · \(Readable.tool($0))" } ?? name)
 							.font(.callout)
 							.foregroundStyle(.secondary)
 					}
 				}
 				Spacer(minLength: 0)
-				if waiting > 1 {
-					Text("1 of \(waiting)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
-				}
 			}
 
 			if !question.message.isEmpty {
@@ -227,7 +262,7 @@ private struct QuestionCard: View {
 				Spacer()
 				switch question.mode {
 				case .form:
-					Button("Not Now") { answer("cancel") }
+					Button("Cancel") { answer("cancel") }
 						.buttonStyle(.borderless)
 						.keyboardShortcut(.cancelAction)
 						.help("Close it without an answer")
@@ -239,7 +274,7 @@ private struct QuestionCard: View {
 				case .url:
 					Button("Decline") { answer("decline") }
 						.keyboardShortcut(.cancelAction)
-					Button("Open \(host)") { Task { await store.openLink(of: question) } }
+					Button(host.count > 22 ? "Open in Browser" : "Open \(host)") { Task { await store.openLink(of: question) } }
 						.buttonStyle(.borderedProminent)
 						.disabled(question.link == nil)
 						.help("Open the page in your browser")
@@ -248,7 +283,7 @@ private struct QuestionCard: View {
 			.controlSize(.large)
 		}
 		.padding(20)
-		.padding(.top, 8)
+		.padding(.top, -4)
 	}
 
 	@ViewBuilder private var form: some View {
@@ -263,6 +298,9 @@ private struct QuestionCard: View {
 				ScrollView { rows.padding(.trailing, 14).frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 340)
 			} else {
 				rows
+			}
+			if let field = question.fields.first(where: { input.problem($0) == "Required" }) {
+				Text("“\(field.title)” is required to send.").font(.callout.weight(.medium))
 			}
 			// MCP forbids asking for secrets in a form; a server that does is misbehaving.
 			Label("Don’t type passwords or keys here.", systemImage: "lock.slash")
@@ -309,7 +347,8 @@ private struct FieldRow: View {
 	var body: some View {
 		VStack(alignment: .leading, spacing: 4) {
 			if case .toggle = field.kind {
-				Toggle(field.title, isOn: flag).toggleStyle(.checkbox)
+				Divider()
+				Toggle(field.title, isOn: flag).toggleStyle(.switch).controlSize(.small)
 			} else {
 				HStack(spacing: 6) {
 					Text(field.title).font(.callout.weight(.medium))

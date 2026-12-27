@@ -57,6 +57,18 @@ enum Readable {
 		}.joined(separator: " ")
 	}
 
+	/// Show the repository and change number together, even when the owner comes first.
+	static func callTarget(_ arguments: String) -> String? {
+		guard let fields = fields(arguments) else { return nil }
+		func value(_ labels: String...) -> String? {
+			fields.first { labels.contains($0.label) }?.value
+		}
+		guard let repo = value("Repo", "Repository") else { return nil }
+		let owner = value("Owner").map { $0 + "/" } ?? ""
+		let number = value("Pull number", "Issue number").map { " #" + $0 } ?? ""
+		return shortened(owner + repo + number, to: 90)
+	}
+
 	/// A call's arguments as labelled fields, in their order: strings as they are, everything else as
 	/// short JSON. Nil when the arguments are not a JSON object (cut short by the log, say).
 	static func fields(_ arguments: String) -> [(label: String, value: String)]? {

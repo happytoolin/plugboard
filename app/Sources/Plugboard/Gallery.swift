@@ -14,6 +14,7 @@ import SwiftUI
 	/// What a view needs to open in a state it keeps to itself (a sheet's error, an open run).
 	struct Hooks {
 		var run: String?
+		var approvalGrant: String?
 		var officialOnly = false
 		var adding: String?
 		var sheetError: String?
@@ -270,11 +271,13 @@ extension Gallery {
 
 		// The approval panel
 		State(id: "approval/destructive", place: Place(page: .overview), window: .panel) { $0.approvals = [Approval.demo] },
+		State(id: "approval/session", place: Place(page: .overview), window: .panel, hooks: Hooks(approvalGrant: "session")) { $0.approvals = [Approval.demo] },
+		State(id: "approval/always", place: Place(page: .overview), window: .panel, hooks: Hooks(approvalGrant: "always")) { $0.approvals = [Approval.demo] },
 		State(id: "approval/several", place: Place(page: .overview), window: .panel) { load in
 			load.approvals = (Fixtures.decode(Lossy<Approval>.self, [[
 				"id": "gallery-2", "toolId": "linear__create_issue", "server": "linear", "tool": "create_issue", "title": "Create issue", "client": "codex",
 				"why": "linear marks this tool as able to change data.", "reason": "linear__create_issue changes data", "args": "{\n  \"team\": \"Checkout\",\n  \"title\": \"Coupon field overlaps the total on small screens\"\n}",
-				"destructive": false, "createdAt": now, "expiresAt": now + 90_000,
+				"destructive": false, "permanent": true, "createdAt": now, "expiresAt": now + 90_000,
 			] as [String: Any]])?.items ?? []) + [Approval.demo]
 		},
 		State(id: "approval/question-form", place: Place(page: .overview), window: .panel) { $0.questions = Array(Question.demos.prefix(1)) },
