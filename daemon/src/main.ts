@@ -3,6 +3,10 @@ import pkg from "../package.json" with { type: "json" };
 import { UsageError } from "./cli/args.ts";
 import { ConfigError } from "./config/file.ts";
 import { c, formatHelp, sym } from "./cli/style.ts";
+import { installSteadyFetch } from "./net/fetch.ts";
+
+// Before anything keeps a reference to fetch.
+installSteadyFetch();
 
 const HELP = `plug ${pkg.version}: one local hub for all your MCP servers
 
