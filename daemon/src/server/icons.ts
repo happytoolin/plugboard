@@ -1,16 +1,29 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { Icon } from "@plugboard/mcp";
+import { cachedDirectory, directoryBase } from "../brand/directory.ts";
+import { hostOf, isPrivateHost, MANY_BRANDS, matchKey, registrable, SHARED_HOSTS, websiteOf } from "../brand/domains.ts";
+import { isDrawable, isSquare, measure } from "../brand/image.ts";
+import { KNOWN } from "../cli/known-servers.ts";
 import type { ServerConfig } from "../config/types.ts";
 import { stateDir } from "../paths.ts";
 
 /**
- * An icon for each server, for the app and the sign-in pages. First choice: the icons the server
- * sends in its server info (MCP 2025-11-25). Otherwise the icon of its website: the server URL's
- * host without an `mcp.` or `api.` prefix (mcp.linear.app → linear.app). Local servers without
- * icons get none; the app draws a symbol.
+ * An icon for each server, for the app and the sign-in pages. The first source with a good one wins (square, and
+ * 64 pixels or more, or drawn from shapes); when none is good, the best there was:
  *
- * Fetches are https only, small, and quick, and results (including "none") are cached on disk.
+ *  1. the icons the server sends in its server info (MCP 2025-11-25);
+ *  2. the logo of its company's domain from integrations.sh, as Executor does;
+ *  3. its website's own icons;
+ *  4. for a package, the GitHub account behind it;
+ *  5. Google's and DuckDuckGo's copies of the site's favicon.
+ *
+ * Whose site it is comes from the lists of known servers first, then from the server URL's host without an `mcp.`
+ * or `api.` prefix. The services in 2 and 5 are only asked about domains that are public knowledge (on one of those
+ * lists, or in the registry), never about a host only this user's config has.
+ *
+ * Fetches are https only, small, and quick, and results (including "none") are cached on disk. The logo service's
+ * terms allow caching only as long as its headers say, a day; the rest are kept a week.
  */
 
 export interface ServerIcon {
@@ -20,7 +33,14 @@ export interface ServerIcon {
 
 const KEEP_MS = 7 * 24 * 60 * 60_000;
 const KEEP_NONE_MS = 24 * 60 * 60_000;
+const LOGO_KEEP_MS = 24 * 60 * 60_000;
 const MAX_BYTES = 512 * 1024;
+/** Smaller than this looks soft in the app, so other sources are tried first. */
+const GOOD_PIXELS = 64;
+/** Below this it is worse than the letter the app draws. */
+const MIN_PIXELS = 24;
+/** Raised when icons are chosen differently, so old choices are made again. */
+const CHOSEN = 2;
 const TIMEOUT_MS = 5_000;
 const inFlight = new Map<string, Promise<ServerIcon | undefined>>();
 
@@ -28,6 +48,9 @@ const iconDir = () => join(stateDir(), "icons");
 const safe = (name: string) => name.replace(/[^A-Za-z0-9._-]/g, "_");
 
 interface Meta {
+	chosen?: number;
+	/** Until when this copy may be used, when its source says so. */
+	until?: number;
 	type?: string;
 	source?: string;
 	fetchedAt: number;
@@ -35,9 +58,18 @@ interface Meta {
 
 /** The cached icon, fetching it when missing or old. */
 export function serverIcon(name: string, server: ServerConfig, serverInfoIcons?: Icon[]): Promise<ServerIcon | undefined> {
+	return once(name, () => {
+		const own = ownSources(serverInfoIcons);
+		if (server.kind === "http") return [...own, ...websiteSources(brandHost(server.url), publicName(server.url))];
+		const known = KNOWN.find((one) => server.args.some((arg) => arg.toLowerCase().includes(`${one.name}-mcp`)));
+		return [...own, ...(known?.website ? websiteSources(hostOf(known.website), hostOf(known.website)) : []), () => packagePicture([server.command, ...server.args])];
+	});
+}
+
+function once(name: string, sources: () => Source[]): Promise<ServerIcon | undefined> {
 	const running = inFlight.get(name);
 	if (running) return running;
-	const task = load(name, server, serverInfoIcons).finally(() => inFlight.delete(name));
+	const task = load(name, sources).finally(() => inFlight.delete(name));
 	inFlight.set(name, task);
 	return task;
 }
@@ -53,8 +85,13 @@ export function siteIcon(url: string): Promise<ServerIcon | undefined> {
 	} catch {
 		return Promise.resolve(undefined);
 	}
-	if (parsed.protocol !== "https:") return Promise.resolve(undefined);
-	return serverIcon(`site-${parsed.hostname}`, { kind: "http", url: parsed.href, headers: {}, readOnly: false, enabled: true, disabledTools: [], unwrap: false });
+	if (parsed.protocol !== "https:" || isPrivateHost(parsed.hostname)) return Promise.resolve(undefined);
+	// github.com/<account> is that account's picture, not GitHub's.
+	const account = parsed.hostname === "github.com" ? parsed.pathname.split("/")[1] : undefined;
+	const name = `site-${parsed.hostname}${account ? `-${account}` : ""}`;
+	// It came from a public list, so it can be asked about by name.
+	const host = brandHost(parsed.href);
+	return once(name, () => (account ? [() => githubPicture(account)] : websiteSources(host, host)));
 }
 
 /** The cached icon as a data: URI, without fetching (for pages that must not wait). */
@@ -64,12 +101,117 @@ export async function cachedIconDataUri(name: string): Promise<string | undefine
 	return `data:${cached.icon.type};base64,${Buffer.from(cached.icon.data).toString("base64")}`;
 }
 
-async function load(name: string, server: ServerConfig, serverInfoIcons?: Icon[]): Promise<ServerIcon | undefined> {
+interface Found extends ServerIcon {
+	/** How long it may be kept, when its source says so. */
+	keepMs?: number;
+	/** The server sent it: better than nothing at any size. */
+	own?: boolean;
+}
+
+/** One place to look, asked only when the ones before had nothing good. */
+type Source = () => Promise<Found | undefined>;
+
+async function load(name: string, sources: () => Source[]): Promise<ServerIcon | undefined> {
 	const cached = await readCache(name);
-	if (cached && Date.now() - cached.meta.fetchedAt < (cached.icon ? KEEP_MS : KEEP_NONE_MS)) return cached.icon;
-	const found = (await fromServerInfo(serverInfoIcons)) ?? (server.kind === "http" ? await fromWebsite(server.url) : undefined);
+	const expired = cached?.meta.until !== undefined && Date.now() > cached.meta.until;
+	if (cached && cached.meta.chosen === CHOSEN && !expired && Date.now() - cached.meta.fetchedAt < (cached.icon ? KEEP_MS : KEEP_NONE_MS)) return cached.icon;
+	const found = await best(sources());
 	await writeCache(name, found);
-	return found ?? cached?.icon;
+	return found ?? (expired ? undefined : cached?.icon);
+}
+
+/** The first good icon, or the largest usable one when none is good. */
+async function best(sources: Source[]): Promise<Found | undefined> {
+	let second: { icon: Found; score: number } | undefined;
+	for (const source of sources) {
+		const icon = await source().catch(() => undefined);
+		if (!icon || !isDrawable(icon.data)) continue;
+		const size = measure(icon.data);
+		// A format that can't be measured (AVIF, an odd .ico) is still an icon: better than nothing, no better.
+		const side = size ? (size.vector ? 1_024 : Math.min(size.width, size.height)) : MIN_PIXELS;
+		const square = !size || isSquare(size);
+		if (side < MIN_PIXELS && !icon.own) continue;
+		if (square && side >= GOOD_PIXELS) return icon;
+		// A wordmark, squeezed into a tile, is the last resort.
+		const score = square ? side : 1;
+		if (!second || score > second.score) second = { icon, score };
+	}
+	return second?.icon;
+}
+
+// --- Whose site it is ----------------------------------------------------------------------------
+
+/** The host of the company's website: from the lists of known servers, else the server's own without `mcp.` or `api.`. */
+export function brandHost(url: string): string | undefined {
+	const key = matchKey(url);
+	const known = KNOWN.find((one) => one.url && matchKey(one.url) === key);
+	if (known?.website) return hostOf(known.website)?.replace(/^www\./, "");
+	const listed = cachedDirectory()?.byUrl.get(key);
+	if (listed) return listed.domain;
+	// ${secret:…} references and local servers have no website to ask.
+	const host = hostOf(url);
+	if (!host || isPrivateHost(host)) return undefined;
+	const website = websiteOf(host);
+	if (website !== host) return website;
+	const labels = host.split(".");
+	return labels.length > 2 && /^(www|mcp|api)(-|$)/.test(labels[0] as string) ? labels.slice(1).join(".") : host;
+}
+
+/**
+ * What the icon services may be asked about a server from the user's config: its host when this very address is on a
+ * public list; its domain alone when only the company is (a host can name a tenant or a project); else nothing.
+ */
+function publicName(url: string): string | undefined {
+	const key = matchKey(url);
+	const host = brandHost(url);
+	if (!host) return undefined;
+	const directory = cachedDirectory();
+	if (KNOWN.some((one) => one.url && matchKey(one.url) === key) || directory?.byUrl.has(key)) return host;
+	// A company's server on its other domain: its website, which anyone can know.
+	const own = hostOf(url) ?? "";
+	if (websiteOf(own) !== own) return host;
+	const domain = registrable(host);
+	if (SHARED_HOSTS.has(domain)) return undefined;
+	return directory?.domains.has(domain) || KNOWN.some((one) => one.website && registrable(hostOf(one.website) ?? "") === domain) ? domain : undefined;
+}
+
+// --- The sources ---------------------------------------------------------------------------------
+
+/** `ask` is the name the icon services may hear, if any. */
+function websiteSources(host: string | undefined, ask: string | undefined): Source[] {
+	if (!host) return [];
+	const domain = registrable(host);
+	const shared = SHARED_HOSTS.has(domain);
+	// The logo service answers for the whole domain: aws.amazon.com would get Amazon's smile.
+	const whole = !shared && (host === domain || !MANY_BRANDS.has(domain));
+	return [
+		...(ask && whole ? [() => logoOf(domain)] : []),
+		() => fromWebsite(host),
+		...(host !== domain && !shared ? [() => fromWebsite(domain)] : []),
+		...(ask ? [() => fetchImage(`https://www.google.com/s2/favicons?domain=${ask}&sz=128`), () => fetchImage(`https://icons.duckduckgo.com/ip3/${ask}.ico`)] : []),
+	];
+}
+
+/** The company's logo from integrations.sh, the way Executor gets them. */
+async function logoOf(domain: string): Promise<Found | undefined> {
+	const icon = await fetchImage(`${directoryBase()}/logo/${domain}?sz=128`);
+	return icon && { ...icon, keepMs: LOGO_KEEP_MS };
+}
+
+const githubPicture = (account: string) => (/^[A-Za-z0-9-]{1,39}$/.test(account) ? fetchImage(`https://github.com/${account}.png?size=128`) : Promise.resolve(undefined));
+
+/** The picture of the GitHub account an npm or PyPI package, or a ghcr.io image, comes from. */
+async function packagePicture(command: string[]): Promise<ServerIcon | undefined> {
+	const words = command.slice(1).filter((word) => !word.startsWith("-"));
+	const tool = command[0]?.split("/").at(-1) ?? "";
+	const image = words.map((word) => /^ghcr\.io\/([^/]+)\//.exec(word)?.[1]).find(Boolean);
+	if (image) return githubPicture(image);
+	const name = words[0]?.replace(/(?<=.)@.*$/, "").replace(/[=<>[].*$/, "");
+	if (!name || !/^(@[\w.-]+\/)?[\w.-]+$/.test(name)) return undefined;
+	const about = ["npx", "bunx", "pnpx"].includes(tool) ? `https://registry.npmjs.org/${name.replace("/", "%2F")}/latest` : ["uvx", "pipx"].includes(tool) ? `https://pypi.org/pypi/${name}/json` : undefined;
+	const page = about ? await fetchLimited(about, "application/json") : undefined;
+	const account = page ? /github\.com[/:]([A-Za-z0-9-]+)\//.exec(new TextDecoder().decode(page.data).slice(0, 200_000))?.[1] : undefined;
+	return account ? githubPicture(account) : undefined;
 }
 
 async function readCache(name: string): Promise<{ meta: Meta; icon?: ServerIcon } | undefined> {
@@ -85,45 +227,33 @@ async function readCache(name: string): Promise<{ meta: Meta; icon?: ServerIcon 
 	}
 }
 
-async function writeCache(name: string, icon: ServerIcon | undefined): Promise<void> {
+async function writeCache(name: string, icon: Found | undefined): Promise<void> {
 	await mkdir(iconDir(), { recursive: true, mode: 0o700 });
 	if (icon) await Bun.write(join(iconDir(), `${safe(name)}.img`), icon.data);
-	const meta: Meta = { fetchedAt: Date.now(), ...(icon ? { type: icon.type } : {}) };
+	const now = Date.now();
+	const meta: Meta = { chosen: CHOSEN, fetchedAt: now, ...(icon ? { type: icon.type } : {}), ...(icon?.keepMs ? { until: now + icon.keepMs } : {}) };
 	await Bun.write(join(iconDir(), `${safe(name)}.json`), JSON.stringify(meta));
 }
 
-/** The best of the server's own icons: light theme first, then the largest. */
-async function fromServerInfo(icons: Icon[] | undefined): Promise<ServerIcon | undefined> {
-	if (!Array.isArray(icons) || icons.length === 0) return undefined;
+/** The server's own icons: light theme first, then the largest. */
+function ownSources(icons: Icon[] | undefined): Source[] {
+	if (!Array.isArray(icons)) return [];
 	const size = (icon: Icon) => Math.max(0, ...(icon.sizes ?? []).map((s) => (s === "any" ? 1024 : Number.parseInt(s, 10) || 0)));
-	const ranked = [...icons].filter((icon) => typeof icon?.src === "string").sort((a, b) => Number(b.theme !== "dark") - Number(a.theme !== "dark") || size(b) - size(a));
-	for (const icon of ranked) {
-		const found = await fetchImage(icon.src);
-		if (found) return found;
-	}
-	return undefined;
+	return icons
+		.filter((icon) => typeof icon?.src === "string")
+		.sort((a, b) => Number(b.theme !== "dark") - Number(a.theme !== "dark") || size(b) - size(a))
+		.slice(0, 6)
+		.map((icon) => async () => {
+			const found = await fetchImage(icon.src);
+			return found && { ...found, own: true };
+		});
 }
 
-async function fromWebsite(serverUrl: string): Promise<ServerIcon | undefined> {
-	let host: string;
-	try {
-		host = new URL(serverUrl).hostname;
-	} catch {
-		return undefined;
-	}
-	// ${secret:…} references and local servers have no website to ask.
-	if (!host || isPrivateHost(host)) return undefined;
-	const labels = host.split(".");
-	const hosts = [...new Set([labels.length > 2 && /^(mcp|api)(-|$)/.test(labels[0] as string) ? labels.slice(1).join(".") : host, labels.slice(-2).join(".")])];
-	for (const candidate of hosts) {
-		const page = await fetchLimited(`https://${candidate}/`, "text/html");
-		const links = page ? iconLinks(new TextDecoder().decode(page.data), page.url) : [];
-		for (const link of [...links, `https://${candidate}/favicon.ico`]) {
-			const found = await fetchImage(link);
-			if (found) return found;
-		}
-	}
-	return undefined;
+/** The icons a site's front page names, best first, then its favicon. */
+async function fromWebsite(host: string): Promise<ServerIcon | undefined> {
+	const page = await fetchLimited(`https://${host}/`, "text/html");
+	const links = page ? iconLinks(new TextDecoder().decode(page.data), page.url) : [];
+	return best([...links.slice(0, 5), `https://${host}/favicon.ico`].map((link) => () => fetchImage(link)));
 }
 
 /** `<link rel="…icon…">` hrefs, best first: apple-touch-icon, then the largest declared size. */
@@ -165,7 +295,7 @@ async function fetchLimited(src: string, want: string): Promise<{ data: Uint8Arr
 	if (url.protocol !== "https:" || isPrivateHost(url.hostname)) return undefined;
 	try {
 		const signal = AbortSignal.timeout(TIMEOUT_MS);
-		const headers = { "user-agent": "Plugboard (icon fetch)", accept: want === "text/html" ? "text/html" : "image/*" };
+		const headers = { "user-agent": "Plugboard (icon fetch)", accept: want === "image/" ? "image/*" : want };
 		// Redirects one hop at a time: each must stay on https and off this machine and its network
 		// before it is requested, not only after.
 		let response = await fetch(url, { signal, headers, redirect: "manual" });
@@ -183,7 +313,7 @@ async function fetchLimited(src: string, want: string): Promise<{ data: Uint8Arr
 		if (!type.startsWith(want) && !looksLikeIco) return undefined;
 		if (Number(response.headers.get("content-length") ?? 0) > MAX_BYTES * 4) return undefined;
 		const data = new Uint8Array(await response.arrayBuffer());
-		if (data.length === 0 || data.length > (want === "text/html" ? MAX_BYTES * 4 : MAX_BYTES)) return undefined;
+		if (data.length === 0 || data.length > (want === "image/" ? MAX_BYTES : MAX_BYTES * 4)) return undefined;
 		return { data, type: looksLikeIco && !type.startsWith("image/") ? "image/x-icon" : type, url: final.href };
 	} catch {
 		return undefined;
@@ -192,12 +322,3 @@ async function fetchLimited(src: string, want: string): Promise<{ data: Uint8Arr
 
 /** Redirects an icon fetch follows. */
 const MAX_REDIRECTS = 4;
-
-/** Loopback, link-local, and private-network hosts by their literal name: never fetched. */
-function isPrivateHost(host: string): boolean {
-	const h = host.toLowerCase().replace(/^\[|\]$/g, "");
-	if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
-	if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
-	// IPv6 literals only: unique-local (fc00::/7) and link-local (fe80::/10).
-	return h.includes(":") && (h === "::1" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h));
-}

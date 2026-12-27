@@ -68,8 +68,20 @@ let failing = false;
 let home: string;
 let config: string;
 
+/** The catalog of integrations.sh, as far as Discover reads it. */
+const DIRECTORY = [
+	{ id: "claude/spotify", kind: "mcp", slug: "spotify", name: "Spotify", description: "Discover music and podcasts.", domain: "spotify.com", feeds: ["claude", "openai"], connectUrl: "https://mcp.spotify.example/mcp" },
+	{ id: "openai/sticky", kind: "mcp", slug: "sticky", name: "Music Sticky", description: "A widget.", domain: "sticky.example", feeds: ["openai"], connectUrl: "https://mcp.sticky.example/mcp" },
+	// Also in the registry: one entry, with who lists it.
+	{ id: "claude/zeta", kind: "mcp", slug: "zeta", name: "Zeta", description: "", domain: "zeta.dev", feeds: ["claude"], connectUrl: "https://mcp.zeta.dev/one" },
+	{ id: "claude/tenant", kind: "mcp", slug: "tenant", name: "Tenant music", description: "", domain: "tenant.example", feeds: ["claude"], connectUrl: "https://{tenant}.example.com/mcp" },
+	{ id: "x/api", kind: "openapi", slug: "music-api", name: "Music API", description: "", domain: "music.example", feeds: [] },
+];
+
 function serve(request: Request): Response {
 	const url = new URL(request.url);
+	if (url.pathname === "/api.json") return Response.json({ version: "1", data: DIRECTORY });
+	if (url.pathname === "/api/domains.json") return Response.json({ version: "1", data: [{ domain: "spotify.com", popularity: 9000 }] });
 	requests.push(`${url.pathname}${url.search}`);
 	if (failing) return new Response("down", { status: 503 });
 	if (request.headers.get("user-agent") !== "Plugboard") return new Response("who are you", { status: 403 });
@@ -88,7 +100,7 @@ function serve(request: Request): Response {
 }
 
 async function plug(args: string[], extraEnv: Record<string, string> = {}): Promise<{ code: number; out: string; err: string }> {
-	const env = { ...(process.env as Record<string, string>), PLUG_HOME: home, PLUG_CONFIG: config, HOME: home, OTEL_SDK_DISABLED: "true", PLUG_REGISTRY_URL: `http://127.0.0.1:${registry.port}`, ...extraEnv };
+	const env = { ...(process.env as Record<string, string>), PLUG_HOME: home, PLUG_CONFIG: config, HOME: home, OTEL_SDK_DISABLED: "true", PLUG_REGISTRY_URL: `http://127.0.0.1:${registry.port}`, PLUG_DIRECTORY_URL: `http://127.0.0.1:${registry.port}`, ...extraEnv };
 	const proc = Bun.spawn([process.execPath, main, ...args], { cwd: daemon, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
 	const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 	return { code, out, err };
@@ -132,6 +144,7 @@ describe("plug discover", () => {
 			publisher: "linear.app",
 			// The http icon is skipped.
 			icon: "https://static.linear.app/icon-256.png",
+			iconSite: "https://linear.app",
 			install: { kind: "remote", url: "https://mcp.linear.app/mcp", transport: "streamable-http", inputs: [] },
 		});
 		const search = requests.find((path) => path.includes("search="));
@@ -172,6 +185,24 @@ describe("plug discover", () => {
 		expect(entriesOf(await plug(["discover", "slack", "--json"]))[0]).toMatchObject({ registryName: "plugboard/slack", needsOwnApp: true });
 		// Two letters of something else find nothing by accident.
 		expect(await first("xq")).toBeUndefined();
+	});
+
+	it("adds servers from Claude's and ChatGPT's directories, and says whose list they are on", async () => {
+		const music = entriesOf(await plug(["discover", "music", "--json"]));
+		expect(music.map((entry) => entry.title).sort()).toEqual(["Music Sticky", "Spotify"]);
+		expect(entriesOf(await plug(["discover", "spotify", "--json"]))[0]).toMatchObject({ registryName: "directory/spotify", suggestedName: "spotify", title: "Spotify", official: false, listedBy: ["Claude", "ChatGPT"], publisher: "spotify.com", iconSite: "https://spotify.com", install: { url: "https://mcp.spotify.example/mcp" } });
+		// In both: the registry's entry once, with the listing.
+		const zeta = entriesOf(await plug(["discover", "zeta-one", "--json"]));
+		expect(zeta.filter((entry) => entry.install.url === "https://mcp.zeta.dev/one")).toHaveLength(1);
+		expect(zeta[0]).toMatchObject({ registryName: "dev.zeta/zeta-one", listedBy: ["Claude"] });
+		expect(JSON.parse((await plug(["discover", "add", "directory/spotify", "--no-connect", "--json"])).out)).toMatchObject({ added: "spotify", entry: { url: "https://mcp.spotify.example/mcp" } });
+	});
+
+	it("searches the registry alone while the catalog is down", async () => {
+		const other = await mkdtemp(join(tmpdir(), "plug-discover-alone-"));
+		const alone = await plug(["discover", "acme", "--json"], { PLUG_HOME: other, PLUG_DIRECTORY_URL: "http://127.0.0.1:9" });
+		expect(entriesOf(alone)[0]?.registryName).toBe("io.github.acme/widgets-mcp");
+		await rm(other, { recursive: true, force: true });
 	});
 
 	it("gives every publisher a turn before one that publishes hundreds", async () => {

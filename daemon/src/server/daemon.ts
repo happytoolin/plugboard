@@ -7,6 +7,7 @@ import {
 	originValidationResponse,
 } from "@modelcontextprotocol/server";
 import { ROOT_CONTEXT, SpanKind, SpanStatusCode } from "@opentelemetry/api";
+import { displayName } from "../brand/names.ts";
 import pkg from "../../package.json" with { type: "json" };
 import { ATTR_HTTP_REQUEST_METHOD, ATTR_HTTP_RESPONSE_STATUS_CODE, ATTR_MCP_METHOD_NAME, ATTR_URL_PATH, PB } from "../trace/semconv.ts";
 import { emitEvent, extractContext, inSpan } from "../trace/telemetry.ts";
@@ -314,6 +315,8 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 				policy: { default: config.policy.default, rules: Object.keys(config.policy.rules).length },
 				servers: Object.entries(config.servers).map(([name, server]) => ({
 					name,
+					// The name as people write it, for showing: ClickHouse Cloud, AWS.
+					title: displayName(name, { ...(server.kind === "http" ? { url: server.url } : {}), ...(pool.get(name)?.serverInfo?.title ? { title: pool.get(name)?.serverInfo?.title as string } : {}) }),
 					kind: server.kind,
 					enabled: server.enabled,
 					readOnly: server.readOnly,

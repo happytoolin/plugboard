@@ -1,6 +1,9 @@
 import { mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { stateDir } from "../paths.ts";
+import { type DirectoryEntry, type Listing, loadDirectory } from "../brand/directory.ts";
+import { hostOf, matchKey, registrable, SHARED_HOSTS } from "../brand/domains.ts";
+import { displayName, respell } from "../brand/names.ts";
 import type { PlugConfig } from "../config/types.ts";
 import { hasReferences, secretAccount } from "../secrets/resolve.ts";
 import { vault } from "../secrets/vault.ts";
@@ -43,6 +46,10 @@ export interface DiscoverEntry {
 	ownDomain: boolean;
 	publisher: string;
 	category?: Category;
+	/** Whose directory lists it, where a person checked it first. */
+	listedBy?: Listing[];
+	/** The page to take its icon from when it has none of its own (`/api/site-icon`). */
+	iconSite?: string;
 	/** The company lets in only apps it knows: signing in takes a client id of the person's own. */
 	needsOwnApp?: boolean;
 	icon?: string;
@@ -58,6 +65,8 @@ interface Listed {
 	/** The remote URL or package identifier, in the form `matchKey` gives configured servers. */
 	match: string;
 	published: number;
+	/** How popular its domain is, when the catalog says. */
+	popularity?: number;
 }
 
 const DEFAULT_REGISTRY = "https://registry.modelcontextprotocol.io";
@@ -83,12 +92,6 @@ const SEARCH_PAGES = 3;
  *  - proxies that re-publish other companies' servers (`ai.smithery/smithery-notion` is Smithery's
  *    gateway to Notion). Zapier is one too, for other companies' servers.
  */
-const SHARED_HOSTS = new Set([
-	"vercel.app", "netlify.app", "pages.dev", "workers.dev", "trycloudflare.com", "github.io", "gitlab.io",
-	"herokuapp.com", "onrender.com", "fly.dev", "railway.app", "replit.app", "repl.co", "glitch.me", "web.app",
-	"firebaseapp.com", "azurewebsites.net", "ngrok.io", "ngrok-free.app", "ngrok.app", "loca.lt", "lovable.app",
-	"streamlit.app", "deno.dev", "val.run", "run.app", "amazonaws.com", "cloudfront.net", "cloudfunctions.net", "supabase.co",
-]);
 const PROXIES = new Set([
 	"smithery.ai", "glama.ai", "mcp.so", "pipedream.com", "composio.dev", "klavis.ai",
 	// Seen in the registry republishing other services.
@@ -173,23 +176,6 @@ async function searchRegistry(search: string, pages: number): Promise<unknown[]>
 }
 
 // --- Who published it ---------------------------------------------------------------------------
-
-/** Registrable domain without a public-suffix list: the last two labels, or three under `co.uk` and friends. */
-function registrable(host: string): string {
-	const labels = host.toLowerCase().replace(/\.$/, "").split(".");
-	const last = labels.at(-1) ?? "";
-	const second = labels.at(-2) ?? "";
-	const take = labels.length > 2 && last.length === 2 && ["co", "com", "org", "net", "ac", "gov", "edu", "or"].includes(second) ? 3 : 2;
-	return labels.slice(-take).join(".");
-}
-
-function hostOf(url: string | undefined): string | undefined {
-	try {
-		return url ? new URL(url).hostname : undefined;
-	} catch {
-		return undefined;
-	}
-}
 
 interface Publisher {
 	/** Shown to people: the owner's domain, a GitHub user, or the full address on a shared host. */
@@ -347,19 +333,6 @@ function pickInstall(server: Json): { install: Install; match: string } | undefi
 	return undefined;
 }
 
-/** What identifies a server across versions: a URL without its query, or a package without its version. */
-function matchKey(value: string): string {
-	if (/^https?:\/\//i.test(value)) {
-		try {
-			const url = new URL(value);
-			return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}`.toLowerCase();
-		} catch {
-			return value;
-		}
-	}
-	return (/^(@?[^@=:\s]+)/.exec(value)?.[1] ?? value).toLowerCase();
-}
-
 /** One registry item as a Listed entry, or undefined when it is retired or nothing in it can be run. */
 function listEntry(raw: unknown): Listed | undefined {
 	if (!isObject(raw) || !isObject(raw.server)) return undefined;
@@ -376,7 +349,9 @@ function listEntry(raw: unknown): Listed | undefined {
 	const suggestedName = known?.name ?? suggestName(registryName, publisher, ownDomain);
 	const websiteUrl = text(server.websiteUrl);
 	const icon = pickIcon(server);
-	const title = known?.title ?? text(server.title) ?? suggestedName.replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+	const title = known?.title ?? respell(text(server.title) ?? displayName(suggestedName));
+	const github = /^io\.github\.([^/]+)\//i.exec(registryName)?.[1];
+	const iconSite = known?.website ?? websiteUrl ?? (github ? `https://github.com/${github}` : picked.install.kind === "remote" ? picked.install.url : publisher.domain ? `https://${publisher.name}` : undefined);
 	return {
 		entry: {
 			registryName,
@@ -390,6 +365,7 @@ function listEntry(raw: unknown): Listed | undefined {
 			publisher: publisher.name,
 			...(known ? { category: known.category } : {}),
 			...(icon ? { icon } : {}),
+			...(iconSite ? { iconSite } : {}),
 			install: picked.install,
 		},
 		label: publisher.label,
@@ -412,7 +388,7 @@ function directEntry(known: KnownServer & { url: string }): Listed {
 			suggestedName: known.name,
 			title: known.title,
 			description: known.description ?? "",
-			...(known.website ? { websiteUrl: known.website } : {}),
+			...(known.website ? { websiteUrl: known.website, iconSite: known.website } : {}),
 			version: "",
 			official: true,
 			ownDomain: true,
@@ -429,6 +405,34 @@ function directEntry(known: KnownServer & { url: string }): Listed {
 		label: known.name,
 		match: matchKey(known.url),
 		published: 0,
+	};
+}
+
+/** What `plug discover add` takes for a server from the catalog of integrations.sh. */
+const LISTED = "directory/";
+
+/** A server from Claude's or ChatGPT's directory, or found by integrations.sh on a service's own domain. */
+function catalogEntry(found: DirectoryEntry): Listed {
+	const host = hostOf(found.url) ?? "";
+	return {
+		entry: {
+			registryName: `${LISTED}${found.slug}`,
+			suggestedName: suggestName(`x/${found.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}`, { name: found.domain, label: found.domain.split(".")[0] ?? "" }, false),
+			title: respell(found.name === found.domain ? displayName(found.domain.split(".")[0] ?? found.name) : found.name),
+			description: found.description,
+			websiteUrl: `https://${found.domain}`,
+			iconSite: `https://${found.domain}`,
+			version: "",
+			official: false,
+			ownDomain: registrable(host) === registrable(found.domain),
+			publisher: found.domain,
+			...(found.listedBy.length ? { listedBy: found.listedBy } : {}),
+			install: { kind: "remote", url: found.url, transport: /\/sse\/?$/.test(found.url) ? "sse" : "streamable-http", inputs: [] },
+		},
+		label: found.domain.split(".")[0] ?? "",
+		match: matchKey(found.url),
+		published: 0,
+		popularity: found.popularity,
 	};
 }
 
@@ -472,7 +476,10 @@ function fit(listed: Listed, typed: readonly string[]): number {
 	const told = typed.filter((word) => starts(word, about)).length / Math.max(1, typed.length);
 	// A name that is about little else fits better than one long list of products.
 	const focus = (hits * typed.length) / Math.max(typed.length, new Set(name).size);
-	return (listed.label === typed.join("") ? 3 : 0) + hits * 3 + focus * 2 + told + (ownDomain ? 0.5 : 0) + (install.kind === "remote" ? 0.25 : 0);
+	// Someone checked what a directory lists. ChatGPT's also has many small widgets made for its chat.
+	const listing = listed.entry.official || listed.entry.listedBy?.includes("Claude") || listed.entry.listedBy?.includes("integrations.sh") ? 2.5 : listed.entry.listedBy ? 1 : 0;
+	const matched = hits + told > 0 ? listing + (listed.popularity ? 0.5 : 0) : 0;
+	return (listed.label === typed.join("") ? 3 : 0) + hits * 3 + focus * 2 + told + matched + (ownDomain ? 0.5 : 0) + (install.kind === "remote" ? 0.25 : 0);
 }
 
 /** Best fit first, and no publisher more than twice before the others have had their turn: some publish hundreds. */
@@ -501,7 +508,7 @@ interface PopularCache {
 const popularPath = () => join(stateDir(), "registry", "popular.json");
 
 /** A different registry or a different list is a different cache. */
-const popularKey = () => `v2|${registryBase()}|${KNOWN.map((known) => known.registry ?? known.url).join(",")}`;
+const popularKey = () => `v3|${registryBase()}|${KNOWN.map((known) => known.registry ?? known.url).join(",")}`;
 
 async function readPopularCache(): Promise<PopularCache | undefined> {
 	try {
@@ -537,6 +544,8 @@ async function mapLimit<T, R>(items: T[], limit: number, work: (item: T) => Prom
 async function loadPopular(refresh: boolean): Promise<PopularCache> {
 	const cached = refresh ? undefined : await readPopularCache();
 	if (cached && Date.now() - cached.cachedAt < POPULAR_TTL_MS) return cached;
+	// The catalog as well: names and icons use it, and the app asks for this list when it starts.
+	const catalog = loadDirectory(refresh);
 	const results = await mapLimit([...KNOWN], POPULAR_CONCURRENCY, async (known) => {
 		try {
 			return { entry: await knownEntry(known), asked: !isDirect(known), error: undefined };
@@ -544,6 +553,7 @@ async function loadPopular(refresh: boolean): Promise<PopularCache> {
 			return { entry: undefined, asked: true, error: error instanceof Error ? error.message : String(error) };
 		}
 	});
+	await catalog;
 	const failures = results.filter((result) => result.error);
 	if (failures.length > 0 && failures.length === results.filter((result) => result.asked).length) {
 		// Offline: an old list is better than none (its age is shown). Not when asked to refresh.
@@ -564,7 +574,7 @@ interface SearchCache {
 }
 
 const searchesPath = () => join(stateDir(), "registry", "searches.json");
-const searchesKey = () => `v2|${registryBase()}`;
+const searchesKey = () => `v3|${registryBase()}`;
 
 async function readSearches(): Promise<SearchCache> {
 	try {
@@ -578,15 +588,29 @@ async function readSearches(): Promise<SearchCache> {
 
 /** The well-known servers a search means, then the registry's matches, each server once. */
 async function findAll(query: string): Promise<Listed[]> {
-	const [known, found] = await Promise.all([
+	const typed = wordsOf(query);
+	const [known, catalog, found] = await Promise.all([
 		// One that can't be read is only missing from the top.
 		Promise.all(knownFor(query).slice(0, MOST_KNOWN).map((one) => knownEntry(one).catch(() => undefined))),
-		searchRegistry(query, SEARCH_PAGES),
+		loadDirectory(),
+		// The registry only: with it down, the others' matches are still worth showing.
+		searchRegistry(query, SEARCH_PAGES).catch((error: unknown) => error as Error),
 	]);
+	const listed = catalog.map(catalogEntry).filter(({ entry, label }) => typed.length > 0 && typed.every((word) => starts(word, [...wordsOf(`${entry.title} ${entry.description}`), label])));
+	if (found instanceof Error && known.every((one) => !one) && listed.length === 0) throw found;
 	const top = known.filter((listed): listed is Listed => listed !== undefined);
-	const seen = new Set(top.flatMap((listed) => [listed.entry.registryName, listed.match]));
-	const others = found.map(listEntry).filter((listed): listed is Listed => listed !== undefined && !seen.has(listed.entry.registryName) && !seen.has(listed.match));
-	return [...top, ...rank(others, query)];
+	const seen = new Set(top.flatMap((one) => [one.entry.registryName, one.match]));
+	// The same server in both: the registry's entry, which knows its keys, with who else lists it.
+	const byMatch = new Map(catalog.map((one) => [matchKey(one.url), one]));
+	// A well-known server found some other way is still that server, ✓ and all.
+	const famous = new Map((await readPopularCache())?.entries.map((one) => [one.match, one]));
+	const others = (found instanceof Error ? [] : found.map(listEntry)).filter((one): one is Listed => one !== undefined && !seen.has(one.entry.registryName) && !seen.has(one.match));
+	for (const one of others) {
+		const twin = byMatch.get(one.match);
+		if (twin?.listedBy.length) one.entry.listedBy = twin.listedBy;
+		seen.add(one.match);
+	}
+	return [...top, ...rank([...others, ...listed.filter((one) => !seen.has(one.match))].map((one) => famous.get(one.match) ?? one), query)];
 }
 
 /** A search's matches, read from the registry at most once an hour, and the last answer while it can't be reached. */
@@ -691,9 +715,10 @@ async function discoverAdd(ctx: Context, argv: string[]): Promise<number> {
 	if (!registryName || extra.length > 0) throw new UsageError(DISCOVER_USAGE);
 
 	const direct = KNOWN.filter(isDirect).find((known) => `${DIRECT}${known.name}` === registryName);
-	const body = direct ? undefined : await registryGet(`/v0.1/servers/${encodeURIComponent(registryName)}/versions/latest`);
-	if (!direct && body === undefined) throw new UsageError(`No server named "${registryName}" in the MCP Registry. Find it with: plug discover <query>`);
-	const listed = direct ? directEntry(direct) : listEntry(body);
+	const catalog = registryName.startsWith(LISTED) ? (await loadDirectory()).find((one) => `${LISTED}${one.slug}` === registryName) : undefined;
+	const body = direct || catalog ? undefined : await registryGet(`/v0.1/servers/${encodeURIComponent(registryName)}/versions/latest`);
+	if (!direct && !catalog && body === undefined) throw new UsageError(`No server named "${registryName}" in the MCP Registry. Find it with: plug discover <query>`);
+	const listed = direct ? directEntry(direct) : catalog ? catalogEntry(catalog) : listEntry(body);
 	if (!listed) throw new UsageError(`"${registryName}" is retired, or has nothing Plugboard can run (it needs a streamable-http or sse remote, or an npm, pypi, or oci package).`);
 
 	const { install } = listed.entry;
