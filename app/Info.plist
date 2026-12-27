@@ -2,34 +2,49 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleIdentifier</key><string>dev.plugboard.app</string>
-	<key>CFBundleName</key><string>Plugboard</string>
-	<key>CFBundleDisplayName</key><string>Plugboard</string>
-	<key>CFBundleExecutable</key><string>Plugboard</string>
-	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>0.1.0</string>
-	<key>CFBundleVersion</key><string>1</string>
-	<key>NSHumanReadableCopyright</key><string>Copyright © 2026 spa5k. MIT License.</string>
-	<key>LSMinimumSystemVersion</key><string>15.0</string>
-	<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
-	<key>NSHighResolutionCapable</key><true/>
-	<!-- AppIcon.icon, compiled by build.sh: Assets.car (macOS 26+) and AppIcon.icns (earlier). -->
-	<key>CFBundleIconName</key><string>AppIcon</string>
-	<key>CFBundleIconFile</key><string>AppIcon</string>
-	<!-- plugboard://servers/<name>: the sign-in result page's "Open Plugboard" button. -->
+	<key>CFBundleDisplayName</key>
+	<string>Plugboard</string>
+	<key>CFBundleExecutable</key>
+	<string>Plugboard</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>dev.plugboard.app</string>
+	<key>CFBundleName</key>
+	<string>Plugboard</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0-alpha.1</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
-			<key>CFBundleURLName</key><string>dev.plugboard.app</string>
-			<key>CFBundleURLSchemes</key><array><string>plugboard</string></array>
+			<key>CFBundleURLName</key>
+			<string>dev.plugboard.app</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>plugboard</string>
+			</array>
 		</dict>
 	</array>
-	<!-- Starts as a menu bar app; it adds its Dock icon at launch unless "Show in Dock" is off. -->
-	<key>LSUIElement</key><true/>
-	<!-- The daemon's API is plain HTTP on 127.0.0.1. -->
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<key>LSUIElement</key>
+	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsLocalNetworking</key><true/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
 	</dict>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 spa5k. MIT License.</string>
 </dict>
 </plist>
