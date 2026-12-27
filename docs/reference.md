@@ -25,7 +25,9 @@ plug connect claude-code             # or: codex, cursor, pi, claude-desktop, de
 plug import                          # list servers already set up in other clients; plug import --all adds them
 ```
 
-Find servers in the official MCP Registry with `plug discover [query]`, and add one with `plug discover add <registry name>`. Well-known companies’ own servers come first, from a hand-checked list (`daemon/src/cli/known-servers.ts`) that also has companies missing from the registry; ✓ marks those. The registry itself only proves who owns a domain. Plugboard keeps the popular list for a day and each search for an hour, and shows the last copy while the registry can't be reached; `--refresh` asks again.
+Find servers in the official MCP Registry with `plug discover [query]`, and add one with `plug discover add <registry name>`. Well-known companies’ own servers come first, from a hand-checked list (`daemon/src/cli/known-servers.ts`) that also has companies missing from the registry; ✓ marks those. The registry itself only proves who owns a domain. A search also covers Claude’s and ChatGPT’s directories, through the open catalog of integrations.sh.
+
+A server that moved gets its new address with `plug edit <server> --url <url>`; its note, rules, and key stay, and its sign-in is asked for again. Slack, HubSpot, Box, and Dropbox let in only apps they know: make one there with the redirect URL Plugboard shows, then `plug edit <server> --client-id <id> --client-secret -` (the secret on stdin; it goes to the vault) and `plug auth <server>`. Plugboard keeps the popular list for a day and each search for an hour, and shows the last copy while the registry can't be reached; `--refresh` asks again.
 
 `install-local` replaces the binary by renaming a new file over it. Copying onto the installed
 binary in place makes macOS kill every later run of it (its code signature is cached per file).
