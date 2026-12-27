@@ -173,11 +173,11 @@ that only tighten happen at once. Anything that loosens (turning on, allowing, a
 dropped rule or mask, a raised limit, a new argument) asks you first, showing the agent's
 reason.
 
-Once things are set up, lock them: in the app, **Settings → Agents → Changes by agents**:
+Once things are set up, lock them: in the app, **Settings → Agent Access**:
 
-- **Tightening at once, loosening asks** (the default).
-- **Ask me for every change.**
-- **Locked:** agents can read settings but not change them, and the tools that change things are
+- **Ask before agents get more access** (the default).
+- **Ask before every change.**
+- **Don’t allow changes:** agents can read settings but not change them, and the tools that change things are
   hidden from them.
 
 Only the app changes this; there is no CLI command, so an agent can't unlock it by running one. Making
@@ -343,7 +343,7 @@ yourself:
   question tells you beforehand. It never learns tools labeled destructive, tools that run any code
   or SQL or touch secrets, writes on read-only servers, or tools you set to `ask` by name. The app
   shows a notification with **Undo**, and lists learned tools under Settings → Approvals with
-  **Keep** and **Undo** until you choose. Undo sets the tool to `ask` by name, so it isn't learned
+  **Keep** and **Ask Again** until you choose. Undo and Ask Again set the tool to `ask` by name, so it isn't learned
   again; `plug policy set <tool> ask` does the same.
 
 The first answer wins. With no answer in 2 minutes (`approvals.timeoutMs`), the call is denied
