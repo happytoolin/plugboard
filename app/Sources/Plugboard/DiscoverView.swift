@@ -8,9 +8,16 @@ struct DiscoverEntry: Decodable, Identifiable, Sendable {
 	let title: String
 	let description: String
 	let websiteUrl: String?
+	/// Empty for a company's own address that isn't in the registry.
 	let version: String
-	/// Published by the service itself (its own domain), not a proxy or a community wrapper.
+	/// A well-known company's own server, on Plugboard's hand-checked list (daemon/src/cli/known-servers.ts).
 	let official: Bool
+	/// Published from the domain it runs on: says who owns the domain, not that it can be trusted.
+	let ownDomain: Bool?
+	/// What it is for; only well-known servers have one.
+	let category: String?
+	/// The company lets in only apps it knows: signing in needs a client id the person makes there.
+	let needsOwnApp: Bool?
 	let publisher: String
 	let icon: String?
 	let install: Install

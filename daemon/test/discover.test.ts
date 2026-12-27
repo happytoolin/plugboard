@@ -32,7 +32,7 @@ const CATALOG = [
 		remotes: [{ type: "streamable-http", url: "https://server.smithery.ai/@smithery/notion/mcp", headers: [{ name: "Authorization", description: "Smithery key", isRequired: true, isSecret: true, value: "Bearer {smithery_api_key}" }] }],
 	}),
 	item({ name: "com.notion/mcp", description: "Notion's own server.", version: "2.0.0", remotes: [{ type: "streamable-http", url: "https://mcp.notion.com/mcp" }, { type: "sse", url: "https://mcp.notion.com/sse" }] }),
-	// A GitHub account, so never "official", even when it is the vendor's own account.
+	// GitHub's own account: its exact name is on the list of well-known companies.
 	item({ name: "io.github.github/github-mcp-server", title: "GitHub", description: "GitHub's server.", version: "2.0.3", remotes: [{ type: "streamable-http", url: "https://api.githubcopilot.com/mcp/" }] }),
 	// Anyone can publish under their own subdomain of a shared host.
 	item({ name: "app.vercel.rogue/rogue", title: "Rogue", description: "Not Vercel.", version: "0.1.0", websiteUrl: "https://rogue.vercel.app", remotes: [{ type: "streamable-http", url: "https://rogue.vercel.app/mcp" }] }),
@@ -54,6 +54,8 @@ const CATALOG = [
 		],
 	}),
 	item({ name: "com.old/retired", description: "Gone.", version: "0.0.1", remotes: [{ type: "streamable-http", url: "https://old.example.com/mcp" }] }, { ...ok, status: "deleted" }),
+	...[1, 2, 3, 4, 5].map((n) => item({ name: `com.bulk/stack-${n}`, title: `Stack ${n}`, description: "One of many.", version: "1.0.0", remotes: [{ type: "streamable-http", url: `https://bulk.com/${n}` }] })),
+	item({ name: "com.quiet/stack", title: "Quiet Stack", description: "The only one.", version: "1.0.0", remotes: [{ type: "streamable-http", url: "https://quiet.com/mcp" }] }),
 	item({ name: "dev.zeta/zeta-one", description: "First page.", version: "1.0.0", remotes: [{ type: "streamable-http", url: "https://mcp.zeta.dev/one" }] }),
 	item({ name: "dev.zeta/zeta-two", description: "Second page.", version: "1.0.0", remotes: [{ type: "streamable-http", url: "https://mcp.zeta.dev/two" }] }),
 ];
@@ -125,13 +127,16 @@ describe("plug discover", () => {
 			websiteUrl: "https://linear.app",
 			version: "1.0.2",
 			official: true,
+			ownDomain: true,
+			category: "Work",
 			publisher: "linear.app",
 			// The http icon is skipped.
 			icon: "https://static.linear.app/icon-256.png",
 			install: { kind: "remote", url: "https://mcp.linear.app/mcp", transport: "streamable-http", inputs: [] },
 		});
-		expect(requests[0]).toContain("search=linear");
-		expect(requests[0]).toContain("version=latest");
+		const search = requests.find((path) => path.includes("search="));
+		expect(search).toContain("search=linear");
+		expect(search).toContain("version=latest");
 	});
 
 	it("follows the registry's pages", async () => {
@@ -139,20 +144,40 @@ describe("plug discover", () => {
 		expect(names.sort()).toEqual(["dev.zeta/zeta-one", "dev.zeta/zeta-two"]);
 	});
 
-	it("calls only the owner of the service official", async () => {
+	it("calls only a well-known company's own server official", async () => {
 		const notion = entriesOf(await plug(["discover", "notion", "--json"]));
 		const official = notion.find((entry) => entry.registryName === "com.notion/mcp");
 		const proxy = notion.find((entry) => entry.registryName === "ai.smithery/smithery-notion");
 		expect(official).toMatchObject({ official: true, publisher: "notion.com", suggestedName: "notion", install: { kind: "remote", transport: "streamable-http", url: "https://mcp.notion.com/mcp" } });
-		expect(proxy).toMatchObject({ official: false, publisher: "smithery.ai" });
+		expect(proxy).toMatchObject({ official: false, ownDomain: false, publisher: "smithery.ai" });
 		// The official entry is listed first.
 		expect(notion[0]?.registryName).toBe("com.notion/mcp");
 
 		const github = entriesOf(await plug(["discover", "github-mcp-server", "--json"]))[0];
-		expect(github).toMatchObject({ official: false, publisher: "github", suggestedName: "github", title: "GitHub" });
+		expect(github).toMatchObject({ official: true, publisher: "github", suggestedName: "github", title: "GitHub", category: "Code" });
 
 		const rogue = entriesOf(await plug(["discover", "rogue", "--json"]))[0];
-		expect(rogue).toMatchObject({ official: false, publisher: "rogue.vercel.app" });
+		expect(rogue).toMatchObject({ official: false, ownDomain: false, publisher: "rogue.vercel.app" });
+		// Owning a domain is said, and isn't the same thing.
+		expect(entriesOf(await plug(["discover", "zeta-one", "--json"]))[0]).toMatchObject({ official: false, ownDomain: true, publisher: "zeta.dev" });
+	});
+
+	it("puts the company's own server first, found by name or by what it is for", async () => {
+		const first = async (query: string) => entriesOf(await plug(["discover", query, "--json"]))[0]?.registryName;
+		expect(await first("github")).toBe("io.github.github/github-mcp-server");
+		expect(await first("GitHub MCP server")).toBe("io.github.github/github-mcp-server");
+		expect(await first("pull request")).toBe("io.github.github/github-mcp-server");
+		// Not in the registry: its own address.
+		expect(entriesOf(await plug(["discover", "intercom", "--json"]))[0]).toMatchObject({ registryName: "plugboard/intercom", official: true, publisher: "intercom.com", version: "", install: { url: "https://mcp.intercom.com/mcp" } });
+		expect(entriesOf(await plug(["discover", "slack", "--json"]))[0]).toMatchObject({ registryName: "plugboard/slack", needsOwnApp: true });
+		// Two letters of something else find nothing by accident.
+		expect(await first("xq")).toBeUndefined();
+	});
+
+	it("gives every publisher a turn before one that publishes hundreds", async () => {
+		const names = entriesOf(await plug(["discover", "stack", "--json"])).map((entry) => entry.registryName);
+		expect(names.slice(0, 3).sort()).toEqual(["com.quiet/stack", "com.bulk/stack-1", "com.bulk/stack-2"].sort());
+		expect(names).toHaveLength(6);
 	});
 
 	it("skips retired entries", async () => {
@@ -171,7 +196,12 @@ describe("plug discover", () => {
 		requests = [];
 		const first = JSON.parse((await plug(["discover", "--json"])).out);
 		expect(first.source).toBe("popular");
-		expect(first.entries.map((entry: { registryName: string }) => entry.registryName)).toEqual(["app.linear/linear", "io.github.github/github-mcp-server", "com.notion/mcp"]);
+		const names = first.entries.map((entry: { registryName: string }) => entry.registryName);
+		expect(names.slice(0, 3)).toEqual(["io.github.github/github-mcp-server", "app.linear/linear", "com.notion/mcp"]);
+		// Companies outside the registry are there too; ones that need an app of the person's own are left to search.
+		expect(names).toContain("plugboard/datadog");
+		expect(names).not.toContain("plugboard/slack");
+		expect(first.entries.every((entry: { official: boolean; category?: string }) => entry.official && entry.category)).toBe(true);
 		expect(first.cachedAt).toBeNumber();
 		const asked = requests.length;
 		expect(asked).toBeGreaterThan(0);
@@ -298,6 +328,14 @@ describe("plug discover add", () => {
 		expect((await readConfig()).servers.widgets).toMatchObject({ command: "npx", args: ["-y", "@acme/widgets-mcp@1.2.3"], env: { WIDGET_KEY: "${secret:widgets-widget_key}" } });
 		expect((await plug(["secret", "ls"])).out).toContain("widgets-widget_key");
 		expect(entriesOf(await plug(["discover", "widgets", "--json"]))[0]?.added).toEqual(["widgets"]);
+	});
+
+	it("adds a company's own address that isn't in the registry, and says when it needs an app", async () => {
+		const added = await plug(["discover", "add", "plugboard/intercom", "--no-connect", "--json"]);
+		expect(JSON.parse(added.out)).toMatchObject({ added: "intercom", entry: { url: "https://mcp.intercom.com/mcp" } });
+		expect((await plug(["discover", "add", "plugboard/slack", "--no-connect"])).out).toContain("plug auth slack --client-id");
+		expect((await plug(["discover", "add", "plugboard/render", "--no-connect"])).err).toContain("--header 'Authorization=…'");
+		expect((await plug(["discover", "add", "plugboard/nobody", "--no-connect"])).err).toContain("No server named");
 	});
 
 	it("rejects the wrong kind of credential and unknown names", async () => {

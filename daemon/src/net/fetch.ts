@@ -1,4 +1,4 @@
-import { lookup } from "node:dns/promises";
+import { lookup, resolve6 } from "node:dns/promises";
 import { isIP } from "node:net";
 
 /**
@@ -6,13 +6,13 @@ import { isIP } from "node:net";
  *
  * Some resolvers (a VPN's, some routers') never answer when asked for the IPv6 address of a host that has none.
  * The IPv4 address is there in milliseconds, but the runtime's fetch waits for both, about 30 seconds: longer
- * than the registry and most servers are given. So when a full lookup stalls and IPv4 alone answers, the
+ * than the registry and most servers are given. So when the IPv6 answer stalls and IPv4's is there, the
  * request goes to that address, with the host's own name for the certificate and the Host header.
  *
- * On healthy networks this is one lookup per host every few minutes, and the request is left as it was.
+ * On healthy networks this is two quick lookups per host every few minutes, and the request is left as it was.
  */
 
-/** A healthy lookup of both kinds takes milliseconds; a stalled one takes seconds. */
+/** A healthy lookup takes milliseconds; a stalled one takes seconds. */
 const STALL_MS = 500;
 /** How long what was learned about a host holds. */
 const REMEMBER_MS = 5 * 60_000;
@@ -21,14 +21,15 @@ const MAX_HOSTS = 500;
 type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 export interface Lookups {
-	/** Every address; may stall. */
-	all: (host: string) => Promise<unknown>;
+	/** Settles when the resolver has answered about IPv6, whatever it said; may stall. */
+	v6: (host: string) => Promise<unknown>;
 	/** One IPv4 address. */
 	v4: (host: string) => Promise<string>;
 }
 
 const system: Lookups = {
-	all: (host) => lookup(host, { all: true }),
+	// Its own sockets, not the system's lookup threads: many stalled ones must not hold up the IPv4 lookups.
+	v6: (host) => resolve6(host),
 	v4: async (host) => (await lookup(host, { family: 4 })).address,
 };
 
@@ -37,18 +38,22 @@ export function steadyFetch(fetch: Fetch, lookups: Lookups = system, stallMs = S
 	const known = new Map<string, { address: Promise<string | undefined>; until: number }>();
 
 	const learn = async (host: string): Promise<string | undefined> => {
+		const v4 = lookups.v4(host).catch(() => undefined);
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const stalled = await Promise.race([
 			// A lookup that fails is fetch's to report, in its own words.
-			lookups.all(host).then(() => false, () => false),
+			lookups.v6(host).then(() => false, () => false),
 			new Promise<boolean>((resolve) => {
 				timer = setTimeout(() => resolve(true), stallMs);
 			}),
 		]);
 		clearTimeout(timer);
 		if (!stalled) return undefined;
-		// IPv4 may stall too (no network, a slow resolver): then nothing is gained by waiting for it.
-		return Promise.race([lookups.v4(host).catch(() => undefined), new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), stallMs * 4).unref?.())]);
+		// IPv4 may stall too (no network, a slow resolver): then nothing is gained by waiting longer.
+		const address = await Promise.race([v4, Bun.sleep(stallMs * 4).then(() => undefined)]);
+		// Only what was found out holds: next time may go better.
+		if (!address) known.delete(host);
+		return address;
 	};
 
 	const addressOf = (host: string): Promise<string | undefined> => {
