@@ -456,14 +456,14 @@ struct WaitingRequest: Equatable {
 			let own = approval.server == "plugboard"
 			place = own ? "In Plugboard’s settings" : "On \(store.title(of: approval.server))\(approval.destructive ? ", changes data" : "")"
 			server = own ? nil : approval.server
-			otherwise = "Denied"
+			otherwise = "Denies itself"
 			expires = approval.expires
 		} else {
 			return nil
 		}
 	}
 
-	/// "Denied in 1:44"
+	/// "Denies itself in 1:44"
 	func time(at now: Date) -> String {
 		let left = expires.timeIntervalSince(now)
 		// A broken expiry time must not crash the conversion.

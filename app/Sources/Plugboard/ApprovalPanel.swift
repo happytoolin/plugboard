@@ -203,7 +203,7 @@ private struct ApprovalCard: View {
 			}
 			HStack(spacing: 8) {
 				TimelineView(.periodic(from: .now, by: 1)) { context in
-					Text("Denied in \(countdown(to: approval.expires, at: context.date))")
+					Text("Denies itself in \(countdown(to: approval.expires, at: context.date))")
 						.font(.caption).foregroundStyle(.secondary).monospacedDigit()
 				}
 				Spacer()

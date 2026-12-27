@@ -22,7 +22,18 @@ struct AddServerSheet: View {
 	@State private var variable = ""
 	@State private var value = ""
 	@State private var json = Gallery.hooks?.json ?? ""
-	@State private var signIn = true
+	/// How a remote server knows who is asking.
+	enum Access: String, CaseIterable, Identifiable {
+		case browser = "Sign in in the browser"
+		case token = "Token or API key"
+		case none = "Nothing"
+		var id: Self { self }
+	}
+
+	@State private var access = Gallery.hooks?.access ?? .browser
+	@State private var header = "Authorization"
+	@State private var token = ""
+	private var signIn: Bool { access == .browser }
 	@State private var readOnly = false
 	@State private var note = ""
 	@State private var adding = false
@@ -58,7 +69,11 @@ struct AddServerSheet: View {
 					TextField("URL", text: $url, prompt: Text(verbatim: "https://mcp.example.com/mcp"))
 						.onChange(of: url) { _, value in if !nameEdited { name = suggestedName(value) } }
 					TextField("Name", text: nameBinding, prompt: Text("Required"))
-					Toggle("Sign in with OAuth", isOn: $signIn)
+					Picker("It needs", selection: $access) { ForEach(Access.allCases) { Text($0.rawValue).tag($0) } }
+					if access == .token {
+						TextField("Header", text: $header, prompt: Text("Authorization"))
+						SecureField("Token", text: $token, prompt: Text("Kept encrypted in Plugboard’s vault"))
+					}
 				case .local:
 					TextField("Command", text: $command, prompt: Text("npx -y @example/mcp-server"))
 						.onChange(of: command) { _, value in if !nameEdited { name = suggestedName(value) } }
@@ -124,7 +139,7 @@ struct AddServerSheet: View {
 	private var canAdd: Bool {
 		guard name.range(of: "^[A-Za-z0-9._-]+$", options: .regularExpression) != nil else { return false }
 		switch kind {
-		case .remote: return validServerURL(url)
+		case .remote: return validServerURL(url) && (access != .token || (!token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && header.range(of: "^[A-Za-z0-9-]+$", options: .regularExpression) != nil))
 		case .local: return !splitCommand(command).isEmpty && validEnvironment(variable, value)
 		case .json: return !json.trimmingCharacters(in: .whitespaces).isEmpty
 		}
@@ -139,6 +154,21 @@ struct AddServerSheet: View {
 		let arguments: [String]
 		var input: String?
 		switch kind {
+		case .remote where access == .token:
+			// The secret is named after the server: never over one that another server of that name uses.
+			guard !store.servers.contains(where: { $0.name == name }) else {
+				error = "There is already a server named \(name)."
+				return
+			}
+			let vaulted = VaultedToken(server: name, header: header, token: token)
+			// Into the vault by name: plug finds keys by how their headers are called, and this one can be called anything.
+			let saved = await runPlug(["secret", "set", vaulted.secret], input: vaulted.value)
+			guard saved.ok, let entry = try? JSONSerialization.data(withJSONObject: ["url": url, "headers": [header: vaulted.reference]]) else {
+				error = saved.ok ? "Couldn’t prepare the server." : saved.message
+				return
+			}
+			input = String(decoding: entry, as: UTF8.self)
+			arguments = [name, "--json", "-"] + flags
 		case .remote: arguments = [name, url] + (signIn ? ["--auth", "oauth", "--no-connect"] : []) + flags
 		case .local:
 			let words = splitCommand(command)
@@ -179,6 +209,23 @@ struct AddServerSheet: View {
 		let last = splitCommand(text).last { !$0.hasPrefix("-") } ?? ""
 		let base = last.split(separator: "/").last.map(String.init) ?? last
 		return base.replacingOccurrences(of: "-mcp", with: "").replacingOccurrences(of: "mcp-", with: "").replacingOccurrences(of: "@", with: "").lowercased()
+	}
+}
+
+/// A token as the vault keeps it, and as the settings file refers to it.
+struct VaultedToken: Equatable {
+	let secret: String
+	let value: String
+	let reference: String
+
+	init(server: String, header: String, token: String) {
+		let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
+		secret = server.lowercased().replacing(/[^a-z0-9_-]+/, with: "-") + "-token"
+		// "Authorization: Bearer <token>" is what servers mean by a token; the scheme isn't secret.
+		let scheme = header.lowercased() == "authorization" ? clean.firstMatch(of: /^(Bearer|Basic|Token)\s+/.ignoresCase()) : nil
+		value = scheme.map { String(clean[$0.range.upperBound...]) } ?? clean
+		let prefix = header.lowercased() == "authorization" ? "\(scheme.map { String($0.output.1) } ?? "Bearer") " : ""
+		reference = "\(prefix)${secret:\(secret)}"
 	}
 }
 

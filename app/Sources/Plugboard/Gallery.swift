@@ -22,6 +22,7 @@ import SwiftUI
 		var sheetError: String?
 		var addKind: AddServerSheet.Kind?
 		var json: String?
+		var access: AddServerSheet.Access?
 		var secret = false
 		var changingURL = false
 		/// What Import finds: nil keeps it looking.
@@ -351,6 +352,7 @@ extension Gallery {
 
 		// Sheets
 		State(id: "add-server/url", place: Place(page: .servers), window: .sheet, hooks: Hooks(addKind: .remote)) { $0.sheet = .addServer },
+		State(id: "add-server/token", place: Place(page: .servers), window: .sheet, hooks: Hooks(addKind: .remote, access: .token)) { $0.sheet = .addServer },
 		State(id: "add-server/command", place: Place(page: .servers), window: .sheet, hooks: Hooks(addKind: .local)) { $0.sheet = .addServer },
 		State(id: "add-server/json-failed", place: Place(page: .servers), window: .sheet, hooks: Hooks(sheetError: "That isn’t an mcpServers entry: it needs a url or a command.", addKind: .json, json: "{ \"name\": \"postgres\", \"env\": { \"DATABASE_URL\": \"\" } }")) { $0.sheet = .addServer },
 		State(id: "import/list", place: Place(page: .servers), window: .sheet, hooks: Hooks(candidates: candidates([

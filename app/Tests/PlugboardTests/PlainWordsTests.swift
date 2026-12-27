@@ -22,3 +22,12 @@ import Testing
 	#expect(nameInJSON(#"{"mcpServers": {"a": {}, "b": {}}}"#) == nil)
 	#expect(nameInJSON("{") == nil)
 }
+
+@Test func aTokenGoesToTheVaultWhateverItsHeader() {
+	let bare = VaultedToken(server: "My.Server", header: "Authorization", token: " abc \n")
+	#expect(bare.secret == "my-server-token" && bare.value == "abc" && bare.reference == "Bearer ${secret:my-server-token}")
+	let basic = VaultedToken(server: "a", header: "authorization", token: "Basic xyz")
+	#expect(basic.value == "xyz" && basic.reference == "Basic ${secret:a-token}")
+	let odd = VaultedToken(server: "a", header: "X-Workspace", token: "Bearer of news")
+	#expect(odd.value == "Bearer of news" && odd.reference == "${secret:a-token}")
+}

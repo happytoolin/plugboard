@@ -409,7 +409,7 @@ function hint(streak: number, learnable: boolean): string | undefined {
 	const before = streak === 1 ? "You’ve allowed this before." : `You’ve allowed this ${streak} times in a row.`;
 	if (!learnable) return `${before} “Always allow” stops these questions.`;
 	const left = Math.max(1, LEARN_AFTER - streak);
-	return `${before} Allow it ${left === 1 ? "once more" : `${left} more times`} and Plugboard stops asking.`;
+	return `${before} Allow it ${left === 1 ? "once more" : `${left} more times`} and Plugboard stops asking, for every agent.`;
 }
 
 /** The host of a URL, for showing next to it; the whole URL when it doesn't parse. */
