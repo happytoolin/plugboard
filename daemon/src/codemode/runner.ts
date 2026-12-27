@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { type CodemodeResult, type CodemodeTool, parseCodemodeSource } from "@earendil-works/pi-codemode";
 import { checkArgs, convertArgs } from "./args-check.ts";
 import { openEnvelope } from "./envelope.ts";
+import { rightNames } from "./sql-names.ts";
 import { trying } from "./try.ts";
 import { declareTools } from "./declarations.ts";
 import type { CallToolResult } from "@plugboard/mcp";
@@ -58,6 +59,8 @@ const WALL_CAP_MS = 5 * 60_000;
 /** Longest tool description in declarations (search, describe): a server's megabytes of text must not flood the agent's context. */
 const MAX_DESCRIPTION_CHARS = 4_000;
 const MAX_QUEUED = 32;
+/** How long looking up the right names may hold up an error (sql-names.ts). */
+const NAMES_MS = 5_000;
 /** Most results whose metadata the output repeats. */
 const MAX_SAID = 4;
 /** How long one script may wait in all with sleep() and setTimeout(): a waiting script holds one of the few slots. */
@@ -105,6 +108,8 @@ export interface InvokeOptions {
 	/** Answers questions the upstream server asks during the call (MCP elicitation). */
 	elicit?: ElicitorFor;
 	client?: string;
+	/** A call Plugboard makes to explain another one's error: it asks no one, and its own error isn't explained. */
+	nested?: boolean;
 }
 
 export interface ExecuteOptions {
@@ -616,7 +621,7 @@ export class CodeRunner {
 						...(argsPreview ? { [ATTR_GEN_AI_TOOL_CALL_ARGUMENTS]: argsPreview } : {}),
 					},
 				},
-				(span) => this.invokeNow(tool, args, signal, span, options.approver ?? this.deps.approver, client, options.elicit),
+				(span) => this.invokeNow(tool, args, signal, span, options.nested ? undefined : (options.approver ?? this.deps.approver), client, options.elicit, options.nested),
 			);
 		} finally {
 			this.inflight.set(tool.server, (this.inflight.get(tool.server) ?? 1) - 1);
@@ -624,7 +629,7 @@ export class CodeRunner {
 		}
 	}
 
-	private async invokeNow(tool: CatalogTool, args: unknown, signal: AbortSignal | undefined, span: Span, approver: Approver | undefined, client: string | undefined, elicitFor?: ElicitorFor): Promise<CallToolResult> {
+	private async invokeNow(tool: CatalogTool, args: unknown, signal: AbortSignal | undefined, span: Span, approver: Approver | undefined, client: string | undefined, elicitFor?: ElicitorFor, nested = false): Promise<CallToolResult> {
 		if (tool.server === RECIPES_SERVER) throw new Error(`${tool.id} is a recipe: run it with call, or in a script as recipes.${tool.name}(args).`);
 		const builtin = tool.server === this.deps.builtin?.server ? this.deps.builtin : undefined;
 		// Every path checks visibility first; this is the backstop for a turned-off tool or server.
@@ -773,6 +778,14 @@ export class CodeRunner {
 			span.setAttribute(ATTR_ERROR_TYPE, "tool_error");
 			const message = result.content.map((block) => (block.type === "text" ? block.text : "")).join(" ").trim();
 			this.repeats.failed(tool.id, args ?? {}, message || "the tool reported an error");
+			if (!nested) {
+				const limit = AbortSignal.timeout(NAMES_MS);
+				// Without an approver: a lookup the user would be asked about is left out.
+				const names = await rightNames(tool, args, message, async (lookup) =>
+					unwrapResult(await this.invoke(tool, lookup, { signal: signal ? AbortSignal.any([signal, limit]) : limit, nested: true, ...(client ? { client } : {}) }), tool.id),
+				);
+				if (names) result = { ...result, content: [{ type: "text", text: names }, ...result.content] };
+			}
 			// What agents learned about this tool, right where the call failed.
 			const notes = this.notesText(tool);
 			if (notes) result = { ...result, content: [...result.content, { type: "text", text: notes }] };

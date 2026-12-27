@@ -261,3 +261,36 @@ such reports. 3–4 reps, change against base with 95% intervals:
 Found on the way: two scripts of one agent that overlap overwrote each other's `store()` values, with or without
 this (fixed: a script changes only the keys it wrote). In the evals, GLM and DeepSeek shared one Plugboard state when
 run at once, since Pi's folder left out the model (fixed; both ran the right variant).
+
+# Naming the right column or table when SQL gets one wrong, 2026-12-24
+
+In eight weeks of Claude's sessions, 72 queries named a column or table that isn't there. Agents were through it in
+the next script in 60 of 70, so the most there is to save is the schema lookup in between (22 of 72). Postgres's own hint comes last,
+after the SQL, and 18% of scripts cut errors short, mostly at 300 characters.
+
+On for everyone since 2026-12-27, with no switch (daemon/src/codemode/sql-names.ts; the evals ran it behind a flag, now
+gone): on such an error Plugboard reads the database's catalog through the same tool and puts the names that exist in
+front of the error, closest first, with what each column points to: "There is no column organization_id. workspace has: id, owner_id → member.id, …". The lookup follows the user's
+rules, hooks, limits, and masks, never asks for approval, and gives up after 5 seconds. Postgres and ClickHouse.
+
+`tasks-sql.ts`: 6 questions on a real Postgres (PGlite) whose names are easy to guess wrong; 264 runs, five models:
+
+| | Base | With names |
+| --- | --- | --- |
+| Right answers, all runs | 128/132 | 127/132 |
+| Right answers, runs that hit a wrong name | 52/54 | 51/51 |
+| Looked the schema up after the error | 53/54 | 11/50 |
+| Steps from the error to a query that works | 2.0–2.6 | 1.0–1.4 |
+
+Runs that hit a wrong name took about one turn less on every model (Haiku 5.4 → 4.6, Sonnet 5.2 → 4.2, GLM 5.9 → 5.1,
+DeepSeek 5.1 → 4.7, Codex 5.6 → 4.4). Over all runs only Codex's saving is clear of noise (input −12%, 95% interval −20 to
+−1): most runs look the schema up first and never see the message.
+
+- The first version gave only the columns. Two of the runs that saw it joined `owner_id` straight to `org` and named the
+  wrong organization, where a schema lookup shows the `member` table in between. With foreign keys in the message no
+  run that saw it did. Runs that never saw it still do, with and without this.
+- Tried on a real database (136 tables in public): 1.7 seconds more per such error. It showed two faults the evals
+  could not: a limit on columns cut off tables late in the alphabet, and tables of other schemas weren't told apart.
+- The evals only read. A check before it went on for everyone found that an `INSERT` with a wrong column was told its
+  table didn't exist, and that a tool which keeps its SQL (create_view) could have been sent the lookup. Both fixed.
+- 36 databases starting at once overloaded the machine: `crm-server.ts` now starts from a prepared image (70 ms for 635).

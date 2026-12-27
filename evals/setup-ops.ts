@@ -3,13 +3,14 @@
 // Plugboard that has been in use. Then:
 //   bun evals/run.ts --taskset ops --variant base=SRC@DIR/base --variant unwrap=SRC@DIR/unwrap#unwrap
 //
-//   bun evals/setup-ops.ts DIR name[#experiment,…] …
+//   bun evals/setup-ops.ts [--crm] DIR name[#experiment,…] …     (--crm: the Postgres of tasks-sql.ts instead)
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const [root, ...variants] = process.argv.slice(2) as [string, ...string[]];
+const crm = process.argv.includes("--crm");
+const [root, ...variants] = process.argv.slice(2).filter((arg) => arg !== "--crm") as [string, ...string[]];
 const main = join(import.meta.dir, "..", "daemon", "src", "main.ts");
-const fixture = join(import.meta.dir, "fixtures", "ops-server.ts");
+const fixture = join(import.meta.dir, "fixtures", crm ? "crm-server.ts" : "ops-server.ts");
 const WARM = `const t = tools.ops_prod;
 await t.execute_sql({ query: "select * from customers limit 3" });
 await t.list_deployments({ project: "admin", limit: "3" });
@@ -30,7 +31,12 @@ for (const variant of variants) {
 		if (r.exitCode !== 0) throw new Error(`plug ${args[0]}: ${r.stdout}${r.stderr}`);
 		return r.stdout.toString();
 	};
-	plug(["add", "ops-prod", "--note", "The shop's database, deployments, logs, and exports.", "--", process.execPath, fixture]);
-	plug(["run", "-"], WARM);
+	if (crm) {
+		plug(["add", "crm-db", "--note", "Our production database, read-only.", "--", process.execPath, fixture]);
+		plug(["run", "-"], `return await tools.crm_db.execute_sql({ query: "select 1 as n" });`);
+	} else {
+		plug(["add", "ops-prod", "--note", "The shop's database, deployments, logs, and exports.", "--", process.execPath, fixture]);
+		plug(["run", "-"], WARM);
+	}
 	console.log(`${name}: ready in ${dir}`);
 }

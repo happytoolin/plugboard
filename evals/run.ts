@@ -15,6 +15,7 @@ import { TASKS as POPULAR_TASKS } from "./tasks-popular.ts";
 import { TASKS as USE_TASKS } from "./tasks-use.ts";
 import { TASKS as OPS_TASKS } from "./tasks-ops.ts";
 import { TASKS as SLOW_TASKS } from "./tasks-slow.ts";
+import { TASKS as SQL_TASKS } from "./tasks-sql.ts";
 
 const enc = getEncoding("o200k_base");
 const tok = (s: string) => enc.encode(s).length;
@@ -29,11 +30,14 @@ const opts = (name: string) => argv.flatMap((a, i) => (a === `--${name}` ? [argv
 const ROOT = "/tmp/pb-eval";
 // --taskset popular: GitHub and docs servers, in the eval-only Plugboard at /tmp/pb-eval/iso.
 // --taskset use: the same Plugboard, with and without approved improvements (tasks-use.ts).
+// --taskset sql: a Postgres with made-up data and names that are easy to guess wrong (tasks-sql.ts; setup-ops.ts --crm).
 // --taskset slow: the same server, with work that takes a minute (tasks-slow.ts).
 // --taskset ops: made-up data that never changes (tasks-ops.ts); setup-ops.ts builds a Plugboard per variant.
 const TASKSET = opt("taskset", "own") as string;
+/** Task sets on made-up data: no truth to fetch, and nothing real to change. */
+const MADE_UP = ["ops", "slow", "sql"].includes(TASKSET);
 const POPULAR = TASKSET === "popular" || TASKSET === "use";
-const TASKS = TASKSET === "slow" ? SLOW_TASKS : TASKSET === "ops" ? OPS_TASKS : TASKSET === "use" ? USE_TASKS : POPULAR ? POPULAR_TASKS : OWN_TASKS;
+const TASKS = TASKSET === "sql" ? SQL_TASKS : TASKSET === "slow" ? SLOW_TASKS : TASKSET === "ops" ? OPS_TASKS : TASKSET === "use" ? USE_TASKS : POPULAR ? POPULAR_TASKS : OWN_TASKS;
 const PLUG_ENV: Record<string, string> = POPULAR ? { PLUG_HOME: `${ROOT}/iso/home`, PLUG_CONFIG: join(import.meta.dir, "popular.config.jsonc"), PLUG_KEYCHAIN_SERVICE: "dev.plugboard.eval" } : {};
 /** The same servers connected directly, for `native-*` variants (Claude Code's mcp-config form). */
 const NATIVE_CONFIG = opt("native-config", join(import.meta.dir, "popular.native.json")) as string;
@@ -327,7 +331,7 @@ function codexServers(src: string, server = mcpServer(src)): string[] {
 				}),
 			)
 		: // Unattended, Codex refuses tools that may change something. On the made-up data nothing real can change.
-			{ plugboard: { ...server, ...(TASKSET === "ops" || TASKSET === "slow" ? { default_tools_approval_mode: "approve" } : {}) } };
+			{ plugboard: { ...server, ...(MADE_UP ? { default_tools_approval_mode: "approve" } : {}) } };
 	return Object.entries(servers).flatMap(([name, server]) => Object.entries(server).flatMap(([key, value]) => ["-c", `mcp_servers.${name.replaceAll("-", "_")}.${key}=${toml(value)}`]));
 }
 
@@ -405,7 +409,7 @@ const parallel = Number(opt("parallel", "4"));
 const only = opt("tasks")?.split(",");
 const variants = (opts("variant").length ? opts("variant") : [`main=${MAIN_SRC}`]).map((v) => v.split("=") as [string, string]);
 const tasks = TASKS.filter((t) => !only || only.includes(t.id));
-const truth: Record<string, unknown> = TASKSET === "ops" || TASKSET === "slow" ? {} : existsSync(truthFile) && !argv.includes("--refresh") ? JSON.parse(readFileSync(truthFile, "utf8")) : await refreshTruth();
+const truth: Record<string, unknown> = MADE_UP ? {} : existsSync(truthFile) && !argv.includes("--refresh") ? JSON.parse(readFileSync(truthFile, "utf8")) : await refreshTruth();
 
 // Variants interleave (task, rep, then variant), so live data drifting during a batch hits all of them alike.
 const jobs = tasks.flatMap((task) =>

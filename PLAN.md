@@ -462,7 +462,8 @@ that needs it fresh can call `search` with no query.
 
 The order follows Cloudflare's codemode:
 
-1. `isError: true` rejects with an `Error` carrying the tool's text.
+1. `isError: true` rejects with an `Error` carrying the tool's text. When a query named a column or table that
+   isn't there (Postgres, ClickHouse), the names that are come first, from one more read through the same tool.
 2. If there is `structuredContent`, resolve to it, typed by `outputSchema` when the
    tool declares one.
 3. If the result is a single text block that parses as JSON, resolve to the parsed
