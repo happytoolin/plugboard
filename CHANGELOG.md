@@ -2,7 +2,10 @@
 
 What changed in each version of Plugboard, for the people who use it. A release's notes come from here.
 
-## 0.1.0-alpha.2
+## 0.0.1
+
+The first release after the 0.1.0-alpha.1 preview. Numbering starts over here, so this one is the newer of the two.
+New to Plugboard? The [README](https://github.com/happytoolin/plugboard#readme) shows what it does.
 
 - **DMGs:** one for Apple silicon, one for Intel, and one for both. For one kind of Mac it is a download of
   under 30 MB, where the first alpha was 92 MB. Homebrew picks the right one.

@@ -33,7 +33,7 @@ Connect each server once. Every agent gets them all, writes small scripts instea
 </div>
 
 > [!NOTE]
-> Plugboard is an early alpha. Commands and settings can still change.
+> Plugboard is early. Commands and settings can still change.
 
 ## Works with
 
