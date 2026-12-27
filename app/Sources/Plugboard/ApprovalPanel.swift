@@ -107,6 +107,20 @@ struct ApprovalView: View {
 	}
 }
 
+/// A second click on a disappearing button must not answer the next request.
+private struct DeliberateAnswer: ViewModifier {
+	@State private var ready = false
+
+	func body(content: Content) -> some View {
+		content.disabled(!ready).task {
+			do {
+				try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+				ready = true
+			} catch { return }
+		}
+	}
+}
+
 private struct ApprovalCard: View {
 	@Environment(Store.self) private var store
 	let approval: Approval
@@ -205,6 +219,7 @@ private struct ApprovalCard: View {
 				}
 			}
 			.controlSize(.large)
+			.modifier(DeliberateAnswer())
 		}
 		.padding(20)
 		.padding(.top, -4)
@@ -281,6 +296,7 @@ private struct QuestionCard: View {
 				}
 			}
 			.controlSize(.large)
+			.modifier(DeliberateAnswer())
 		}
 		.padding(20)
 		.padding(.top, -4)
