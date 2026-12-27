@@ -1,14 +1,20 @@
 import { setServerField } from "../config/file.ts";
+import type { HttpServerConfig } from "../config/types.ts";
+import { validateConfig } from "../config/validate.ts";
 import { offPattern } from "../policy/policy.ts";
+import { vaultOAuthStore } from "../secrets/oauth-store.ts";
+import { hasReferences } from "../secrets/resolve.ts";
+import { vault } from "../secrets/vault.ts";
 import { flag, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
-import { refreshServer } from "./servers.ts";
+import { moveUrlSecrets } from "./literal-secrets.ts";
+import { describeRefresh, type RefreshOutcome, refreshServer } from "./servers.ts";
 import { emit } from "./output.ts";
 import { c, hint, plural, sym } from "./style.ts";
 
 /**
  * Turning things on and off without editing the config: whole servers (`plug enable`, `plug
- * disable`), single tools (`plug tools off|on`), and a server's note and read-only switch (`plug
+ * disable`), single tools (`plug tools off|on`), and a server's URL, note, and read-only switch (`plug
  * edit`). The daemon picks up each change from the config file.
  */
 
@@ -35,15 +41,27 @@ async function setEnabled(ctx: Context, argv: string[], enabled: boolean): Promi
 	return 0;
 }
 
-/** `plug edit <server> [--note TEXT | --no-note] [--read-only | --writable] [--unwrap | --no-unwrap]` */
+/** `plug edit <server> [--url URL] [--note TEXT | --no-note] [--read-only | --writable] [--unwrap | --no-unwrap]` */
 export async function editCommand(ctx: Context, argv: string[]): Promise<number> {
-	const args = parseArgs(argv, { values: ["note"] });
+	const args = parseArgs(argv, { values: ["note", "url"] });
 	const [name] = args.positionals;
-	const usage = "Usage: plug edit <server> [--note TEXT | --no-note] [--read-only | --writable] [--unwrap | --no-unwrap]";
+	const usage = "Usage: plug edit <server> [--url URL] [--note TEXT | --no-note] [--read-only | --writable] [--unwrap | --no-unwrap]";
 	if (!name) throw new UsageError(usage);
 	const { config, path } = await ctx.config();
-	if (!config.servers[name]) throw new UsageError(`No server named "${name}"`);
+	const server = config.servers[name];
+	if (!server) throw new UsageError(`No server named "${name}"`);
 	const changes: string[] = [];
+	const more: string[] = [];
+	let moved: UrlChange | undefined;
+	const url = flag(args, "url");
+	if (url !== undefined) {
+		if (server.kind !== "http") throw new UsageError(`${name} is a local server; it has no URL. To change its command, remove it and add it again.`);
+		moved = await changeUrl(ctx, path, name, server, url, { connect: !args.booleans.has("no-connect") });
+		changes.push(moved.changed ? `URL ${moved.url}` : "that is its URL already");
+		if (moved.signedOut) more.push(hint(`its sign-in was for the old address: plug auth ${name}`));
+		if (moved.changed && moved.keys.length) more.push(`${sym.warn()} ${moved.keys.join(", ")} ${moved.keys.length === 1 ? "holds a key that now goes" : "hold keys that now go"} to ${new URL(moved.url).host}`);
+		if (moved.refresh) more.push(describeRefresh(moved.refresh));
+	}
 	const note = flag(args, "note");
 	if (note !== undefined || args.booleans.has("no-note")) {
 		ctx.reloadConfig(await setServerField(path, name, "note", note?.trim() ? note.trim() : undefined));
@@ -62,8 +80,38 @@ export async function editCommand(ctx: Context, argv: string[]): Promise<number>
 		changes.push(unwrap ? `unwrapped${outcome.ok ? `: ${outcome.tools} tools behind it` : ` (loading its tools failed: ${outcome.error})`}` : "its own tools again");
 	}
 	if (changes.length === 0) throw new UsageError(usage);
-	emit(ctx, `${sym.ok()} ${c.bold(name)}: ${changes.join(", ")}`, { server: name, changes });
+	emit(ctx, [`${sym.ok()} ${c.bold(name)}: ${changes.join(", ")}`, ...more.map((line) => `  ${line}`)].join("\n"), { server: name, changes, ...(moved ?? {}) });
 	return 0;
+}
+
+interface UrlChange {
+	url: string;
+	changed: boolean;
+	/** It was signed in, and has to sign in again. */
+	signedOut: boolean;
+	/** Headers holding secrets: they go to the new address from now on. */
+	keys: string[];
+	refresh?: RefreshOutcome;
+}
+
+/**
+ * Point a remote server at another address, keeping its name, note, rules, and turned-off tools. Its
+ * sign-in belongs to the old address, so it is dropped, before the new one is written: the daemon
+ * connects as soon as the file changes.
+ */
+async function changeUrl(ctx: Context, path: string, name: string, server: HttpServerConfig, raw: string, options: { connect: boolean }): Promise<UrlChange> {
+	// Checked first: a typo must not cost the sign-in, or leave a key in the vault.
+	const checked = validateConfig({ servers: { [name]: { url: raw.trim() } } });
+	const next = checked.config.servers[name];
+	if (checked.errors.length || next?.kind !== "http") throw new UsageError(checked.errors[0]?.replace(`servers.${name}.url`, "The URL") ?? "The URL must be an http or https URL");
+	const keys = Object.entries(server.headers).filter(([, value]) => hasReferences(value)).map(([header]) => header);
+	if (next.url === server.url) return { url: server.url, changed: false, signedOut: false, keys };
+	const { url } = await moveUrlSecrets(name, next.url);
+	const signedOut = (await vaultOAuthStore(name).load())?.tokens !== undefined;
+	await vault().delete(`oauth:${name}`);
+	ctx.reloadConfig(await setServerField(path, name, "url", url));
+	const refresh = options.connect && server.enabled ? await refreshServer(ctx, name) : undefined;
+	return { url, changed: true, signedOut, keys, ...(refresh ? { refresh } : {}) };
 }
 
 /**

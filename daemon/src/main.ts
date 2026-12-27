@@ -20,8 +20,8 @@ Servers
   plug discover [query]           browse the MCP Registry; plug discover add <registry name> adds one
   plug rm <name>                  remove a server and its tokens
   plug enable|disable <name>      turn a server on or off (nothing is deleted)
-  plug edit <name>                change its note or read-only (--note TEXT, --read-only, --writable),
-                                  or list a gateway's tools here (--unwrap, --no-unwrap; Executor)
+  plug edit <name>                change its URL, note, or read-only (--url URL, --note TEXT, --read-only,
+                                  --writable), or list a gateway's tools here (--unwrap, --no-unwrap; Executor)
   plug auth <name>                sign in with OAuth (--client-id ID, --logout)
   plug refresh [name…]            reload tool lists into the catalog
   plug secret set|rm|ls [NAME]    manage secrets used as \${secret:NAME}

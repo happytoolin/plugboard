@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// One server, every control in one place, laid out like a System Settings pane: what it is and
-/// its state, who may use it, what it connects to, each tool with its own switch and approval
-/// level, and Remove on its own at the end. Short labels on the page; explanations in tooltips.
+/// One server, every control in one place, laid out like a System Settings pane: what it is, its
+/// state, and the way out when something is wrong; who may use it, where it is, each tool with its own
+/// switch and approval level, and Remove at the end. Short labels on the page; explanations in tooltips.
 struct ServerDetailView: View {
 	@Environment(Store.self) private var store
 	let name: String
@@ -14,7 +14,7 @@ struct ServerDetailView: View {
 	@State private var note = ""
 	@State private var addingAccount = false
 	@State private var confirmingRemove = false
-	@State private var askingSecret = Gallery.hooks?.secret ?? false
+	@State private var changingURL = Gallery.hooks?.changingURL ?? false
 
 	private var server: Server? { store.server(named: name) }
 
@@ -36,18 +36,17 @@ struct ServerDetailView: View {
 				store.pendingToolFilter = nil
 			}
 		}
-		.task {
+		// Again when it connects, signs in, or its tools change, so the list never stays behind the status.
+		.task(id: [server?.status, server?.tools.map(String.init)]) {
 			// One frame later, so the rest of the page is drawn first.
 			try? await Task.sleep(for: .milliseconds(16))
-			toolLimit = 50
+			toolLimit = max(toolLimit, 50)
 			await store.loadTools(name)
 		}
 	}
 
 	private func content(_ server: Server) -> some View {
-		let tools = store.tools[name] ?? []
-		let shown = query.isEmpty ? tools : tools.filter { $0.name.localizedCaseInsensitiveContains(query) || $0.description.localizedCaseInsensitiveContains(query) }
-		return Form {
+		Form {
 			Section { header(server) }
 
 			Section {
@@ -55,11 +54,20 @@ struct ServerDetailView: View {
 					.help(server.enabled ? "Agents can use this server." : "Agents don’t see this server. Nothing is deleted.")
 				Toggle("Read-only", isOn: Binding(get: { server.readOnly }, set: { on in Task { await store.setReadOnly(name, on) } }))
 					.help("Tools the server marks read-only run. Anything else asks you first, call by call.")
-				TextField(text: $note, prompt: Text("For agents")) {
-					Text("Note")
+				LabeledContent("Note for agents") {
+					ZStack(alignment: .trailing) {
+						// Its own prompt: the field's is as dark as a note would be, or stands on the other side.
+						if note.isEmpty {
+							Text("Which account it is, or how careful to be").foregroundStyle(.tertiary).lineLimit(1).allowsHitTesting(false).accessibilityHidden(true)
+						}
+						TextField("Note for agents", text: $note)
+							.labelsHidden()
+							.multilineTextAlignment(.trailing)
+							.onSubmit { Task { await store.setNote(name, note) } }
+							.accessibilityHint("Which account it is, or how careful to be")
+					}
 				}
-				.help("Agents read this: which account it is, or how careful to be.")
-				.onSubmit { Task { await store.setNote(name, note) } }
+				.help("Agents read this with the server’s name.")
 				if note != (server.note ?? "") {
 					HStack {
 						Spacer()
@@ -71,43 +79,24 @@ struct ServerDetailView: View {
 
 			Section {
 				if let target = server.url ?? server.command {
-					LabeledContent(server.kind == "stdio" ? "Runs" : "URL") {
-						Text(target).font(.callout.monospaced()).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-							.help(server.era.map { "\(target)\nMCP \($0.protocolVersion)" } ?? target)
+					LabeledContent(server.kind == "stdio" ? "Command" : "URL") {
+						HStack(spacing: 10) {
+							Text(target).font(.callout.monospaced()).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+								.help(server.era.map { "\(target)\nMCP \($0.protocolVersion)" } ?? target)
+							if server.kind == "http" { Button("Change…") { changingURL = true }.help("For a server that moved. Its note, rules, and turned-off tools stay.") }
+						}
 					}
 				}
-				if server.kind == "http" {
-					LabeledContent("Accounts") {
-						Button("Add Another…") { addingAccount = true }
-							.help("Connect a second \(server.displayName) account, workspace, or project as its own server.")
+				LabeledContent("ID for commands") {
+					HStack(spacing: 10) {
+						Text(server.name).font(.callout.monospaced()).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+						CopyButton(value: server.name, name: "ID", iconOnly: true)
 					}
 				}
+				.help("What commands and agents call it: plug refresh \(server.name). Its tools’ ids start with \(server.toolPrefix)")
 			}
 
-			if let review = store.reviews[name], review.total > 0 {
-				Section {
-					Text(shortened(review.summary, to: 1_000)).lineLimit(4)
-					// The first 10: each has a button, and a big server can have hundreds. Apply All covers the rest.
-					ForEach(review.suggestions.prefix(10)) { suggestion in
-						LabeledContent {
-							Button("Apply") { Task { await store.applySuggestions(name, ids: [suggestion.id]) } }
-						} label: {
-							Label(shortened(suggestion.text, to: 600), systemImage: "lightbulb")
-								.labelStyle(SuggestionLabelStyle())
-						}
-					}
-					if review.suggestions.count > 1 {
-						HStack {
-							if review.suggestions.count > 10 { Text("And \((review.suggestions.count - 10).formatted()) more.").foregroundStyle(.secondary) }
-							Spacer()
-							Button("Apply All \(review.suggestions.count)") { Task { await store.applySuggestions(name) } }
-						}
-					}
-				} header: {
-					Text("Safety review")
-						.help("Plugboard reads each tool’s labels and looks for what they miss: tools that run any code, SQL, or command, and tools that may reveal secrets. Suggestions only make things stricter.")
-				}
-			}
+			if let review = store.reviews[name], review.total > 0 { reviewSection(review) }
 
 			if let skills = store.skills[name], !skills.isEmpty {
 				Section {
@@ -124,63 +113,25 @@ struct ServerDetailView: View {
 				Section {
 					ForEach(eventTypes) { type in
 						EventTypeRow(type: type, subscription: subscriptions.first { $0.name == type.name && $0.arguments.isEmpty })
+						// Ones with arguments (made with plug events follow, or by an agent) under their type.
+						ForEach(subscriptions.filter { $0.name == type.name && !$0.arguments.isEmpty }) { EventSubscriptionRow(subscription: $0, nested: true) }
 					}
-					// Ones with arguments (made with plug events follow, or by an agent): each on its own row.
-					ForEach(subscriptions.filter { sub in !sub.arguments.isEmpty || !eventTypes.contains(where: { $0.name == sub.name }) }) { subscription in
-						EventSubscriptionRow(subscription: subscription)
-					}
+					ForEach(subscriptions.filter { sub in !eventTypes.contains { $0.name == sub.name } }) { EventSubscriptionRow(subscription: $0) }
 				} header: {
 					Text("Events")
 						.help("Things \(server.displayName) can tell Plugboard about as they happen. Turn one on and Plugboard checks for new ones in the background, keeps them for agents, and shows each as a notification.")
 				}
 			}
 
-			Section {
-				if let error = store.toolsError[name], tools.isEmpty {
-					LoadFailure(title: "Couldn’t load the tools", detail: error) { await store.loadTools(name) }
-				} else if tools.isEmpty {
-					HStack(spacing: 8) {
-						if !server.needsUser { ProgressView().controlSize(.small) }
-						Text(server.needsUser ? "Sign in to see its tools." : "Loading…").foregroundStyle(.secondary)
-					}
-				} else if shown.isEmpty {
-					Text("No tools match “\(query)”.").foregroundStyle(.secondary)
-				}
-				ForEach(shown.prefix(toolLimit)) { tool in
-					ToolRow(tool: tool, server: name)
-				}
-				if toolLimit > 0, shown.count > toolLimit {
-					HStack {
-						Text("Showing \(toolLimit.formatted()) of \(shown.count.formatted()). Filter to find one.").foregroundStyle(.secondary)
-						Spacer()
-						Button("Show \(min(50, shown.count - toolLimit)) More") { toolLimit += 50 }
-					}
-				}
-			} header: {
-				HStack(alignment: .firstTextBaseline) {
-					Text("Tools")
-					if !tools.isEmpty {
-						Text("\(tools.filter(\.on).count.formatted()) of \(tools.count.formatted()) on")
-							.foregroundStyle(.secondary)
-							.contentTransition(.numericText())
-					}
-					Spacer()
-					Menu {
-						Button("Turn All On") { Task { await store.setTools(allOffPatterns(server), server: name, on: true) } }
-							.disabled((server.disabledTools ?? []).isEmpty)
-						Button("Turn All Off") { Task { await store.setTools([server.toolPrefix + "*"], server: name, on: false) } }
-					} label: {
-						Image(systemName: "ellipsis.circle")
-					}
-					.menuStyle(.borderlessButton)
-					.menuIndicator(.hidden)
-					.fixedSize()
-					.help("Turn every tool on or off")
-				}
-			}
+			toolsSection(server)
 
 			Section {
 				HStack {
+					// A second account makes sense once the first one has worked.
+					if server.kind == "http", (server.tools ?? 0) > 0 {
+						Button("Add Another Account…") { addingAccount = true }
+							.help("Connect a second \(server.displayName) account, workspace, or project as its own server.")
+					}
 					Spacer()
 					Button("Remove \(server.displayName)…", role: .destructive) { confirmingRemove = true }
 				}
@@ -188,127 +139,323 @@ struct ServerDetailView: View {
 		}
 		.formStyle(.grouped)
 		.blurUnderToolbar()
-		.searchable(text: $query, placement: .toolbar, prompt: "Filter tools")
+		.modifier(ToolFilter(query: $query, offered: (server.tools ?? 0) > 0 || store.tools[name]?.isEmpty == false))
 		.onChange(of: query) { toolLimit = 50 }
-		.sheet(isPresented: $addingAccount) {
-			AddServerSheet(prefillURL: server.url, prefillName: nextName(), notePrompt: "Which account is this? e.g. Personal workspace")
-		}
-		.sheet(isPresented: $askingSecret) { SecretSheet(server: server) }
-		.confirmationDialog("Remove \(server.displayName)?", isPresented: $confirmingRemove) {
-			Button("Remove", role: .destructive) {
-				Task { await store.removeServer(name) }
-			}
-		} message: {
-			Text("Its tools and sign-in are deleted. Agents can no longer use it.")
-		}
+		.sheet(isPresented: $addingAccount) { AddAccountSheet(server: server) }
+		.sheet(isPresented: $changingURL) { URLSheet(server: server) }
+		.modifier(RemoveServerDialog(server: server, asking: $confirmingRemove))
 	}
 
-	/// The top card: icon, name, state, and the one thing to do when the server needs the user.
-	private func header(_ server: Server) -> some View {
+	// MARK: The top card
+
+	/// Icon, name, state, what the state means, and the button that gets it working.
+	@ViewBuilder private func header(_ server: Server) -> some View {
+		let signingIn = store.signingIn.contains(name)
 		HStack(alignment: .center, spacing: 14) {
 			ServerIcon(name: server.name, kind: server.kind, size: 56)
 			VStack(alignment: .leading, spacing: 4) {
+				Text(server.displayName).font(.title2.weight(.semibold)).lineLimit(2)
 				HStack(spacing: 6) {
-					Text(server.displayName).font(.title2.weight(.semibold)).lineLimit(2)
-					if server.readOnly {
-						Image(systemName: "lock.fill").foregroundStyle(.secondary).help("Read-only")
+					StatusLabel(text: !server.enabled ? "Off" : signingIn ? "Waiting for your browser" : server.statusText, color: server.enabled ? server.color : .secondary, prominent: server.group == .needsYou && !signingIn)
+						.help(server.status == "ready" ? "It connects when an agent uses it." : "")
+					// In step with the Tools section below, which has the count when it can't be used.
+					if server.group == .ready {
+						ForEach([server.toolsText, server.readOnly ? "Read-only" : nil].compactMap { $0 }, id: \.self) { part in
+							Text("·").foregroundStyle(.tertiary)
+							Text(part).foregroundStyle(.secondary)
+						}
 					}
 				}
-				HStack(spacing: 6) {
-					StatusLabel(text: server.enabled ? server.statusText : "Off", color: server.enabled ? server.color : .secondary, prominent: server.needsUser || server.status == "error")
-					if let total = server.tools, total > 0 {
-						Text("·").foregroundStyle(.tertiary)
-						Text(plural(total, "tool")).foregroundStyle(.secondary)
-					}
-				}
-				// "Needs sign-in" already says it; other problems need their message.
-				if server.enabled, !server.canSignIn, server.needsUser || server.status == "error", let message = server.message, !message.isEmpty {
-					Text(message.prefix(1).uppercased() + message.dropFirst())
+				if let meaning = meaning(of: server, signingIn: signingIn) {
+					Text(meaning)
 						.font(.callout)
 						.foregroundStyle(.secondary)
 						.textSelection(.enabled)
+						.fixedSize(horizontal: false, vertical: true)
 				}
 			}
 			Spacer(minLength: 12)
-			if store.signingIn.contains(name) {
-				ProgressView().controlSize(.small).help("Waiting for the browser")
-			} else if server.canSignIn {
-				Button(server.status == "auth-expired" ? "Sign In Again" : "Sign In") { Task { await store.signIn(name) } }
-					.buttonStyle(.borderedProminent)
-					.controlSize(.large)
-			} else if server.status == "needs-secret" {
-				Button("Set Secret…") { askingSecret = true }.buttonStyle(.borderedProminent).controlSize(.large)
-			}
+			ServerFixButton(server: server, large: true)
 		}
 		.padding(.vertical, 6)
+		if server.trouble != nil, let output = Self.output(of: server) {
+			VStack(alignment: .leading, spacing: 4) {
+				Text(server.kind == "stdio" ? "Its last output" : "Its reply").font(.callout).foregroundStyle(.secondary)
+				Text(output).font(.caption.monospaced()).lineLimit(8).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+			}
+		}
+	}
+
+	/// What the state means for the person, when its name doesn't say it all.
+	private func meaning(of server: Server, signingIn: Bool) -> String? {
+		if !server.enabled { return "Agents don’t see it. Its settings are kept." }
+		if signingIn { return "Finish signing in on the page Plugboard opened." }
+		switch server.status {
+		case "needs-auth": return "\(server.displayName)’s own page opens in your browser. Agents can use it after that."
+		case "auth-expired": return "Agents can’t use \(server.displayName) until you sign in again."
+		case "needs-secret": return "It can’t \(server.kind == "stdio" ? "start" : "connect") without \(server.missingText)."
+		default: return server.trouble?.detail
+		}
+	}
+
+	/// A local server's last lines, or a remote one's reply: `reply: … · stderr: a | b` as the daemon keeps them.
+	static func output(of server: Server) -> String? {
+		guard let detail = server.health?.detail else { return nil }
+		let text = detail.replacing(/^(?:reply|stderr):\s/, with: "").replacing(" | ", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+		return text.isEmpty ? nil : shortened(text, to: 1_000)
+	}
+
+	// MARK: Safety review
+
+	private func reviewSection(_ review: ServerReview) -> some View {
+		Section {
+			Text(shortened(review.summary, to: 1_000)).lineLimit(4)
+			// The first 10: each has a button, and a big server can have hundreds. Apply All covers the rest.
+			ForEach(review.suggestions.prefix(10)) { suggestion in
+				LabeledContent {
+					Button("Apply") { Task { await store.applySuggestions(name, ids: [suggestion.id]) } }
+				} label: {
+					Label(shortened(readable(suggestion), to: 600), systemImage: "lightbulb")
+						.labelStyle(SuggestionLabelStyle())
+				}
+			}
+			if review.suggestions.count > 1 {
+				HStack {
+					if review.suggestions.count > 10 { Text("And \((review.suggestions.count - 10).formatted()) more.").foregroundStyle(.secondary) }
+					Spacer()
+					Button("Apply All \(review.suggestions.count.formatted())") { Task { await store.applySuggestions(name) } }
+				}
+			}
+		} header: {
+			Text("Safety review")
+				.help("Plugboard reads each tool’s labels and looks for what they miss: tools that run any code, SQL, or command, and tools that may reveal secrets. Suggestions only make things stricter.")
+		}
+	}
+
+	/// A suggestion with its tool named as the list below names it. Its id is `ask:<tool id>`.
+	private func readable(_ suggestion: ServerReview.Suggestion) -> String {
+		guard let tool = store.tools[name]?.first(where: { suggestion.id == "ask:\($0.id)" }), tool.title == nil else { return suggestion.text }
+		return suggestion.text.replacing("Ask before \(tool.name) runs", with: "Ask before \(Readable.tool(tool.name)) runs")
+	}
+
+	// MARK: Tools
+
+	private func toolsSection(_ server: Server) -> some View {
+		let tools = store.tools[name] ?? []
+		let shown = query.isEmpty ? tools : tools.filter { $0.matches(query) }
+		return Section {
+			if let error = store.toolsError[name] {
+				ToolsFailure(server: server, error: error)
+			} else {
+				switch ToolsNote(server, listed: store.tools[name]?.count, signingIn: store.signingIn.contains(name)) {
+				case let .loading(text):
+					HStack(spacing: 8) {
+						ProgressView().controlSize(.small)
+						Text(text).foregroundStyle(.secondary)
+					}
+					// Room for the tools on their way, so what is under them doesn't jump.
+					ForEach(0..<min(server.tools ?? 0, 6), id: \.self) { _ in ToolPlaceholder() }
+				case let .note(text):
+					Text(text).foregroundStyle(.secondary)
+				case nil: EmptyView()
+				}
+			}
+			if shown.isEmpty, !tools.isEmpty {
+				HStack {
+					Text("No tools match “\(query)”.").foregroundStyle(.secondary)
+					Spacer()
+					Button("Clear Filter") { query = "" }
+				}
+			}
+			ForEach(shown.prefix(toolLimit)) { tool in
+				ToolRow(tool: tool, server: name)
+			}
+			if toolLimit > 0, shown.count > toolLimit {
+				HStack {
+					Text("Showing \(toolLimit.formatted()) of \(shown.count.formatted()). Filter to find one.").foregroundStyle(.secondary)
+					Spacer()
+					Button("Show \(min(50, shown.count - toolLimit)) More") { toolLimit += 50 }
+				}
+			}
+		} header: {
+			HStack(alignment: .firstTextBaseline) {
+				Text("Tools")
+				if !tools.isEmpty {
+					let on = tools.filter(\.on).count
+					Text(on == tools.count ? tools.count.formatted() : "\(on.formatted()) of \(tools.count.formatted()) on")
+						.foregroundStyle(.secondary)
+						.contentTransition(.numericText())
+				}
+				Spacer()
+				if !tools.isEmpty {
+					Menu {
+						Button("Turn All On") { Task { await store.setTools(allOffPatterns(server), server: name, on: true) } }
+							.disabled((server.disabledTools ?? []).isEmpty)
+						Button("Turn All Off") { Task { await store.setTools([server.toolPrefix + "*"], server: name, on: false) } }
+					} label: {
+						Label("Turn every tool on or off", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+					}
+					.menuStyle(.borderlessButton)
+					.menuIndicator(.hidden)
+					.fixedSize()
+					.help("Turn every tool on or off")
+				}
+			}
+		}
 	}
 
 	/// The patterns that keep tools off, as `plug tools on` takes them.
 	private func allOffPatterns(_ server: Server) -> [String] {
 		(server.disabledTools ?? []).map { server.toolPrefix + $0 }
 	}
+}
 
-	/// linear → linear-2, linear-2 → linear-3: a free name for the next account.
-	private func nextName() -> String {
-		let base = name.replacing(/-\d+$/, with: "")
-		var n = 2
-		while store.servers.contains(where: { $0.name == "\(base)-\(n)" }) { n += 1 }
-		return "\(base)-\(n)"
+/// The toolbar's filter, only for a server that has tools to filter.
+private struct ToolFilter: ViewModifier {
+	@Binding var query: String
+	let offered: Bool
+
+	func body(content: Content) -> some View {
+		if offered {
+			content.searchable(text: $query, placement: .toolbar, prompt: "Filter tools")
+		} else {
+			content
+		}
+	}
+}
+
+private extension ToolInfo {
+	/// By its name as shown, its id, and what it does.
+	func matches(_ query: String) -> Bool {
+		[name, title ?? Readable.tool(name), description].contains { $0.localizedCaseInsensitiveContains(query) }
+	}
+}
+
+/// The tools couldn't be read from Plugboard. That says nothing about the server, so it says so; when
+/// trying again fails too, the logs are the next place to look.
+private struct ToolsFailure: View {
+	@Environment(Store.self) private var store
+	let server: Server
+	let error: String
+	@State private var trying = false
+	@State private var triedAgain = false
+
+	var body: some View {
+		HStack(alignment: .firstTextBaseline, spacing: 10) {
+			Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+			VStack(alignment: .leading, spacing: 2) {
+				Text(server.tools.map { $0 > 0 ? "Couldn’t show its \(plural($0, "tool"))" : "Couldn’t show its tools" } ?? "Couldn’t show its tools")
+				Text("\(shortened(ServerTrouble.sentence(error), to: 2_000))\(server.group == .ready ? " \(server.displayName) itself still works." : "")")
+					.font(.callout)
+					.foregroundStyle(.secondary)
+					.textSelection(.enabled)
+			}
+			Spacer(minLength: 8)
+			if trying {
+				ProgressView().controlSize(.small)
+			} else {
+				if triedAgain { Button("Open Logs") { NSWorkspace.shared.open(Paths.logs) } }
+				Button("Try Again") {
+					trying = true
+					Task {
+						await store.loadTools(server.name)
+						trying = false
+						triedAgain = true
+					}
+				}
+			}
+		}
+	}
+}
+
+/// Where a tool will be, while the list loads.
+private struct ToolPlaceholder: View {
+	var body: some View {
+		VStack(alignment: .leading, spacing: 2) {
+			Text("Tool on its way")
+			Text("What the tool does, in a line").font(.callout)
+		}
+		.redacted(reason: .placeholder)
+		.opacity(0.5)
+		.accessibilityHidden(true)
 	}
 }
 
 /// An event type: its switch follows it with no arguments; the menu says what happens with each event.
+/// One that Plugboard can't follow from here says why, in place of a switch that can't move.
 private struct EventTypeRow: View {
 	@Environment(Store.self) private var store
 	let type: EventTypeInfo
 	let subscription: EventSubscriptionInfo?
 
+	private var needs: [String] { type.requiredArguments }
+	private var command: String { "plug events follow \(type.server) \(type.name) \(needs.map { "\($0)=…" }.joined(separator: " "))" }
+
 	var body: some View {
-		let needs = type.requiredArguments
 		LabeledContent {
 			HStack(spacing: 8) {
 				if let subscription, subscription.enabled { EventActions(subscription: subscription) }
-				Toggle("", isOn: Binding(get: { subscription?.enabled == true }, set: { on in Task { await store.follow(type, on) } }))
-					.labelsHidden()
-					.toggleStyle(.switch)
-					.disabled(!type.followable || (subscription == nil && !needs.isEmpty))
-					.help(!type.followable ? "\(type.server) sends this only to an address on the internet (webhooks), which Plugboard doesn’t have." : !needs.isEmpty && subscription == nil ? "It needs \(needs.joined(separator: ", ")): plug events follow \(type.server) \(type.name) \(needs.map { "\($0)=…" }.joined(separator: " "))" : "Follow it")
+				if !type.followable {
+					Text("Not available").foregroundStyle(.secondary)
+				} else if subscription == nil, !needs.isEmpty {
+					Button("Copy Command") { copy(command) }.help("Copy, then fill in \(needs.formatted()): \(command)")
+				} else {
+					Toggle("Follow \(type.name)", isOn: Binding(get: { subscription?.enabled == true }, set: { on in Task { await store.follow(type, on) } }))
+						.labelsHidden()
+						.toggleStyle(.switch)
+						.help("Follow it")
+				}
 			}
 		} label: {
 			VStack(alignment: .leading, spacing: 2) {
 				Text(type.name)
-				Text(subscription.flatMap(statusText) ?? type.description ?? "")
+				Text(caption)
 					.font(.caption)
-					.foregroundStyle(subscription?.status == "stopped" || subscription?.status == "retrying" ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+					.foregroundStyle(subscription?.troubled == true ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
 					.lineLimit(3)
 			}
 		}
 	}
+
+	private var caption: String {
+		if let state = subscription.flatMap(statusText) { return state }
+		let what = type.description.map { ServerTrouble.sentence($0) + " " } ?? ""
+		if !type.followable { return what + "It is only sent to an address on the internet, which Plugboard doesn’t have." }
+		if !needs.isEmpty { return what + "Following it takes \(needs.formatted())." }
+		return what
+	}
 }
 
-/// A subscription with arguments: what it follows, its state, and its own switch and menu.
+/// A subscription with arguments: what it follows, its state, and its own switch and menu. Under its
+/// type (`nested`) only the arguments are said: the name is right above.
 private struct EventSubscriptionRow: View {
 	@Environment(Store.self) private var store
 	let subscription: EventSubscriptionInfo
+	var nested = false
 
 	var body: some View {
 		LabeledContent {
 			HStack(spacing: 8) {
 				EventActions(subscription: subscription, canRemove: true)
-				Toggle("", isOn: Binding(get: { subscription.enabled }, set: { on in Task { await store.change(subscription, enabled: on) } }))
+				Toggle("Follow \(subscription.name), \(subscription.argumentsText)", isOn: Binding(get: { subscription.enabled }, set: { on in Task { await store.change(subscription, enabled: on) } }))
 					.labelsHidden()
 					.toggleStyle(.switch)
 			}
 		} label: {
 			VStack(alignment: .leading, spacing: 2) {
-				Text("\(subscription.name) (\(subscription.argumentsText))")
-				Text(statusText(subscription) ?? (subscription.createdBy == "user" ? "" : "Made by \(subscription.createdBy)"))
+				Text(nested ? "Only \(subscription.argumentsText)" : subscription.arguments.isEmpty ? subscription.name : "\(subscription.name), \(subscription.argumentsText)")
+				Text([statusText(subscription), subscription.createdBy == "user" ? nil : "Set up by \(AgentIcon.name(subscription.createdBy, in: store))."].compactMap { $0 }.joined(separator: " "))
 					.font(.caption)
-					.foregroundStyle(.secondary)
+					.foregroundStyle(subscription.troubled ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
 					.lineLimit(3)
 			}
+			.padding(.leading, nested ? 16 : 0)
 		}
 	}
+}
+
+private extension EventSubscriptionInfo {
+	var troubled: Bool { enabled && (status == "stopped" || status == "retrying") }
 }
 
 /// What happens with each event: kept for agents always; a notification, and the user's command, by choice.
@@ -341,13 +488,19 @@ private struct EventActions: View {
 private func statusText(_ subscription: EventSubscriptionInfo) -> String? {
 	if !subscription.enabled { return nil }
 	switch subscription.status {
-	case "stopped": return "Stopped: \(subscription.error ?? "the server ended it")."
-	case "retrying": return "Trying again: \(subscription.error ?? "it failed")."
+	case "stopped": return "Stopped: \(reason(subscription.error, else: "the server ended it"))"
+	case "retrying": return "Trying again: \(reason(subscription.error, else: "it failed"))"
 	case "starting": return "Starting…"
 	default:
 		if let last = subscription.lastEventAt { return "Following\(subscription.mode == "push" ? " live" : ""). Last event \(Date(timeIntervalSince1970: last / 1000).formatted(.relative(presentation: .named)))." }
 		return "Following\(subscription.mode == "push" ? " live" : ""). No events yet."
 	}
+}
+
+/// Why, as the end of a sentence. What a server says may be a sentence of its own.
+private func reason(_ error: String?, else unknown: String) -> String {
+	guard let error, !error.isEmpty else { return unknown + "." }
+	return error.localizedCaseInsensitiveContains("timed out") ? "it didn’t answer in time." : ServerTrouble.sentence(error, capital: false)
 }
 
 /// A skill: its name and what it's for, and whether Plugboard can check it or won't load it.
@@ -357,7 +510,7 @@ private struct SkillRow: View {
 	var body: some View {
 		LabeledContent {
 			if skill.problem != nil {
-				Text("Won’t Load").foregroundStyle(.orange)
+				Text("Blocked").foregroundStyle(.orange).help("Plugboard keeps it from agents: what the server says about the skill doesn’t add up.")
 			} else if !skill.verified {
 				Text("Unchecked").foregroundStyle(.secondary).help("\(skill.server) generates this skill, so Plugboard can’t check its files against a list. Agents are told so when they load it.")
 			} else if let files = skill.files {
@@ -366,7 +519,7 @@ private struct SkillRow: View {
 		} label: {
 			VStack(alignment: .leading, spacing: 2) {
 				Text(skill.name)
-				Text(skill.problem.map { "Plugboard won’t load it: \($0)." } ?? skill.description)
+				Text(skill.problem.map { "Agents can’t load it: \(ServerTrouble.sentence($0, capital: false))" } ?? skill.description)
 					.font(.caption)
 					.foregroundStyle(.secondary)
 					.lineLimit(3)
@@ -374,10 +527,7 @@ private struct SkillRow: View {
 		}
 		.help(skill.uri)
 		.contextMenu {
-			Button("Copy URI") {
-				NSPasteboard.general.clearContents()
-				NSPasteboard.general.setString(skill.uri, forType: .string)
-			}
+			Button("Copy URI") { copy(skill.uri) }
 		}
 	}
 }
@@ -393,7 +543,7 @@ private struct ToolRow: View {
 		LabeledContent {
 			HStack(spacing: 10) {
 				if tool.on { PolicyMenu(tool: tool, server: server) }
-				Toggle("", isOn: Binding(get: { tool.on }, set: { on in Task { await store.setTools([tool.id], server: server, on: on) } }))
+				Toggle(tool.title ?? Readable.tool(tool.name), isOn: Binding(get: { tool.on }, set: { on in Task { await store.setTools([tool.id], server: server, on: on) } }))
 					.labelsHidden()
 					.toggleStyle(.switch)
 					.controlSize(.small)
@@ -402,7 +552,7 @@ private struct ToolRow: View {
 		} label: {
 			VStack(alignment: .leading, spacing: 2) {
 				HStack(spacing: 8) {
-					Text(tool.title ?? tool.name).lineLimit(1)
+					Text(tool.title ?? Readable.tool(tool.name)).lineLimit(1)
 					Group {
 						if tool.destructive {
 							Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).help("Changes data")

@@ -132,9 +132,15 @@ struct CopyButton: View {
 	let value: String
 	/// What is copied, for the tooltip and VoiceOver: "Copy Command".
 	let name: String
+	/// A bare symbol, beside a value on a quiet row.
+	var iconOnly = false
 	@State private var copied = false
 
 	var body: some View {
+		if iconOnly { button.labelStyle(.iconOnly).buttonStyle(.borderless) } else { button }
+	}
+
+	private var button: some View {
 		Button {
 			copy(value)
 			copied = true
