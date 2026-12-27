@@ -86,6 +86,7 @@ jobs:
         env:
           PLUG_VERSION: ${{ steps.version.outputs.version }}
           PLUG_BUILD_NUMBER: ${{ steps.version.outputs.build }}
+          PLUG_BINARY: ${{ github.workspace }}/daemon/dist/plug
         run: app/build.sh --universal
 
       - name: Check the builds
@@ -95,6 +96,7 @@ jobs:
           test "$(daemon/dist/plug version)" = "${{ steps.version.outputs.version }}"
           codesign --verify --strict daemon/dist/plug
           codesign --verify --deep --strict app/build/Plugboard.app
+          test "$(app/build/Plugboard.app/Contents/Helpers/plug version)" = "${{ steps.version.outputs.version }}"
 
       - name: Package
         env:

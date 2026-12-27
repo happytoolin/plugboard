@@ -185,7 +185,10 @@ struct GeneralSettings: View {
 
 	@ViewBuilder private var serviceButton: some View {
 		switch store.daemon {
-		case .online:
+		case let .online(version):
+			if store.carriesPlug, let newer = PlugInstaller.update(from: version) {
+				InstallPlugButton(title: "Update to \(newer)")
+			}
 			Button("Restart") {
 				if store.running.isEmpty { Task { await store.restartDaemon() } } else { confirmingRestart = true }
 			}
@@ -197,8 +200,12 @@ struct GeneralSettings: View {
 				Text("\(plural(store.running.count, "run")) in progress will stop.")
 			}
 		case .offline:
-			Button("Start") { Task { await store.startDaemon() } }.disabled(store.startingDaemon || !store.plugInstalled)
-				.help(store.plugInstalled ? "Start it" : "The plug command that starts it isn’t installed")
+			if !store.plugInstalled, store.carriesPlug {
+				InstallPlugButton(title: "Install and Start")
+			} else {
+				Button("Start") { Task { await store.startDaemon() } }.disabled(store.startingDaemon || !store.plugInstalled)
+					.help(store.plugInstalled ? "Start it" : "The plug command that starts it isn’t installed")
+			}
 		case .checking:
 			EmptyView()
 		}

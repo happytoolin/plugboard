@@ -41,7 +41,8 @@ struct ServiceChecking: View {
 }
 
 /// The window while Plugboard's background service is stopped: what that means for the agents, and
-/// Start. When the plug command that would start it is missing, how to install it instead.
+/// Start. When the plug command that would start it is missing, a button that installs it instead: for
+/// someone who only has the app, this is the first thing they see.
 struct ServiceStopped: View {
 	@Environment(Store.self) private var store
 
@@ -66,6 +67,17 @@ struct ServiceStopped: View {
 						.keyboardShortcut(.defaultAction)
 				}
 				.fixedSize()
+			}
+		} else if store.carriesPlug {
+			ContentUnavailableView {
+				Label { Text("One thing to install") } icon: { mark }
+			} description: {
+				Text("Plugboard connects your MCP servers in the background, so your agents can use them even when this window is closed. That part is a command called plug.")
+			} actions: {
+				VStack(spacing: 10) {
+					InstallPlugButton(title: "Install and Start").controlSize(.large).keyboardShortcut(.defaultAction)
+					Text("It goes in ~/.local/bin and starts when you log in.").font(.callout).foregroundStyle(.secondary)
+				}
 			}
 		} else {
 			ContentUnavailableView {

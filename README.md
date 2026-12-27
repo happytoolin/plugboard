@@ -48,8 +48,8 @@ plug daemon install                  # start Plugboard at login
 app/build.sh --install               # the Mac app, in ~/Applications
 ```
 
-Or download the latest release: `plug-X.Y.Z-macos-universal.tar.gz` for the CLI and
-`Plugboard-X.Y.Z.zip` for the app (see [the reference](docs/reference.md#install-a-release)).
+Or download `Plugboard-X.Y.Z.zip` from the latest release and open the app: it carries `plug` and
+installs it with one click. The CLI alone is `plug-X.Y.Z-macos-universal.tar.gz` (see [the reference](docs/reference.md#install-a-release)).
 
 ## Get started
 

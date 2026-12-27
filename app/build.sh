@@ -3,6 +3,8 @@
 #   ./build.sh              build app/build/Plugboard.app for this Mac's architecture
 #   ./build.sh --universal  build for arm64 and x86_64 in one binary (releases)
 #   ./build.sh --install    also put it in ~/Applications and open it
+# The app carries the plug command (Contents/Helpers/plug) and installs it for people who only have the app. It is
+# built here, with Bun; PLUG_BINARY uses a plug already built, and PLUG_BINARY=none leaves it out.
 # PLUG_SIGN_IDENTITY signs with that certificate (a Developer ID for releases); ad hoc without it.
 # PLUG_VERSION and PLUG_BUILD_NUMBER, when set, replace the version and build number in Info.plist.
 set -eu
@@ -48,6 +50,25 @@ if xcrun --find actool >/dev/null 2>&1; then
 		--minimum-deployment-target 15.0 --output-partial-info-plist build/icon-info.plist >/dev/null
 else
 	echo "warning: actool not found (it comes with Xcode); building without the app icon" >&2
+fi
+case "${PLUG_BINARY:-}" in
+	none) plug="" ;;
+	"")
+		if command -v bun >/dev/null 2>&1; then
+			# shellcheck disable=SC2046 # one flag or none
+			bun run --cwd ../daemon build $([ -n "$arch" ] && echo --universal) >/dev/null
+			plug=../daemon/dist/plug
+		else
+			echo "warning: bun not found; building an app that can't install plug itself" >&2
+			plug=""
+		fi ;;
+	*) plug=$PLUG_BINARY ;;
+esac
+if [ -n "$plug" ]; then
+	mkdir -p "$app/Contents/Helpers"
+	cp "$plug" "$app/Contents/Helpers/plug"
+	# Signed by its own build, with what it needs to run JavaScript; the app's signature below seals it as it is.
+	codesign --verify --strict "$app/Contents/Helpers/plug"
 fi
 identity=${PLUG_SIGN_IDENTITY:--}
 if [ "$identity" = "-" ]; then

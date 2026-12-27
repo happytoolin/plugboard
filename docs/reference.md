@@ -35,7 +35,8 @@ binary in place makes macOS kill every later run of it (its code signature is ca
 ### Install a release
 
 Each release on GitHub has `plug-X.Y.Z-macos-universal.tar.gz` (the CLI, for Apple silicon and
-Intel), `Plugboard-X.Y.Z.zip` (the app), and `SHA256SUMS`.
+Intel), `Plugboard-X.Y.Z.zip` (the app), and `SHA256SUMS`. The app carries `plug` too, and offers to
+install it in `~/.local/bin` when it isn't there: with the app, the first line below isn't needed.
 
 ```sh
 mkdir -p ~/.local/bin && tar -xzf plug-*-macos-universal.tar.gz -C ~/.local/bin

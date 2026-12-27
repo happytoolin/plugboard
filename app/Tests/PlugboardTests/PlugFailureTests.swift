@@ -56,3 +56,57 @@ struct AgentUseTests {
 		#expect(AgentUse(of: "codex", in: try stats([])).client == nil)
 	}
 }
+
+@Suite("Installing the plug the app carries")
+struct PlugInstallerTests {
+	private func folder() throws -> URL {
+		let folder = FileManager.default.temporaryDirectory.appending(path: "plug-install-\(UUID().uuidString)")
+		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+		return folder
+	}
+
+	@Test func `goes in as a new file, ready to run, without a download's mark`() throws {
+		let folder = try folder()
+		defer { try? FileManager.default.removeItem(at: folder) }
+		let source = folder.appending(path: "carried"), target = folder.appending(path: "home/.local/bin/plug")
+		try Data("#!/bin/sh\necho new\n".utf8).write(to: source)
+		#expect(setxattr(source.path, "com.apple.quarantine", "0081;0;Safari;", 14, 0, 0) == 0)
+		try PlugInstaller.install(source, to: target)
+		#expect(FileManager.default.isExecutableFile(atPath: target.path))
+		#expect(getxattr(target.path, "com.apple.quarantine", nil, 0, 0, 0) < 0)
+
+		// Over an older one: another file in its place, never the same one with other bytes.
+		func number() throws -> Int { try #require(try FileManager.default.attributesOfItem(atPath: target.path)[.systemFileNumber] as? Int) }
+		let before = try number()
+		try Data("#!/bin/sh\necho newer\n".utf8).write(to: source)
+		try PlugInstaller.install(source, to: target)
+		#expect(try number() != before)
+		#expect(try String(contentsOf: target, encoding: .utf8).contains("newer"))
+		#expect(try FileManager.default.contentsOfDirectory(atPath: target.deletingLastPathComponent().path) == ["plug"])
+	}
+
+	@Test func `leaves the old one alone when it can't`() throws {
+		let folder = try folder()
+		defer { try? FileManager.default.removeItem(at: folder) }
+		let target = folder.appending(path: "plug")
+		try Data("old".utf8).write(to: target)
+		#expect(throws: (any Error).self) { try PlugInstaller.install(folder.appending(path: "nothing"), to: target) }
+		#expect(try String(contentsOf: target, encoding: .utf8) == "old")
+		#expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["plug"])
+	}
+
+	@Test func `offers an update only to a newer version`() {
+		#expect(PlugInstaller.update(from: "0.9.0", app: "0.10.0") == "0.10.0")
+		#expect(PlugInstaller.update(from: "0.10.0", app: "0.10.0") == nil)
+		#expect(PlugInstaller.update(from: "0.10.0", app: "0.9.0") == nil)
+		#expect(PlugInstaller.update(from: "fixtures", app: "0.9.0") == nil)
+	}
+
+	@Test func `asks for a terminal only when the app carries none`() {
+		for failure in [PlugFailure.missing, .damaged, .mismatch] {
+			#expect(!failure.detail(inTerminal: false).contains("Terminal"))
+			#expect(failure.detail(inTerminal: true).contains("Terminal"))
+		}
+		#expect(PlugFailure.failed("No disk space").detail(inTerminal: false) == "No disk space")
+	}
+}

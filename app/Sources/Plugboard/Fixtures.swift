@@ -34,6 +34,8 @@ enum Fixtures {
 		var traceErrors: [String: String] = [:]
 		var agentsError: PlugFailure?
 		var plugInstalled = true
+		var carriesPlug = true
+		var installingPlug = false
 		var startingDaemon = false
 		var loadingSearch = false
 		var busyAgents: Set<String> = []

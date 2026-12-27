@@ -43,6 +43,18 @@ enum PlugFailure: Error, Equatable {
 		}
 	}
 
+	/// Why it matters, and what the button does; with `inTerminal`, what to do in an app that carries no plug.
+	func detail(inTerminal: Bool) -> String {
+		guard inTerminal || command == nil else {
+			switch self {
+			case .damaged: return "Agents reach Plugboard through it. Installing it again usually fixes this."
+			case .mismatch: return "The app can’t read what plug answered. Install the one that came with this app."
+			default: return "Agents reach Plugboard through it."
+			}
+		}
+		return detail
+	}
+
 	var detail: String {
 		switch self {
 		case .missing: "Agents reach Plugboard through it. To install it, run this in Terminal, in the Plugboard folder, then come back here:"
@@ -71,6 +83,7 @@ enum PlugFailure: Error, Equatable {
 
 /// A failure of the plug command, in place of what it should have listed, with the way out of it.
 struct PlugFailureRow: View {
+	@Environment(Store.self) private var store
 	let failure: PlugFailure
 	let retry: () async -> Void
 	@State private var retrying = false
@@ -80,12 +93,12 @@ struct PlugFailureRow: View {
 			Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true)
 			VStack(alignment: .leading, spacing: 4) {
 				Text(failure.title).font(.headline)
-				Text(shortened(failure.detail, to: 2_000))
+				Text(shortened(failure.detail(inTerminal: !store.carriesPlug), to: 2_000))
 					.font(.callout)
 					.foregroundStyle(.secondary)
 					.textSelection(.enabled)
 					.fixedSize(horizontal: false, vertical: true)
-				if let command = failure.command { TerminalCommand(command: command).padding(.top, 4) }
+				if !store.carriesPlug, let command = failure.command { TerminalCommand(command: command).padding(.top, 4) }
 			}
 			Spacer(minLength: 8)
 			switch failure {
@@ -102,10 +115,23 @@ struct PlugFailureRow: View {
 				}
 				.disabled(retrying)
 			case .missing, .damaged, .mismatch:
-				EmptyView()
+				if store.carriesPlug { InstallPlugButton(title: failure == .missing ? "Install" : "Install Again") }
 			}
 		}
 		.padding(.vertical, 4)
+	}
+}
+
+/// Installs the plug the app carries, and starts Plugboard with it.
+struct InstallPlugButton: View {
+	@Environment(Store.self) private var store
+	var title = "Install"
+
+	var body: some View {
+		Button(store.installingPlug ? "Installing…" : title) { Task { await store.installPlug() } }
+			.buttonStyle(.borderedProminent)
+			.disabled(store.installingPlug)
+			.help("Puts plug in ~/.local/bin and starts Plugboard, now and when you log in")
 	}
 }
 

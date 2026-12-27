@@ -405,6 +405,9 @@ extension Gallery {
 		// The window and its sidebar
 		State(id: "window/not-running", place: Place(page: .overview)) { $0.daemon = .offline },
 		State(id: "window/plug-missing", place: Place(page: .overview)) { $0.daemon = .offline; $0.plugInstalled = false },
+		State(id: "window/plug-installing", place: Place(page: .overview)) { $0.daemon = .offline; $0.plugInstalled = false; $0.installingPlug = true },
+		// Built without one (swift run): the Terminal is the only way.
+		State(id: "window/plug-missing-no-copy", place: Place(page: .overview)) { $0.daemon = .offline; $0.plugInstalled = false; $0.carriesPlug = false },
 		State(id: "window/checking", place: Place(page: .overview)) { $0.daemon = .checking },
 		State(id: "window/checking-slow", place: Place(page: .overview), hooks: Hooks(slow: true)) { $0.daemon = .checking },
 		State(id: "window/problem-banner", place: Place(page: .servers)) { $0.problem = Problem(title: "Couldn’t refresh the servers", detail: "Plugboard didn’t answer in time.", action: Problem.Action(label: "Try Again") {}) },

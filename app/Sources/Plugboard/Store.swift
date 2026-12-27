@@ -271,6 +271,9 @@ final class Store {
 	private(set) var agentsError: PlugFailure?
 	/// Whether the plug command is where the app looks for it. Without it nothing can start Plugboard.
 	private(set) var plugInstalled = true
+	/// Whether this app carries a plug to install, so nobody needs a terminal.
+	private(set) var carriesPlug = PlugInstaller.bundled != nil
+	private(set) var installingPlug = false
 
 	/// Where the window is: the sidebar page, restored at launch (PLUGBOARD_SECTION overrides it).
 	/// Change it with `go(to:)`, so Back and Forward know.
@@ -790,6 +793,23 @@ final class Store {
 		await update()
 	}
 
+	/// Install the plug this app carries, then start Plugboard with it (or start it again, when an older one runs).
+	func installPlug() async {
+		guard let bundled = PlugInstaller.bundled, !installingPlug else { return }
+		installingPlug = true
+		defer { installingPlug = false }
+		do {
+			// 90 MB: off the main thread.
+			try await Task.detached { try PlugInstaller.install(bundled) }.value
+		} catch {
+			report("Couldn’t install the plug command", describe(error)) { await self.installPlug() }
+			return
+		}
+		plugInstalled = Paths.plug != nil
+		if FileManager.default.fileExists(atPath: Paths.launchAgent.path(percentEncoded: false)) { await restartDaemon() } else { await startDaemon() }
+		await loadAgents()
+	}
+
 	func startDaemon() async {
 		startingDaemon = true
 		defer { startingDaemon = false }
@@ -1159,6 +1179,8 @@ final class Store {
 		traceErrors = state.traceErrors
 		agentsError = state.agentsError
 		plugInstalled = state.plugInstalled
+		carriesPlug = state.carriesPlug
+		installingPlug = state.installingPlug
 		startingDaemon = state.startingDaemon
 		loadingSearch = state.loadingSearch
 		busyAgents = state.busyAgents
