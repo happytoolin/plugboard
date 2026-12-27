@@ -75,9 +75,14 @@ It needs macOS 15 or later.
 <summary><b>Download it instead</b></summary>
 <br>
 
-Get `Plugboard-….zip` from the [releases](https://github.com/happytoolin/plugboard/releases), unzip it, and
-move the app to Applications. It isn't notarized by Apple yet, so macOS blocks a downloaded copy the
-first time: allow it in System Settings → Privacy & Security → **Open Anyway**.
+Get the DMG for your Mac from the [releases](https://github.com/happytoolin/plugboard/releases), and drag
+Plugboard to Applications:
+
+- `apple-silicon`: M1 or later
+- `intel`
+- `universal`: both, at twice the size
+
+It isn't notarized by Apple yet, so macOS blocks a downloaded copy the first time: allow it in System Settings → Privacy & Security → **Open Anyway**.
 
 The command alone, and how to check a download, are in [the reference](docs/reference.md#install-a-release).
 

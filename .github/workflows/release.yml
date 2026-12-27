@@ -41,7 +41,6 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       signed: ${{ env.SIGNED }}
       notarized: ${{ env.NOTARIZE }}
-      app-sha256: ${{ steps.checksums.outputs.app }}
     env:
       SIGNED: ${{ secrets.MACOS_CERTIFICATE != '' }}
       NOTARIZE: ${{ secrets.MACOS_CERTIFICATE != '' && secrets.APPLE_ID != '' }}
@@ -52,7 +51,7 @@ jobs:
           fetch-depth: 0 # the build number counts commits
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.4
+          bun-version: 1.5.0
       - run: bun install --frozen-lockfile
 
       - name: Version
@@ -112,6 +111,10 @@ jobs:
           test "$(app/build/Plugboard.app/Contents/Helpers/plug version)" = "${{ steps.version.outputs.version }}"
           test -s app/build/Plugboard.app/Contents/Resources/THIRD_PARTY_NOTICES.txt
 
+      # The parts of Bun that plug doesn't use are left out of it, which only running the built one can prove right.
+      - name: Test the built plug
+        run: bun run --cwd daemon test:binary
+
       - name: Package
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -119,7 +122,7 @@ jobs:
           mkdir -p out
           cp LICENSE daemon/dist/
           tar -czf "out/plug-$VERSION-macos-universal.tar.gz" -C daemon/dist plug LICENSE THIRD_PARTY_NOTICES.txt
-          ditto -c -k --keepParent app/build/Plugboard.app "out/Plugboard-$VERSION.zip"
+          scripts/package.sh "$VERSION" out
 
       - name: Notarize
         if: env.NOTARIZE == 'true'
@@ -133,20 +136,16 @@ jobs:
           # A bare binary can't carry a ticket; Gatekeeper looks it up online.
           ditto -c -k daemon/dist/plug "$RUNNER_TEMP/plug.zip"
           notarize "$RUNNER_TEMP/plug.zip"
-          notarize "out/Plugboard-$VERSION.zip"
-          xcrun stapler staple app/build/Plugboard.app
-          rm "out/Plugboard-$VERSION.zip"
-          ditto -c -k --keepParent app/build/Plugboard.app "out/Plugboard-$VERSION.zip"
+          for dmg in out/*.dmg; do
+            notarize "$dmg"
+            xcrun stapler staple "$dmg"
+          done
 
       - name: Checksums
-        id: checksums
         working-directory: out
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
         run: |
           shasum -a 256 -- * > SHA256SUMS
           cat SHA256SUMS
-          echo "app=$(awk -v file="Plugboard-$VERSION.zip" '$2 == file { print $1 }' SHA256SUMS)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -154,9 +153,36 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+  # The Intel half can't run on the Mac that builds it, so its DMG is opened and tested on an Intel one.
+  intel:
+    needs: build
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plugboard-${{ needs.build.outputs.version }}
+          path: out
+      - name: Test plug from the Intel DMG
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          hdiutil attach -quiet -readonly -nobrowse -mountpoint "$RUNNER_TEMP/dmg" "out/Plugboard-$VERSION-intel.dmg"
+          codesign --verify --deep --strict "$RUNNER_TEMP/dmg/Plugboard.app"
+          mkdir -p daemon/dist
+          cp "$RUNNER_TEMP/dmg/Plugboard.app/Contents/Helpers/plug" daemon/dist/plug
+          hdiutil detach -quiet "$RUNNER_TEMP/dmg"
+          test "$(daemon/dist/plug version)" = "$VERSION"
+          bun run --cwd daemon test:binary
+
   publish:
     if: github.ref_type == 'tag'
-    needs: [checks, build]
+    needs: [checks, build, intel]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -192,7 +218,13 @@ jobs:
             echo "brew install --cask happytoolin/happytap/plugboard"
             echo '```'
             echo
-            echo "Or download \`Plugboard-$VERSION.zip\` below, unzip it, and open the app: it installs the \`plug\` command for you. macOS 15 or later, Apple silicon and Intel."
+            echo "Or download a DMG below, drag Plugboard to Applications, and open it: it installs the \`plug\` command for you. macOS 15 or later."
+            echo
+            echo "| Your Mac | Download |"
+            echo "| :-- | :-- |"
+            echo "| Apple silicon (M1 or later) | \`Plugboard-$VERSION-apple-silicon.dmg\` |"
+            echo "| Intel | \`Plugboard-$VERSION-intel.dmg\` |"
+            echo "| Either, twice the size | \`Plugboard-$VERSION-universal.dmg\` |"
             if [ "$NOTARIZED" != true ]; then
               echo
               echo "This build is $([ "$SIGNED" = true ] && echo "signed but not notarized" || echo "not signed with an Apple Developer ID yet"), so macOS blocks a downloaded copy the first time. [How to allow it](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/reference.md#install-a-release)."
@@ -208,7 +240,6 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
       VERSION: ${{ needs.build.outputs.version }}
-      SHA256: ${{ needs.build.outputs.app-sha256 }}
       NOTARIZED: ${{ needs.build.outputs.notarized }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -14,8 +14,19 @@ const root = new URL("..", import.meta.url).pathname;
 const entitlements = `${root}scripts/entitlements.plist`;
 const entries = ["src/main.ts", "src/codemode/worker.ts"];
 
+/**
+ * An executable is a copy of Bun with our code in it, and Bun is nearly all of its size. `trim` leaves out the parts no code
+ * here can reach. Its proof stops at code it can't follow (a dependency looks up a global by name, another falls back to
+ * `new Function`), so the big parts nothing here uses are named. Using one anyway throws ERR_FEATURE_REMOVED, which is what
+ * `bun run test:binary` looks for: the test suite, run against the built plug.
+ */
+const UNUSED = ["bundler", "test", "image", "sql", "redis", "ffi", "inspector", "profiler", "shell"];
+
 async function compile(target: string, outfile: string): Promise<void> {
-	await $`bun build --compile --minify --target=${target} ${entries} --outfile ${outfile}`.cwd(root);
+	const compile = { target, outfile: `${root}${outfile}`, trim: { remove: UNUSED } };
+	// The types of Bun installed here don't know `trim` yet.
+	const { success, logs } = await Bun.build({ entrypoints: entries.map((entry) => `${root}${entry}`), minify: true, compile } as unknown as Bun.BuildConfig);
+	if (!success) throw new AggregateError(logs, `Could not compile ${outfile}`);
 }
 
 async function sign(file: string): Promise<void> {

@@ -35,6 +35,8 @@ cp "$bin/Plugboard" "$app/Contents/MacOS/Plugboard"
 sdk=$(xcrun --sdk macosx --show-sdk-version)
 xcrun vtool -set-build-version macos 15.0 "$sdk" -replace -output build/Plugboard.versioned "$app/Contents/MacOS/Plugboard"
 mv build/Plugboard.versioned "$app/Contents/MacOS/Plugboard"
+# Releases go without the names of functions, which only a debugger reads: two thirds of the app's own size.
+if [ -n "$arch" ]; then strip -rSTx "$app/Contents/MacOS/Plugboard" 2>/dev/null; fi
 cp Info.plist "$app/Contents/Info.plist"
 if [ -n "${PLUG_VERSION:-}" ]; then
 	/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $PLUG_VERSION" "$app/Contents/Info.plist"

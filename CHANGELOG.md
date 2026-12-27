@@ -2,6 +2,12 @@
 
 What changed in each version of Plugboard, for the people who use it. A release's notes come from here.
 
+## 0.1.0-alpha.2
+
+- **DMGs:** one for Apple silicon, one for Intel, and one for both. For one kind of Mac it is a download of
+  under 30 MB, where the first alpha was 92 MB. Homebrew picks the right one.
+- `plug` leaves out the parts of its runtime it doesn't use, so it takes less space once installed too.
+
 ## 0.1.0-alpha.1
 
 The first release, for trying out. Commands and settings can still change.

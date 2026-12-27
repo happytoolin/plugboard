@@ -42,23 +42,24 @@ Homebrew installs the app; open it once, and it installs `plug`. `brew uninstall
 daemon and removes `plug`, its settings, and its data.
 
 Without Homebrew: each release on GitHub has `plug-X.Y.Z-macos-universal.tar.gz` (the CLI, for Apple silicon and
-Intel), `Plugboard-X.Y.Z.zip` (the app), and `SHA256SUMS`. The app carries `plug` too, and offers to
+Intel), the app as `Plugboard-X.Y.Z-apple-silicon.dmg`, `-intel.dmg`, and `-universal.dmg` (both, at twice
+the size), and `SHA256SUMS`. The app carries `plug` too, and offers to
 install it in `~/.local/bin` when it isn't there: with the app, the first line below isn't needed.
 
 ```sh
 mkdir -p ~/.local/bin && tar -xzf plug-*-macos-universal.tar.gz -C ~/.local/bin plug
-unzip -q Plugboard-*.zip -d ~/Applications
+open Plugboard-*.dmg   # then drag Plugboard to Applications
 ```
 
 Releases are signed ad hoc until a Developer ID certificate is set up, so macOS blocks a downloaded
 copy the first time. Open the app once, then allow it in System Settings → Privacy & Security → Open
-Anyway. In a terminal: `xattr -dr com.apple.quarantine ~/Applications/Plugboard.app`, and
+Anyway. In a terminal: `xattr -dr com.apple.quarantine /Applications/Plugboard.app`, and
 `xattr -d com.apple.quarantine ~/.local/bin/plug` for the CLI alone.
 
 To check that a file was built from this repository, by its release workflow:
 
 ```sh
-gh attestation verify Plugboard-*.zip -R happytoolin/plugboard
+gh attestation verify Plugboard-*.dmg -R happytoolin/plugboard
 ```
 
 ### Release a version
@@ -74,7 +75,7 @@ A preview is `0.2.0-alpha.1` (or `-beta.1`): GitHub marks it as a pre-release, a
 finished version as an update to it.
 
 The tag starts `.github/workflows/release.yml`. It runs the tests (`ci.yml`) and builds both side by
-side, publishes the release with checksums and a build attestation, and points the Homebrew cask in
+side, tests the built `plug` on Apple silicon and on Intel, publishes the release with checksums and a build attestation, and points the Homebrew cask in
 `happytoolin/homebrew-happytap` at it. That last step needs the `HOMEBREW_TAP_GITHUB_TOKEN` secret;
 without it, run `scripts/brew.sh 0.2.0` afterwards. Run the workflow by hand
 (`gh workflow run release.yml`) to build without publishing; the files are kept as the run's artifact.
@@ -86,6 +87,11 @@ with a Developer ID, and with `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWO
 `THIRD_PARTY_NOTICES.txt`, in the app and next to the CLI, holds the licenses of what `plug` is made
 of. `daemon/scripts/notices.ts` writes it at every build, from the installed packages and
 `daemon/licenses/`; update `licenses/bun.md` when Bun's version changes.
+
+`plug` is a copy of Bun with Plugboard's code in it. `daemon/scripts/build.ts` leaves out the parts of Bun it doesn't use,
+more than half of it. `bun run --cwd daemon test:binary` runs the test suite against the built `plug`, to
+catch a part that was needed after all. `scripts/package.sh` makes the DMGs; `scripts/dmg-layout.py` lays out
+their window.
 
 ## Mac app
 

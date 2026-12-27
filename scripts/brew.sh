@@ -3,7 +3,7 @@
 #   scripts/brew.sh 0.2.0           write the cask and push it to the tap
 #   scripts/brew.sh 0.2.0 --print   only print it
 # The release workflow runs this when it has the HOMEBREW_TAP_GITHUB_TOKEN secret; without it, run it
-# by hand after the release. SHA256 skips the download of SHA256SUMS. NOTARIZED=true leaves out the
+# by hand after the release. SUMS=<file> reads a SHA256SUMS already here. NOTARIZED=true leaves out the
 # step that clears macOS's quarantine mark, which a notarized app doesn't need.
 set -eu
 version=${1:?usage: scripts/brew.sh X.Y.Z [--print]}
@@ -11,21 +11,30 @@ repo=happytoolin/plugboard
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-sha=${SHA256:-}
-if [ -z "$sha" ]; then
-	gh release download "v$version" -R "$repo" -p SHA256SUMS -D "$tmp"
-	sha=$(awk -v file="Plugboard-$version.zip" '$2 == file { print $1 }' "$tmp/SHA256SUMS")
+sums=${SUMS:-}
+if [ -z "$sums" ]; then
+	sums="$tmp/SHA256SUMS"
+	curl -fsSL --retry 5 --retry-all-errors "https://github.com/$repo/releases/download/v$version/SHA256SUMS" -o "$sums"
 fi
-[ -n "$sha" ] || { echo "v$version has no Plugboard-$version.zip" >&2; exit 1; }
+sum() {
+	found=$(awk -v file="Plugboard-$version-$1.dmg" '$2 == file { print $1 }' "$sums")
+	[ -n "$found" ] || { echo "v$version has no Plugboard-$version-$1.dmg" >&2; exit 1; }
+	echo "$found"
+}
+arm=$(sum apple-silicon)
+intel=$(sum intel)
 
 {
 	cat <<EOT
 # Written by scripts/brew.sh in https://github.com/$repo
 cask "plugboard" do
-  version "$version"
-  sha256 "$sha"
+  arch arm: "apple-silicon", intel: "intel"
 
-  url "https://github.com/$repo/releases/download/v#{version}/Plugboard-#{version}.zip"
+  version "$version"
+  sha256 arm:   "$arm",
+         intel: "$intel"
+
+  url "https://github.com/$repo/releases/download/v#{version}/Plugboard-#{version}-#{arch}.dmg"
   name "Plugboard"
   desc "One home for all your MCP servers"
   homepage "https://github.com/$repo"

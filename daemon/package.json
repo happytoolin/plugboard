@@ -11,6 +11,7 @@
 		"dev": "bun src/main.ts",
 		"build": "bun scripts/build.ts",
 		"typecheck": "tsc --noEmit -p .",
+		"test:binary": "PLUG_TEST_BINARY=dist/plug bun test --preload ./test/binary.ts --timeout 30000",
 		"install-local": "bun scripts/install.ts"
 	},
 	"dependencies": {
