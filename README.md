@@ -5,7 +5,7 @@ and the rest once. Every agent you use (Claude Code, Codex, Cursor, Pi, Claude D
 all through one connection, writes small scripts instead of dozens of tool calls, and asks you
 before anything risky.
 
-![Plugboard's Overview: tokens saved, runs, the servers used most, and what needs you](docs/screenshots/overview.png)
+![Plugboard's Overview: what needs you, what is worth a look, the last 24 hours, and the servers used most](docs/screenshots/overview.png)
 
 ## Why
 
@@ -25,17 +25,18 @@ and how many tokens the run saved.
 
 ![A run in Activity: five calls across Datadog, Sentry, GitHub, and Linear](docs/screenshots/activity.png)
 
-**Approvals** come to you, with the agent's arguments and the script that made the call. The first
-answer wins, here or in the agent's own window.
+**Approvals** come to you, with the agent's arguments and the script that made the call. Allow it
+once, for 8 hours, or for good. The first answer wins, here or in the agent's own window.
 
 <p align="center"><img src="docs/screenshots/approval.png" width="480" alt="An approval: Claude Code wants to merge a pull request on GitHub"></p>
 
-**Servers** are added by URL, command, or import from the agents you already use, each with its
-own sign-in, status, and tools you can turn off or set to ask first.
+**Servers** come from Discover, where well-known companies' own servers are listed first, from the
+agents you already use, or by URL or command. Each has its own sign-in, a status with a button that
+fixes what is wrong, and tools you can turn off or set to ask first.
 
 ![Servers: GitHub, Datadog, ClickHouse, Linear, Supabase, Sentry, PostHog, and Notion needing a sign-in](docs/screenshots/servers.png)
 
-![A server's page: its URL, accounts, and each tool with its policy](docs/screenshots/server.png)
+![GitHub's page: its status, its URL, and each tool with its policy](docs/screenshots/server.png)
 
 ## Install
 
@@ -54,14 +55,14 @@ installs it with one click. The CLI alone is `plug-X.Y.Z-macos-universal.tar.gz`
 ## Get started
 
 ```sh
-plug add github https://api.githubcopilot.com/mcp/ --auth oauth
-plug auth github                    # sign in, in your browser
-plug discover datadog               # find servers in the official MCP Registry
+plug add linear https://mcp.linear.app/mcp --auth oauth
+plug auth linear                    # sign in, in your browser
+plug discover datadog               # find servers, the companies' own first
 plug import                         # list servers your agents already set up; --all moves them in
 plug connect claude-code            # or codex, cursor, pi, claude-desktop, devin
 ```
 
-Everything here is also in the app: **Servers → Add**, **Import**, and **Agents → Connect**.
+Everything here is also in the app: **Discover**, **Servers → Add**, **Import**, and **Agents → Connect**.
 
 ## How agents use it
 
@@ -82,14 +83,14 @@ failed and why, and only what the script returns reaches the agent.
 ## Staying in control
 
 - **Policies:** allow, ask first, or block, per server or per tool. Tools a server marks as able to
-  change or delete data ask first.
-- **Read-only servers:** only tools marked read-only run, plus SQL that only reads and tools whose
-  name says they only read.
+  delete or overwrite data ask first.
+- **Read-only servers:** tools marked read-only run, and so do SQL that only reads and tools whose
+  name says they only read. Anything else asks you first.
 - **Events:** follow what happens on your servers (a new issue, a failed deploy) with a switch
   in the app: notifications for you, and the events kept for agents.
 - **Fewer questions:** allow a tool for 8 hours or for good from the agent's own window, one
-  question per script, and after you allow a tool 3 times in a row Plugboard stops asking (with
-  Undo in the app).
+  question per script, and after you allow a tool 3 times in a row Plugboard stops asking, for
+  every agent (the app can make it ask again).
 - **A safety review** of every server's tools, with no AI involved: what can run any code or SQL,
   touch secrets, or is mislabelled.
 - **Rules, masks, and limits** per tool: block certain arguments, hide fields like emails before

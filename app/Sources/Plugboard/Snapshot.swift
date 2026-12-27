@@ -10,6 +10,12 @@ import SwiftUI
 
 	static func runIfRequested() {
 		guard let dir = ProcessInfo.processInfo.environment["PLUGBOARD_SNAPSHOT"] else { return }
+		// PLUGBOARD_SNAPSHOT_LOOK=dark or light: the same pictures whatever this Mac is set to.
+		switch ProcessInfo.processInfo.environment["PLUGBOARD_SNAPSHOT_LOOK"] {
+		case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+		case "light": NSApp.appearance = NSAppearance(named: .aqua)
+		default: break
+		}
 		Task {
 			try? await Task.sleep(for: .seconds(3))
 			if ProcessInfo.processInfo.environment["PLUGBOARD_BENCH"] != nil {

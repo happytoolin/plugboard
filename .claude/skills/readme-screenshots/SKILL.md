@@ -48,7 +48,10 @@ space.
 
 Then **look at every image** (Read the PNG) before committing: check names, numbers, status dots,
 cut-off text, and that nothing real slipped in. If a shot is missing, the script prints the windows
-it did find; a server page's window is named after the server.
+it did find; a server page's window has the server's proper name (GitHub, not github).
+
+The pictures are always dark (`PLUGBOARD_SNAPSHOT_LOOK=dark`), whatever this Mac is set to. On switches come out grey:
+off screen, macOS draws them as in a window that isn't in front.
 
 ## Add a screenshot
 

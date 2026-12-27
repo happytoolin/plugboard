@@ -12,7 +12,8 @@ icons="$out/icons"
 width=1120
 height=760
 
-"$root/app/build.sh" >/dev/null
+# Without plug inside: nothing here installs it, and building it takes longer.
+PLUG_BINARY=none "$root/app/build.sh" >/dev/null
 binary="$root/app/build/Plugboard.app/Contents/MacOS/$(ls "$root/app/build/Plugboard.app/Contents/MacOS/")"
 
 # A running copy of the app would take over: quit it first, and open it again at the end.
@@ -28,7 +29,7 @@ shot() {
 	local name="$1" title="$2"
 	shift 2
 	rm -rf "$work/$name" && mkdir -p "$work/$name"
-	env PLUGBOARD_FIXTURES=demo PLUGBOARD_DEMO_ICONS="$icons" PLUGBOARD_SNAPSHOT="$work/$name" PLUGBOARD_SNAPSHOT_SIDEBAR=hidden \
+	env PLUGBOARD_FIXTURES=demo PLUGBOARD_DEMO_ICONS="$icons" PLUGBOARD_SNAPSHOT="$work/$name" PLUGBOARD_SNAPSHOT_LOOK=dark PLUGBOARD_SNAPSHOT_SIDEBAR=hidden \
 		PLUGBOARD_SNAPSHOT_WIDTH="$width" PLUGBOARD_SNAPSHOT_HEIGHT="$height" "$@" \
 		perl -e 'alarm 40; exec @ARGV' "$binary" >/dev/null 2>&1 || true
 	if [[ -f "$work/$name/$title.png" ]]; then
@@ -43,14 +44,14 @@ shot() {
 want="${1:-all}"
 take() { [[ "$want" == all || "$want" == "$1" ]]; }
 
-take overview && { shot overview Overview PLUGBOARD_SECTION=overview PLUGBOARD_SNAPSHOT_HEIGHT=520 || true; }
+take overview && { shot overview Overview PLUGBOARD_SECTION=overview PLUGBOARD_SNAPSHOT_HEIGHT=650 || true; }
 take activity && { shot activity Activity PLUGBOARD_SECTION=activity PLUGBOARD_RUN=x_demo_checkout PLUGBOARD_EXPAND=2 || true; }
-take servers && { shot servers Servers PLUGBOARD_SECTION=servers PLUGBOARD_SNAPSHOT_HEIGHT=560 || true; }
-take server && { shot server github PLUGBOARD_SECTION=servers PLUGBOARD_SERVER=github || true; }
+take servers && { shot servers Servers PLUGBOARD_SECTION=servers PLUGBOARD_SNAPSHOT_HEIGHT=480 || true; }
+take server && { shot server GitHub PLUGBOARD_SECTION=servers PLUGBOARD_SERVER=github || true; }
 # The approval panel is its own window, named after the request.
 if take approval; then
 	rm -rf "$work/approval" && mkdir -p "$work/approval"
-	env PLUGBOARD_FIXTURES=demo PLUGBOARD_DEMO_ICONS="$icons" PLUGBOARD_DEMO_APPROVAL=1 PLUGBOARD_SNAPSHOT="$work/approval" \
+	env PLUGBOARD_FIXTURES=demo PLUGBOARD_DEMO_ICONS="$icons" PLUGBOARD_DEMO_APPROVAL=1 PLUGBOARD_SNAPSHOT="$work/approval" PLUGBOARD_SNAPSHOT_LOOK=dark \
 		PLUGBOARD_SECTION=overview perl -e 'alarm 40; exec @ARGV' "$binary" >/dev/null 2>&1 || true
 	panel="$(ls "$work/approval" | grep -v -e '^Overview.png$' -e '^Settings.png$' -e '^Sidebar.png$' | head -1)"
 	if [[ -n "$panel" ]]; then /bin/cp -f "$work/approval/$panel" "$out/approval.png" && echo "docs/screenshots/approval.png"; else echo "no approval panel window" >&2; fi

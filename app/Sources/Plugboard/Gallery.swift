@@ -120,9 +120,9 @@ import SwiftUI
 }
 
 extension View {
-	/// In the gallery, drawn as the front window is (its window never comes to the front).
+	/// In pictures, drawn as the front window is (its window never comes to the front).
 	@ViewBuilder func galleryActive() -> some View {
-		if Gallery.requested { environment(\.controlActiveState, .key) } else { self }
+		if Gallery.requested || Snapshot.active { environment(\.controlActiveState, .key) } else { self }
 	}
 }
 
