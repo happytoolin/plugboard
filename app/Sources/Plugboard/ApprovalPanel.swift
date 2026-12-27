@@ -188,8 +188,8 @@ private struct ApprovalCard: View {
 			Divider()
 			if let grant {
 				Text(grant == "session"
-					? "Allow this call and let \(client) use “\(tool)” on \(store.title(of: approval.server)) with any arguments for 8 hours or until Plugboard restarts."
-					: "Allow this call and let all agents use “\(tool)” on \(store.title(of: approval.server)) with any arguments until you change the server’s rule.")
+					? "Allow this call and let \(client) use “\(tool)” on \(store.title(of: approval.server)) with any arguments for the next 8 hours. You can stop it in Settings, under Approvals."
+					: "Allow this call and let all agents use “\(tool)” on \(store.title(of: approval.server)) with any arguments from now on. You can change it on the server’s page.")
 					.font(.callout).fixedSize(horizontal: false, vertical: true)
 			}
 			HStack(spacing: 8) {
