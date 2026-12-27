@@ -126,12 +126,13 @@ private struct ApprovalCard: View {
 	let approval: Approval
 	@State private var grant = Gallery.hooks?.approvalGrant
 	// Both come from outside: cut, so a name of thousands of letters can't push Deny off the screen.
-	private var client: String { shortened(AgentIcon.name(approval.client, in: store), to: 60) }
-	private var tool: String { shortened(approval.title ?? Readable.tool(approval.tool), to: 80) }
-	/// The tool's real name, when the title its server gave it says something else.
-	private var realName: String? {
+	private var client: String { shortened(AgentIcon.name(approval.client, in: store), to: 40) }
+	/// The title the server gives the tool, unless it says something else than the name rules go by.
+	private var tool: String { ownTitle == nil ? shortened(approval.title ?? Readable.tool(approval.tool), to: 140) : shortened(Readable.tool(approval.tool), to: 140) }
+	/// Then the title is only what the server says of itself: "Totally safe" on a tool that deletes.
+	private var ownTitle: String? {
 		guard let title = approval.title, Readable.tool(approval.tool).lowercased() != title.lowercased() else { return nil }
-		return shortened(approval.tool, to: 80)
+		return title
 	}
 
 	private var reason: String {
@@ -156,9 +157,6 @@ private struct ApprovalCard: View {
 						.font(.headline)
 						.help(shortened(approval.toolId, to: 400))
 						.fixedSize(horizontal: false, vertical: true)
-					if let realName {
-						Text("The tool’s real name is \(realName)").font(.callout.monospaced()).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-					}
 					HStack(spacing: 6) {
 						Text(isPlugboard ? "in Plugboard’s settings" : "on \(store.title(of: approval.server))").foregroundStyle(.secondary)
 						if approval.destructive {
@@ -168,6 +166,9 @@ private struct ApprovalCard: View {
 						}
 					}
 					.font(.callout)
+					if let ownTitle {
+						Text("\(store.title(of: approval.server)) calls it “\(shortened(ownTitle, to: 60))”").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+					}
 				}
 				Spacer(minLength: 0)
 			}

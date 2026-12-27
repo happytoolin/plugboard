@@ -46,7 +46,8 @@ struct OverviewView: View {
 				if store.activityStats?.runs == 0, let last = store.activity.first {
 					RowsSection(title: "Last run") { LastRun(run: last).pageRow() }
 				}
-				if store.activityStats?.usage.isEmpty == false {
+				// Not while there are no servers: their logos would say otherwise.
+				if store.activityStats?.usage.isEmpty == false, !store.servers.isEmpty {
 					RowsSection(title: "Most used", help: "Calls to each server in the last 24 hours") { MostUsed() }
 				}
 			}

@@ -429,11 +429,11 @@ private struct DiscoverAddSheet: View {
 					TextField(label, text: binding(input))
 				}
 				if let hint = hint(input) {
-					Text(hint).font(.callout).foregroundStyle(.secondary)
+					note(hint)
 				}
 			}
 			Toggle("Read-only", isOn: $readOnly)
-			Text(readOnlyMeans).font(.callout).foregroundStyle(.secondary)
+			note(readOnlyMeans)
 			TextField("Note for agents", text: $note, prompt: Text("Optional"))
 		}.formStyle(.columns)
 		if entry.install.inputs.contains(where: \.secret) {
@@ -459,6 +459,11 @@ private struct DiscoverAddSheet: View {
 		var n = 2
 		while store.servers.contains(where: { $0.name == "\(base)-\(n)" }) { n += 1 }
 		return "\(base)-\(n)"
+	}
+
+	/// A line under a field. A form in columns gives text all the width it asks for, past the sheet's edge: this wraps.
+	private func note(_ text: String) -> some View {
+		Text(text).font(.callout).foregroundStyle(.secondary).frame(maxWidth: 320, alignment: .leading).fixedSize(horizontal: false, vertical: true)
 	}
 
 	private func wantsBearer(_ input: DiscoverEntry.Input) -> Bool {

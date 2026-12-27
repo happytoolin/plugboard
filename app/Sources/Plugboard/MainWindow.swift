@@ -232,8 +232,8 @@ struct Sidebar: View {
 		Button { open(hit) } label: {
 			Label {
 				VStack(alignment: .leading, spacing: 1) {
-					marked(title).lineLimit(2)
-					if let snippet { marked(snippet).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+					marked(title).lineLimit(snippet == nil ? 2 : 1)
+					if let snippet { marked(snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
 					detail.font(.caption).foregroundStyle(.secondary).lineLimit(1)
 				}
 			} icon: {

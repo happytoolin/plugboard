@@ -62,6 +62,7 @@ struct AddServerSheet: View {
 				case .local:
 					TextField("Command", text: $command, prompt: Text("npx -y @example/mcp-server"))
 						.onChange(of: command) { _, value in if !nameEdited { name = suggestedName(value) } }
+					Text("It runs on this Mac with your own permissions. Add only commands you trust.").font(.caption).foregroundStyle(.secondary)
 					TextField("Name", text: nameBinding, prompt: Text("Required"))
 					LabeledContent("Environment") {
 						HStack {
@@ -90,7 +91,7 @@ struct AddServerSheet: View {
 					}
 				}
 				Toggle("Read-only", isOn: $readOnly)
-				Text(kind == .local ? "\(readOnlyMeans) The command itself runs with your own permissions on this Mac." : readOnlyMeans)
+				Text(readOnlyMeans)
 					.font(.caption).foregroundStyle(.secondary)
 				TextField("Note for agents", text: $note, prompt: Text(notePrompt))
 			}
@@ -279,7 +280,7 @@ struct ImportSheet: View {
 					if list.candidates.isEmpty {
 						Image(systemName: "tray").font(.largeTitle).foregroundStyle(.secondary)
 						Text("No new servers found").font(.headline)
-						Text("Claude Code, Cursor, Codex, and your other agents have no MCP servers that aren’t here already.")
+						Text("Plugboard looked in Claude Code, Cursor, Codex, and your other agents. Every MCP server they have is already here.")
 							.font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380)
 					} else {
 						List(list.candidates) { candidate in

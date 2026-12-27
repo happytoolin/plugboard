@@ -91,7 +91,7 @@ extension NSImage {
 /// section titles stick under the toolbar in a lighter band of their own.
 /// What Read-only does, the same words everywhere: other tools aren't barred, they wait for the user (`decide` in
 /// daemon/src/policy/policy.ts).
-let readOnlyMeans = "Tools marked read-only run. Anything else asks you first."
+let readOnlyMeans = "When on, tools marked read-only run and anything else asks you first."
 
 struct RowsPage<Content: View>: View {
 	@ViewBuilder let content: () -> Content

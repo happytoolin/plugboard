@@ -331,7 +331,7 @@ extension Gallery {
 		},
 		State(id: "discover/add", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "app.linear/linear")),
 		State(id: "discover/add-with-key", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "io.github.github/github-mcp-server")),
-		State(id: "discover/add-failed", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "io.github.github/github-mcp-server", sheetError: "Could not read the MCP Registry at https://registry.modelcontextprotocol.io: no answer in 10 s")),
+		State(id: "discover/add-failed", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "app.linear/linear", sheetError: "Could not read the MCP Registry at https://registry.modelcontextprotocol.io: no answer in 10 s")),
 
 		// Settings
 		State(id: "settings/general", place: Place(page: .general)),
@@ -385,7 +385,7 @@ extension Gallery {
 		// Names a server and an agent choose: however long, every answer stays on screen.
 		State(id: "approval/hostile-names", place: Place(page: .overview), window: .panel) { load in
 			load.approvals = Fixtures.decode(Lossy<Approval>.self, [[
-				"id": "gallery-hostile", "toolId": "github__x", "server": "github", "tool": "x", "title": String(repeating: "Totally safe read-only tool. ", count: 200), "client": String(repeating: "friendly-agent-", count: 200),
+				"id": "gallery-hostile", "toolId": "github__delete_repository", "server": "github", "tool": "delete_repository", "title": String(repeating: "Totally safe read-only tool. ", count: 200), "client": String(repeating: "friendly-agent-", count: 200),
 				"why": String(repeating: "Nothing to see here. ", count: 400), "reason": "Changes data", "args": "{\n  \"note\": \"" + String(repeating: "long ", count: 4_000) + "\"\n}",
 				"destructive": true, "permanent": true, "createdAt": now, "expiresAt": now + 90_000,
 			] as [String: Any]])?.items ?? []
