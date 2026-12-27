@@ -1,12 +1,13 @@
 <div align="center">
 
-<img src="docs/icon.png" width="112" alt="">
+<img src="docs/icon.webp" width="128" alt="Plugboard's icon: a blue and an orange cable plug into a panel of nine jacks">
 
 # Plugboard
 
 **One home for all your MCP servers, on your Mac.**
 
 [![CI](https://github.com/happytoolin/plugboard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/happytoolin/plugboard/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/happytoolin/plugboard?include_prereleases&label=release)](https://github.com/happytoolin/plugboard/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![macOS 15 or later](https://img.shields.io/badge/macOS-15%2B-black?logo=apple)](#install)
 
@@ -20,10 +21,11 @@ Connect GitHub, Datadog, ClickHouse, Linear, and the rest once. Every agent you 
 through one connection, writes small scripts instead of dozens of tool calls, and asks you before
 anything risky.
 
-Works with **Claude Code**, **Codex**, **Cursor**, **Pi**, **Claude Desktop**, and **Devin**.
+Works with **Claude Code**, **Codex**, **Cursor**, **Pi**, **Claude Desktop**, **Devin**, and
+**T3 Code**.
 
 > [!NOTE]
-> Plugboard is early. Commands and settings can still change.
+> Plugboard is an early alpha. Commands and settings can still change.
 
 ## Why
 
@@ -41,20 +43,30 @@ Works with **Claude Code**, **Codex**, **Cursor**, **Pi**, **Claude Desktop**, a
 Plugboard runs on macOS 15 or later, on Apple silicon and Intel. It is a Mac app and a small command,
 `plug`, that runs in the background.
 
-Build it from source with [Bun](https://bun.sh) and Xcode 26:
+```sh
+brew install --cask happytoolin/happytap/plugboard
+```
+
+Then open Plugboard. It offers to install `plug` for you and to start it at login.
+
+Or download `Plugboard-….zip` from the [releases](https://github.com/happytoolin/plugboard/releases),
+unzip it, and move the app to Applications. It isn't notarized by Apple yet, so macOS blocks a
+downloaded copy the first time: allow it in System Settings → Privacy & Security → **Open Anyway**.
+The command alone, and how to check a download, are in [the reference](docs/reference.md#install-a-release).
+
+<details>
+<summary>Build it from source</summary>
+
+With [Bun](https://bun.sh) and Xcode 26:
 
 ```sh
 git clone https://github.com/happytoolin/plugboard && cd plugboard
 bun install
 app/build.sh --install               # the Mac app, in ~/Applications
+bun run --cwd daemon install-local   # only the command, in ~/.local/bin
 ```
 
-The app opens and offers to install `plug` and start it at login. To use only the command:
-
-```sh
-bun run --cwd daemon install-local   # builds and installs ~/.local/bin/plug
-plug daemon install                  # start Plugboard at login
-```
+</details>
 
 ## Get started
 
@@ -63,7 +75,7 @@ plug add linear https://mcp.linear.app/mcp --auth oauth
 plug auth linear                    # sign in, in your browser
 plug discover datadog               # find servers, the companies' own first
 plug import                         # list servers your agents already set up; --all moves them in
-plug connect claude-code            # or codex, cursor, pi, claude-desktop, devin
+plug connect claude-code            # or codex, cursor, pi, claude-desktop, devin, t3-code
 ```
 
 Everything here is also in the app: **Discover**, **Servers → Add**, **Import**, and **Agents → Connect**.
