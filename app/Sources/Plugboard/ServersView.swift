@@ -17,14 +17,7 @@ struct ServersView: View {
 	var body: some View {
 		ZStack {
 			if store.servers.isEmpty {
-				ContentUnavailableView {
-					Label("No servers yet", systemImage: "server.rack")
-				} description: {
-					Text("Add one, or import the ones your agents use.")
-				} actions: {
-					Button("Import from Agents") { store.sheet = .importServers }
-					Button("Add Server") { store.sheet = .addServer }.buttonStyle(.borderedProminent)
-				}
+				NoServers()
 			} else if let name = open {
 				// On top, so it fades in over the list and out to reveal it: one of the two is always
 				// opaque underneath, and the change never shows through to an empty window.
@@ -44,19 +37,28 @@ struct ServersView: View {
 		.onChange(of: store.servers) { if store.selectedServer != nil, open == nil { store.selectedServer = nil } }
 	}
 
+	/// The groups in the order they matter, each as many columns wide as the window has room for.
 	private var list: some View {
-		RowsPage {
-			if !store.needsUser.isEmpty {
-				RowsSection(title: "Needs you") { rows(store.needsUser) }
+		let usage = store.usage
+		return RowsPage {
+			ForEach(Server.Group.allCases) { group in
+				let servers = store.servers.filter { $0.group == group }
+				if !servers.isEmpty {
+					RowsSection(title: group.rawValue, trailing: group == .ready && !usage.isEmpty ? "Calls in the last 24 hours" : nil) {
+						LazyVGrid(columns: [GridItem(.adaptive(minimum: 360), spacing: 32)], alignment: .leading, spacing: 0) {
+							ForEach(servers) { ServerRow(server: $0, use: usage[$0.name]).pageRow() }
+						}
+					}
+				}
 			}
-			RowsSection(title: "Ready") { rows(store.servers.filter { $0.enabled && !$0.needsUser }) }
-			let off = store.servers.filter { !$0.enabled }
-			if !off.isEmpty { RowsSection(title: "Off") { rows(off) } }
 		}
-	}
-
-	private func rows(_ servers: [Server]) -> some View {
-		ForEach(servers) { ServerListRow(server: $0).pageRow() }
+		// How much each was used, fresh while the list is open.
+		.task {
+			while !Task.isCancelled {
+				await store.loadActivityStats()
+				try? await Task.sleep(for: .seconds(60))
+			}
+		}
 	}
 
 	/// Esc: back to the list, whichever way the page was reached.
@@ -74,88 +76,34 @@ struct ServersView: View {
 	}
 }
 
-/// One server in the list: icon, name and note, a lock when read-only, the problem or the tool
-/// count, a status dot, and a chevron, since a click opens its page. The other actions are in the
-/// context menu.
-private struct ServerListRow: View {
+/// Before the first server: where they can come from, the quickest way first.
+private struct NoServers: View {
 	@Environment(Store.self) private var store
-	let server: Server
-	@State private var confirmingRemove = false
-	@State private var addingAccount = false
-
-	private var loud: Bool { server.enabled && (server.needsUser || server.status == "error") }
-	private var dot: Color { server.enabled ? server.color : Color.secondary.opacity(0.6) }
 
 	var body: some View {
-		Button {
-			store.go(to: Place(page: .servers, server: server.name))
-		} label: {
-			HStack(spacing: 12) {
-				ServerIcon(name: server.name, kind: server.kind, size: 32)
-				VStack(alignment: .leading, spacing: 1) {
-					HStack(spacing: 5) {
-						Text(server.displayName).fontWeight(.medium).lineLimit(1)
-						if server.readOnly { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary).help("Read-only") }
-					}
-					if let note = server.note, !note.isEmpty {
-						Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-					}
-				}
-				Spacer(minLength: 4)
-				Text(summary).font(.callout).foregroundStyle(loud ? server.color : .secondary).lineLimit(1)
-				if store.signingIn.contains(server.name) {
-					ProgressView().controlSize(.mini)
-				} else {
-					Circle().fill(dot).frame(width: 7, height: 7)
-				}
-				Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+		ContentUnavailableView {
+			Label {
+				Text("No servers yet").foregroundStyle(Color.primary)
+			} icon: {
+				Image(systemName: "server.rack")
 			}
-			.opacity(server.enabled ? 1 : 0.55)
-			.contentShape(Rectangle())
+		} description: {
+			Text("Bring over the MCP servers your agents already use, or add one yourself.")
+		} actions: {
+			VStack(spacing: 14) {
+				HStack(spacing: 10) {
+					Button("Add Server…") { store.sheet = .addServer }
+					Button("Import from Agents…") { store.sheet = .importServers }.buttonStyle(.borderedProminent)
+				}
+				.controlSize(.large)
+				.fixedSize()
+				Button("Find one in Discover") { store.navigate(to: .discover(nil)) }.buttonStyle(.link)
+			}
 		}
-		.buttonStyle(.plain)
-		.animation(Motion.quick, value: server.enabled)
-		.help(tooltip)
-		.contextMenu {
-			if server.canSignIn { Button("Sign In…") { Task { await store.signIn(server.name) } } }
-			Button(server.enabled ? "Turn Off" : "Turn On") { Task { await store.setEnabled(server.name, !server.enabled) } }
-			if server.kind == "http" { Button("Add Another Account…") { addingAccount = true } }
-			Button("Copy Name") { copy(server.name) }
-			Divider()
-			Button("Remove \(server.displayName)…", role: .destructive) { confirmingRemove = true }
-		}
-		.sheet(isPresented: $addingAccount) {
-			AddServerSheet(prefillURL: server.url, prefillName: nextAccountName(), notePrompt: "Which account is this? e.g. Personal workspace")
-		}
-		.confirmationDialog("Remove \(server.displayName)?", isPresented: $confirmingRemove) {
-			Button("Remove", role: .destructive) { Task { await store.removeServer(server.name) } }
-		} message: {
-			Text("Its tools and sign-in are deleted. Agents can no longer use it.")
-		}
-	}
-
-	private var tooltip: String {
-		let status = server.enabled ? server.statusText : "Off"
-		guard let tools = server.tools, tools > 0, !loud else { return status }
-		return "\(status) · \(plural(tools, "tool"))"
-	}
-
-	/// What the row says on the right: the problem when there is one, else the tool count.
-	private var summary: String {
-		if !server.enabled { return "Off" }
-		if loud { return server.statusText }
-		if let tools = server.tools, tools > 0 { return plural(tools, "tool") }
-		return server.statusText
-	}
-
-	private func nextAccountName() -> String {
-		let base = server.name.replacing(/-\d+$/, with: "")
-		var n = 2
-		while store.servers.contains(where: { $0.name == "\(base)-\(n)" }) { n += 1 }
-		return "\(base)-\(n)"
 	}
 }
 
+/// Asks for a secret a server is missing. The value goes to the vault and the server connects again.
 struct SecretSheet: View {
 	@Environment(Store.self) private var store
 	@Environment(\.dismiss) private var dismiss
@@ -165,16 +113,30 @@ struct SecretSheet: View {
 
 	private var name: String { server.missingSecrets?.first ?? "" }
 
+	/// What the value looks like, as far as its name tells: the name itself is in the title already.
+	static func example(_ name: String) -> String {
+		let name = name.uppercased()
+		if name.contains("DATABASE_URL") || name.contains("POSTGRES") { return "postgres://user:password@host/database" }
+		if name.hasSuffix("URL") || name.hasSuffix("URI") { return "https://…" }
+		if name.contains("TOKEN") { return "Paste the token" }
+		if name.contains("KEY") { return "Paste the key" }
+		if name.contains("PASSWORD") { return "Type the password" }
+		return "Paste the value"
+	}
+
 	var body: some View {
 		VStack(alignment: .leading, spacing: 16) {
 			HStack(spacing: 12) {
 				ServerIcon(name: server.name, kind: server.kind, size: 40)
-				VStack(alignment: .leading) {
+				VStack(alignment: .leading, spacing: 2) {
 					Text("\(server.displayName) needs \(name)").font(.headline)
-					Text("Saved in Plugboard’s vault, encrypted with a key in your login keychain.").font(.callout).foregroundStyle(.secondary)
+					Text("Plugboard keeps it in its vault, encrypted with a key in your login keychain.")
+						.font(.callout)
+						.foregroundStyle(.secondary)
+						.fixedSize(horizontal: false, vertical: true)
 				}
 			}
-			SecureField(name, text: $value).textFieldStyle(.roundedBorder)
+			SecureField(name, text: $value, prompt: Text(Self.example(name))).textFieldStyle(.roundedBorder).labelsHidden()
 			HStack {
 				Spacer()
 				Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -186,6 +148,7 @@ struct SecretSheet: View {
 					}
 				}
 				.keyboardShortcut(.defaultAction)
+				.buttonStyle(.borderedProminent)
 				.disabled(value.isEmpty || saving)
 			}
 		}

@@ -90,15 +90,21 @@ struct Server: Decodable, Identifiable, Hashable, Sendable {
 	let command: String?
 	let disabledTools: [String]?
 	let toolsOff: Int?
+	let health: Health?
 
 	struct Era: Decodable, Hashable, Sendable {
 		let era: String
 		let protocolVersion: String
 	}
 
+	/// What a failed connection left behind: the server's reply, or a local server's last output. For the user only.
+	struct Health: Decodable, Hashable, Sendable {
+		let detail: String?
+	}
+
 	/// Needs something from the user before it can be used.
 	var displayName: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? name }
-	var needsUser: Bool { enabled && usable == false }
+	var needsUser: Bool { enabled && usable == false && status != "not-loaded" }
 	var canSignIn: Bool { status == "needs-auth" || status == "auth-expired" }
 	/// Tool ids use the server name with "-" as "_" (chrome-devtools → chrome_devtools__…).
 	var toolPrefix: String { name.replacingOccurrences(of: "-", with: "_") + "__" }

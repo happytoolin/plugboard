@@ -196,6 +196,8 @@ final class Store {
 		return oddlyNamed.first { id.hasPrefix($0.toolPrefix) }
 	}
 	private(set) var activity: [Execution] = []
+	/// Whether the runs have been read once: before that, none means "not known", not "never ran".
+	private(set) var activityLoaded = false
 	/// Runs older than `activity`, loaded when asked for, and whether there may be more.
 	private(set) var olderActivity: [Execution] = []
 	private(set) var hasOlderActivity = true
@@ -235,6 +237,10 @@ final class Store {
 	private(set) var agentChanges: String?
 	/// Servers with a browser sign-in in progress.
 	private(set) var signingIn: Set<String> = []
+	/// The page of each sign-in in progress, to open again after its tab was closed.
+	private(set) var signInPages: [String: URL] = [:]
+	/// Servers being connected again because the user asked.
+	private(set) var retrying: Set<String> = []
 	private(set) var refreshing = false
 	private(set) var startingDaemon = false
 	private(set) var busyAgents: Set<String> = []
@@ -412,6 +418,7 @@ final class Store {
 			let unique = runs.items.filter { seen.insert($0.id).inserted }
 			// Not animated: sliding every row down for each new run moves the whole page.
 			if unique != activity { activity = unique }
+			if !activityLoaded { activityLoaded = true }
 		} catch {
 			Log.daemon.error("Runs failed: \(describe(error), privacy: .public)")
 		}
@@ -562,6 +569,22 @@ final class Store {
 		await loadAgents()
 	}
 
+	/// Connect one server again from the start, and load its tools.
+	func retry(_ server: String) async {
+		guard let client, !retrying.contains(server) else { return }
+		retrying.insert(server)
+		defer { retrying.remove(server) }
+		do {
+			// A server that fails again says why in its status, read below.
+			let _: [RefreshOutcome] = try await client.post("api/refresh", json: Reconnect(servers: [server], reset: true))
+		} catch {
+			report("Couldn’t reconnect \(title(of: server))", describe(error)) { await self.retry(server) }
+		}
+		iconsAsked.remove(server)
+		await update()
+		await loadTools(server)
+	}
+
 	func loadTrace(_ id: String) async {
 		guard traces[id] == nil, !tracesLoading.contains(id), let client else { return }
 		tracesLoading.insert(id)
@@ -632,6 +655,17 @@ final class Store {
 		await change(trimmed.isEmpty ? ["edit", server, "--no-note"] : ["edit", server, "--note", trimmed], tools: nil, failure: "Couldn’t save the note")
 	}
 
+	/// Give a server that moved its new address (`plug edit --url`, which drops the sign-in that belongs to
+	/// the old one), then connect to it. Returns the CLI's message when it failed.
+	func setURL(_ server: String, _ url: String) async -> String? {
+		let result = await runPlug(["edit", server, "--url", url, "--no-connect"])
+		guard result.ok else { return result.message }
+		// The daemon reads the config again a moment after it changes.
+		try? await Task.sleep(for: .milliseconds(450))
+		Task { await retry(server) }
+		return nil
+	}
+
 	/// One tool, or several ids and patterns (server__delete_*), on or off.
 	func setTools(_ ids: [String], server: String, on: Bool) async {
 		// Flip the switches at once; the reload below confirms or corrects them.
@@ -696,10 +730,14 @@ final class Store {
 	func signIn(_ server: String) async {
 		guard let client, !signingIn.contains(server) else { return }
 		signingIn.insert(server)
-		defer { signingIn.remove(server) }
+		defer {
+			signingIn.remove(server)
+			signInPages[server] = nil
+		}
 		do {
 			let start: SignInStart = try await client.post("api/auth/start", ["server": server])
 			guard let url = URL(string: start.startUrl ?? start.authorizationUrl) else { throw DaemonError(message: "The daemon returned no sign-in page") }
+			signInPages[server] = url
 			NSWorkspace.shared.open(url)
 			let deadline = Date.now.addingTimeInterval(10 * 60)
 			while Date.now < deadline {
@@ -1047,6 +1085,7 @@ final class Store {
 	}
 
 	private struct RefreshOutcome: Decodable { let server: String }
+	private struct Reconnect: Encodable { let servers: [String]; let reset: Bool }
 	private struct Answered: Decodable { let ok: Bool }
 	private struct SignInStart: Decodable { let flowId: String; let startUrl: String?; let authorizationUrl: String }
 	private struct SignInFlow: Decodable { let status: String; let error: String? }
@@ -1061,6 +1100,7 @@ final class Store {
 		usingFixtures = true
 		servers = fixtures.servers
 		activity = fixtures.runs
+		activityLoaded = true
 		tools = fixtures.tools
 		reviews = fixtures.reviews
 		traces = fixtures.traces
@@ -1094,6 +1134,7 @@ final class Store {
 		agentsError = state.agentsError
 		busyAgents = state.busyAgents
 		signingIn = state.signingIn
+		signInPages = Dictionary(uniqueKeysWithValues: state.signingIn.map { ($0, Route.servers($0).url) })
 		registryErrors = state.registryErrors
 		registryLoading = state.registryLoading
 		discoverQuery = state.query
@@ -1153,7 +1194,7 @@ extension Server {
 		case "needs-auth": "Needs sign-in"
 		case "auth-expired": "Sign-in expired"
 		case "needs-secret": "Needs a secret"
-		case "error": "Error"
+		case "error": trouble?.title ?? "Error"
 		case "disabled": "Off"
 		default: "Unknown"
 		}

@@ -14,11 +14,11 @@ extension Fixtures {
 			server("github", "https://api.githubcopilot.com/mcp/", tools: 51),
 			server("datadog", "https://mcp.datadoghq.com/api/unstable/mcp-server/mcp", tools: 37, readOnly: true),
 			server("clickhouse", "https://mcp.clickhouse.cloud/mcp", tools: 18, readOnly: true),
-			server("linear", "https://mcp.linear.app/mcp", tools: 42),
+			server("linear", "https://mcp.linear.app/mcp", tools: 42, note: "Engineering workspace"),
 			server("supabase", "https://mcp.supabase.com/mcp", tools: 29, readOnly: true),
 			server("sentry", "https://mcp.sentry.dev/mcp", tools: 19),
 			server("posthog", "https://mcp.posthog.com/mcp", tools: 34),
-			server("notion", "https://mcp.notion.com/mcp", tools: 14, status: "auth-expired", message: "The sign-in expired. Sign in again."),
+			server("notion", "https://mcp.notion.com/mcp", tools: 14, status: "auth-expired", message: "the sign-in expired"),
 		]
 		load.servers = decode(DaemonStatus.self, ["version": "demo", "servers": servers])?.servers ?? []
 		load.agents = decode(Lossy<AgentClient>.self, [
@@ -38,15 +38,7 @@ extension Fixtures {
 		load.runs = decode(Lossy<Execution>.self, runs)?.items ?? []
 
 		// Tools on a few servers' pages.
-		load.tools["github"] = decode(Lossy<ToolInfo>.self, [
-			tool("github", "list_pull_requests", "List pull requests in a repository.", readOnly: true),
-			tool("github", "get_pull_request", "Get details of a pull request.", readOnly: true),
-			tool("github", "list_commits", "List commits on a branch.", readOnly: true),
-			tool("github", "search_issues", "Search issues and pull requests.", readOnly: true),
-			tool("github", "create_issue", "Open a new issue.", readOnly: false),
-			tool("github", "merge_pull_request", "Merge a pull request.", readOnly: false, destructive: true, level: "ask"),
-			tool("github", "delete_file", "Delete a file from a repository.", readOnly: false, destructive: true, level: "ask"),
-		])?.items ?? []
+		load.tools["github"] = tools(githubTools, of: "github")
 		load.tools["datadog"] = decode(Lossy<ToolInfo>.self, [
 			tool("datadog", "search_datadog_logs", "Search logs.", readOnly: true),
 			tool("datadog", "analyze_datadog_logs", "Count and group logs with SQL.", readOnly: true),
@@ -106,11 +98,16 @@ extension Fixtures {
 	/// What the daemon calls them (`displayName` in daemon/src/brand/names.ts).
 	private static let titles = ["github": "GitHub", "datadog": "Datadog", "clickhouse": "ClickHouse", "linear": "Linear", "supabase": "Supabase", "sentry": "Sentry", "posthog": "PostHog", "notion": "Notion", "stripe": "Stripe", "postgres": "Postgres", "figma": "Figma", "render": "Render"]
 
-	static func server(_ name: String, _ url: String, tools: Int, readOnly: Bool = false, status: String = "connected", message: String? = nil) -> [String: Any] {
+	static func server(_ name: String, _ url: String, tools: Int, readOnly: Bool = false, status: String = "connected", message: String? = nil, note: String? = nil) -> [String: Any] {
 		[
 			"name": name, "title": titles[name] ?? name, "kind": "http", "enabled": true, "readOnly": readOnly, "tools": tools, "status": status,
-			"usable": status == "connected", "message": message ?? NSNull(), "url": url, "disabledTools": [],
+			"usable": ["connected", "ready", "not-loaded"].contains(status), "message": message ?? NSNull(), "note": note ?? NSNull(), "url": url, "disabledTools": [],
 		]
+	}
+
+	/// A whole list as the daemon sends it (FixturesTools.swift): tools that can delete ask first.
+	static func tools(_ list: [DemoTool], of server: String) -> [ToolInfo] {
+		decode(Lossy<ToolInfo>.self, list.map { tool(server, $0.name, $0.description, readOnly: $0.kind == .read, destructive: $0.kind == .delete, level: $0.kind == .delete ? "ask" : "allow") })?.items ?? []
 	}
 
 	private static func tool(_ server: String, _ name: String, _ description: String, readOnly: Bool, destructive: Bool = false, level: String = "allow") -> [String: Any] {

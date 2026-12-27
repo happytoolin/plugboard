@@ -19,6 +19,7 @@ import SwiftUI
 		var sheetError: String?
 		var addKind: AddServerSheet.Kind?
 		var secret = false
+		var changingURL = false
 		/// What Import finds: nil keeps it looking.
 		var candidates: ImportList?
 		var importError: String?
@@ -48,6 +49,8 @@ import SwiftUI
 		let wanted = all.filter { only.isEmpty || $0.id.contains(only) }.enumerated().filter { $0.offset % max(1, part.last ?? 1) == part.first ?? 0 }.map(\.element)
 		Task {
 			await walk(into: URL(filePath: path), states: wanted)
+			// A sheet still open keeps the app from quitting.
+			for window in NSApp.windows { if let sheet = window.attachedSheet { window.endSheet(sheet) } }
 			NSApp.terminate(nil)
 		}
 	}
@@ -111,11 +114,21 @@ extension View {
 extension Gallery {
 	private static let now = Date().timeIntervalSince1970 * 1000
 	private static let small = NSSize(width: 800, height: 560)
+	/// The least the window can be.
+	private static let smallest = NSSize(width: 760, height: 480)
 
-	private static func server(_ name: String, status: String, tools: Int = 0, message: String? = nil, enabled: Bool = true, secrets: [String]? = nil, command: String? = nil) -> [String: Any] {
+	/// Agents found on a new Mac, none connected yet.
+	private static let newAgents: [[String: Any]] = [
+		["id": "claude-code", "label": "Claude Code", "present": true, "connected": false],
+		["id": "codex", "label": "Codex", "present": true, "connected": false],
+		["id": "cursor", "label": "Cursor", "present": false, "connected": false],
+	]
+
+	private static func server(_ name: String, status: String, tools: Int = 0, message: String? = nil, enabled: Bool = true, secrets: [String]? = nil, command: String? = nil, detail: String? = nil) -> [String: Any] {
 		var value = Fixtures.server(name, "https://mcp.\(name).example/mcp", tools: tools, status: status, message: message)
 		value["enabled"] = enabled
 		if let secrets { value["missingSecrets"] = secrets }
+		if let detail { value["health"] = ["state": "error", "detail": detail] }
 		if let command { value["command"] = command; value["kind"] = "stdio"; value["url"] = NSNull() }
 		return value
 	}
@@ -124,25 +137,22 @@ extension Gallery {
 		Fixtures.decode(DaemonStatus.self, ["version": "0.1.0", "servers": list])?.servers ?? []
 	}
 
-	/// One server of each kind of trouble, after the healthy ones.
+	/// One server of each kind of trouble, after the healthy ones. Messages as the daemon writes them (daemon/src/upstream).
 	private static let troubled: [[String: Any]] = [
-		server("notion", status: "auth-expired", message: "The sign-in expired. Sign in again."),
-		server("stripe", status: "needs-auth", message: "Sign in to use it."),
-		server("postgres", status: "needs-secret", message: "It needs the secret DATABASE_URL.", secrets: ["DATABASE_URL"], command: "npx -y @example/postgres-mcp"),
-		server("datadog", status: "error", message: "datadog answered HTTP 404 (not found). Its endpoint was retired; it may have a new address."),
-		server("figma", status: "not-loaded"),
-		server("render", status: "disabled", tools: 59, enabled: false),
+		server("notion", status: "auth-expired", tools: 14, message: "the sign-in expired").merging(["note": "Team wiki. Don’t edit pages under Policies."]) { $1 },
+		server("stripe", status: "needs-auth", message: "not signed in"),
+		server("postgres", status: "needs-secret", message: "missing secret DATABASE_URL", secrets: ["DATABASE_URL"], command: "npx -y @example/postgres-mcp"),
+		server("datadog", status: "error", message: "datadog answered HTTP 404 (not found). Its reply is in Plugboard's log, for the user."),
+		server("figma", status: "not-loaded", message: "connecting"),
+		server("render", status: "disabled", tools: Fixtures.renderTools.count, message: "turned off", enabled: false),
 	]
 
-	private static func only(_ name: String) -> @MainActor (inout Fixtures.Load) -> Void {
+	/// The demo with this one server in trouble, and the tools Plugboard still knows from before (none, for one that never worked).
+	private static func only(_ name: String, _ row: [String: Any]? = nil, tools: [Fixtures.DemoTool] = [], then: @escaping @MainActor (inout Fixtures.Load) -> Void = { _ in }) -> @MainActor (inout Fixtures.Load) -> Void {
 		{ load in
-			load.servers = load.servers.filter { $0.name != name } + servers(troubled.filter { $0["name"] as? String == name }.map { row in
-				var row = row
-				// The page of a server that can't be used has nothing cached yet.
-				row["usable"] = row["status"] as? String == "not-loaded"
-				return row
-			})
-			load.tools[name] = nil
+			load.servers = load.servers.filter { $0.name != name } + servers(row.map { [$0] } ?? troubled.filter { $0["name"] as? String == name })
+			load.tools[name] = Fixtures.tools(tools, of: name)
+			then(&load)
 		}
 	}
 
@@ -154,12 +164,40 @@ extension Gallery {
 		State(id: "overview/first-day", place: Place(page: .overview)) { load in
 			load.servers = []; load.runs = []; load.running = []; load.insights = nil; load.agents = []
 			load.stats = ActivityStats(runs: [])
+			load.agents = Fixtures.decode(Lossy<AgentClient>.self, newAgents)?.items ?? []
+		},
+		State(id: "overview/setup-no-agent", place: Place(page: .overview)) { load in
+			load.runs = []; load.running = []; load.insights = nil; load.stats = ActivityStats(runs: [])
+			load.agents = Fixtures.decode(Lossy<AgentClient>.self, newAgents)?.items ?? []
+		},
+		State(id: "overview/setup-first-run", place: Place(page: .overview)) { load in
+			load.servers = load.servers.filter { $0.name != "notion" }
+			load.runs = []; load.running = []; load.insights = nil; load.stats = ActivityStats(runs: [])
+		},
+		State(id: "overview/setup-first-request", place: Place(page: .overview)) { load in
+			load.servers = load.servers.filter { $0.name != "notion" }
+			load.runs = []; load.insights = nil; load.stats = ActivityStats(runs: [])
+			load.waitingQuietly = true
+			load.approvals = [Approval.demo]
+		},
+		State(id: "overview/setup-no-servers", place: Place(page: .overview)) { load in
+			load.servers = []; load.running = []; load.insights = nil
+		},
+		State(id: "overview/quiet-day", place: Place(page: .overview)) { load in
+			load.running = []; load.insights = nil; load.stats = ActivityStats(runs: [])
+			load.servers = load.servers.filter { $0.name != "notion" }
+			load.runs = Fixtures.decode(Lossy<Execution>.self, [["id": "gallery-old", "kind": "call", "client": "codex", "code": "linear__list_issues({})", "ok": true, "calls": [["id": "linear__list_issues", "ok": true, "ms": 540]], "startedAt": now - 3 * 86_400_000, "durationMs": 600] as [String: Any]])?.items ?? []
 		},
 		State(id: "overview/loading", place: Place(page: .overview)) { $0.stats = nil; $0.loadingStats = true; $0.running = []; $0.insights = nil },
 		State(id: "overview/needs-you", place: Place(page: .overview)) { load in
 			load.servers += servers(troubled.filter { ["stripe", "postgres"].contains($0["name"] as? String) })
 			load.waitingQuietly = true
 			load.approvals = [Approval.demo]
+		},
+		State(id: "overview/question", place: Place(page: .overview)) { load in
+			load.waitingQuietly = true
+			load.questions = Question.demos.reversed()
+			load.servers += servers([server("stripe", status: "connected", tools: 21)])
 		},
 		State(id: "overview/small-window", place: Place(page: .overview), size: small),
 
@@ -170,18 +208,20 @@ extension Gallery {
 			load.servers = load.servers.filter { !["notion", "datadog"].contains($0.name) } + servers(troubled)
 			load.signingIn = ["stripe"]
 		},
+		State(id: "servers/small-window", place: Place(page: .servers), size: smallest) { load in
+			load.servers = load.servers.filter { !["notion", "datadog"].contains($0.name) } + servers(troubled)
+		},
 
 		// One server
 		State(id: "server/usual", place: Place(page: .servers, server: "github"), size: NSSize(width: 1120, height: 1000)) { load in
-			load.reviews["github"] = Fixtures.decode(ServerReview.self, ["total": 51, "summary": "51 tools: 32 only read, 17 change data, and 2 can delete it.", "suggestions": [
-				["id": "s1", "text": "Ask before delete_file runs: it deletes files."],
-				["id": "s2", "text": "Ask before create_or_update_file runs: it writes to any branch, main included."],
+			load.reviews["github"] = Fixtures.decode(ServerReview.self, ["total": Fixtures.githubTools.count, "summary": Fixtures.reviewSummary(Fixtures.githubTools, secrets: 1), "suggestions": [
+				["id": "ask:github__list_secret_scanning_alerts", "text": "Ask before list_secret_scanning_alerts runs. It may reveal or change secrets (its name mentions “secret”)."],
 			]])
 		},
 		State(id: "server/skills-and-events", place: Place(page: .servers, server: "github"), size: NSSize(width: 1120, height: 1000)) { load in
 			load.skills["github"] = Fixtures.decode(Lossy<SkillInfo>.self, [
-				["server": "github", "uri": "skill://review", "name": "review-a-pull-request", "description": "How to review a pull request: what to read first, and what to check.", "verified": true, "files": 3, "bytes": 14_200],
-				["server": "github", "uri": "skill://release", "name": "cut-a-release", "description": "Tag, write the notes, and publish.", "verified": false, "files": 1, "bytes": 2_100, "problem": "A file doesn’t match the server’s list."],
+				["server": "github", "uri": "skill://review-a-pull-request/SKILL.md", "name": "review-a-pull-request", "description": "How to review a pull request: what to read first, and what to check.", "verified": true, "files": 3, "bytes": 14_200],
+				["server": "github", "uri": "skill://cut-a-release/SKILL.md", "name": "cut-a-release", "description": "Tag, write the notes, and publish.", "verified": true, "files": 3, "bytes": 2_100, "problem": "it lists skill://cut-a-release/NOTES.md twice"],
 			])?.items ?? []
 			load.eventTypes = Fixtures.decode(Lossy<EventTypeInfo>.self, [
 				["server": "github", "name": "pull_request.opened", "description": "A pull request was opened.", "delivery": ["poll"]],
@@ -190,16 +230,28 @@ extension Gallery {
 			])?.items ?? []
 			load.eventSubscriptions = Fixtures.decode(Lossy<EventSubscriptionInfo>.self, [
 				["id": "e1", "server": "github", "name": "pull_request.opened", "arguments": [:] as [String: Any], "enabled": true, "notify": true, "command": false, "createdBy": "user", "status": "following", "lastEventAt": now - 900_000],
-				["id": "e2", "server": "github", "name": "workflow_run.failed", "arguments": ["repo": "acme/storefront"], "enabled": true, "notify": false, "command": false, "createdBy": "claude-code", "status": "retrying", "error": "The server didn’t answer in time."],
+				["id": "e2", "server": "github", "name": "workflow_run.failed", "arguments": ["repo": "acme/storefront"], "enabled": true, "notify": false, "command": false, "createdBy": "claude-code", "status": "retrying", "error": "MCP request timed out after 60000ms"],
 			])?.items ?? []
 		},
 		State(id: "server/loading-tools", place: Place(page: .servers, server: "sentry")),
 		State(id: "server/tools-failed", place: Place(page: .servers, server: "sentry")) { $0.toolsErrors["sentry"] = "Plugboard didn’t answer in time." },
 		State(id: "server/needs-sign-in", place: Place(page: .servers, server: "stripe"), change: only("stripe")),
+		State(id: "server/signing-in", place: Place(page: .servers, server: "stripe"), change: only("stripe") { $0.signingIn = ["stripe"] }),
+		State(id: "server/sign-in-expired", place: Place(page: .servers, server: "notion"), change: only("notion", tools: Fixtures.notionTools)),
 		State(id: "server/needs-secret", place: Place(page: .servers, server: "postgres"), change: only("postgres")),
+		State(id: "server/connecting", place: Place(page: .servers, server: "figma"), change: only("figma")),
 		State(id: "server/error", place: Place(page: .servers, server: "datadog"), change: only("datadog")),
-		State(id: "server/off", place: Place(page: .servers, server: "render"), change: only("render")),
+		State(id: "server/error-command", place: Place(page: .servers, server: "postgres"), change: only("postgres", server(
+			"postgres", status: "error", message: "the server exited with code 1 while starting. Its output is in the server's details, for the user.", command: "npx -y @example/postgres-mcp",
+			detail: "stderr: Error: connect ECONNREFUSED 127.0.0.1:5432 |     at TCPConnectWrap.afterConnect (node:net:1634:16) | Could not reach the database. Is it running?"
+		))),
+		State(id: "server/off", place: Place(page: .servers, server: "render"), change: only("render", tools: Fixtures.renderTools)),
+		State(id: "server/off-never-loaded", place: Place(page: .servers, server: "render"), change: only("render", server("render", status: "disabled", message: "turned off", enabled: false))),
+		State(id: "server/small-window", place: Place(page: .servers, server: "datadog"), size: smallest, change: only("datadog")),
 		State(id: "server/secret-sheet", place: Place(page: .servers, server: "postgres"), window: .sheet, hooks: Hooks(secret: true), change: only("postgres")),
+		State(id: "server/url-sheet", place: Place(page: .servers, server: "datadog"), window: .sheet, hooks: Hooks(changingURL: true), change: only("datadog", server(
+			"datadog", status: "error", message: "MCP server moved to https://mcp.datadoghq.example/v2/mcp (HTTP 308). Plugboard doesn't follow a server to another site with your credentials: change the server's URL to the new address."
+		))),
 
 		// Activity
 		State(id: "activity/usual", place: Place(page: .activity)),

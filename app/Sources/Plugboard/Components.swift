@@ -108,6 +108,8 @@ struct RowsPage<Content: View>: View {
 struct RowsSection<Content: View>: View {
 	let title: String
 	var help: String?
+	/// What the numbers at the right end of the rows are, when they need saying.
+	var trailing: String?
 	@ViewBuilder let content: () -> Content
 
 	// A Section, not a VStack: in the page's lazy stack a section's rows are made as they scroll into
@@ -116,13 +118,19 @@ struct RowsSection<Content: View>: View {
 		Section {
 			content()
 		} header: {
-			Text(title)
-				.font(.subheadline.weight(.semibold))
-				.foregroundStyle(.secondary)
-				.help(help ?? title)
-				.padding(.top, 18)
-				.padding(.bottom, 4)
-				.frame(maxWidth: .infinity, alignment: .leading)
+			HStack(alignment: .firstTextBaseline) {
+				Text(title)
+					.font(.subheadline.weight(.semibold))
+					.help(help ?? title)
+				if let trailing {
+					Spacer()
+					Text(trailing).font(.subheadline)
+				}
+			}
+			.foregroundStyle(.secondary)
+			.padding(.top, 18)
+			.padding(.bottom, 4)
+			.frame(maxWidth: .infinity, alignment: .leading)
 		}
 	}
 }
