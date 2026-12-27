@@ -25,7 +25,7 @@ extension Fixtures {
 			["id": "claude-code", "label": "Claude Code", "present": true, "connected": true],
 			["id": "codex", "label": "Codex", "present": true, "connected": true],
 			["id": "cursor", "label": "Cursor", "present": true, "connected": true],
-			["id": "claude-desktop", "label": "Claude", "present": true, "connected": false],
+			["id": "claude-desktop", "label": "Claude Desktop", "present": true, "connected": false],
 		])?.items ?? []
 
 		// Runs, newest first, each with its trace.

@@ -9,7 +9,7 @@ import SwiftUI
 /// `PLUGBOARD_GALLERY_PART=<n>/<of>`),
 /// off screen, never talking to the daemon. A new state is one more entry in `all`.
 @MainActor enum Gallery {
-	enum Window { case main, sheet, panel, sidebar }
+	enum Window { case main, sheet, panel, sidebar, settings }
 
 	/// What a view needs to open in a state it keeps to itself (a sheet's error, an open run).
 	struct Hooks {
@@ -22,6 +22,8 @@ import SwiftUI
 		/// What Import finds: nil keeps it looking.
 		var candidates: ImportList?
 		var importError: String?
+		/// The first check of the background service has already taken long.
+		var slow = false
 	}
 
 	struct State {
@@ -58,6 +60,9 @@ import SwiftUI
 		let store = Store.shared
 		let sidebar = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
 		sidebar.isReleasedWhenClosed = false
+		let settings = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+		settings.isReleasedWhenClosed = false
+		settings.title = "Settings"
 		for state in states {
 			for dark in [false, true] {
 				NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -76,9 +81,14 @@ import SwiftUI
 				main.setFrame(NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: state.size), display: true)
 				store.stage(load, at: state.place)
 				if state.window == .sidebar {
-					sidebar.contentViewController = NSHostingController(rootView: Sidebar(search: state.sidebarSearch).environment(store).frame(width: 250, height: 620))
+					sidebar.contentViewController = NSHostingController(rootView: Sidebar(search: state.sidebarSearch).environment(store).galleryActive().frame(width: 250, height: 620))
 					sidebar.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
 					sidebar.orderFront(nil)
+				}
+				if state.window == .settings {
+					settings.contentViewController = NSHostingController(rootView: SettingsView().environment(store).galleryActive())
+					settings.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+					settings.orderFront(nil)
 				}
 				try? await Task.sleep(for: .milliseconds(state.window == .main ? 700 : 1_000))
 
@@ -87,9 +97,11 @@ import SwiftUI
 				case .sheet: main.attachedSheet
 				case .panel: NSApp.windows.first { $0 is NSPanel && $0.isVisible }
 				case .sidebar: sidebar
+				case .settings: settings
 				}
 				let name = state.id.replacingOccurrences(of: "/", with: "--") + (dark ? "@dark" : "") + ".png"
 				if let shot {
+					if state.window == .sidebar { Snapshot.flattenGlass(in: shot) }
 					Snapshot.capture(shot, to: dir.appending(path: name))
 				} else {
 					FileHandle.standardError.write(Data("no window for \(state.id)\n".utf8))
@@ -226,7 +238,9 @@ extension Gallery {
 			])?.items ?? []
 		},
 		State(id: "agents/looking", place: Place(page: .agents)) { $0.agents = [] },
-		State(id: "agents/failed", place: Place(page: .agents)) { $0.agents = []; $0.agentsError = "The plug command wasn’t found. Reinstall Plugboard." },
+		State(id: "agents/failed", place: Place(page: .agents)) { $0.agents = []; $0.agentsError = .missing },
+		State(id: "agents/blocked", place: Place(page: .agents)) { $0.agents = []; $0.agentsError = .blocked },
+		State(id: "agents/failed-other", place: Place(page: .agents)) { $0.agentsError = .failed("plug connect: EACCES: permission denied, open '/Users/you/.cursor/mcp.json'") },
 		State(id: "agents/connecting", place: Place(page: .agents)) { $0.busyAgents = ["claude-desktop"] },
 
 		// Discover
@@ -252,7 +266,10 @@ extension Gallery {
 			load.grants = Fixtures.decode(Lossy<Grant>.self, [["client": "claude-code", "toolId": "github__merge_pull_request", "until": now + 5 * 3_600_000]])?.items ?? []
 		},
 		State(id: "settings/agent-access", place: Place(page: .access)),
-		State(id: "settings/agent-access-loading", place: Place(page: .access)) { $0.agentChanges = nil },
+		State(id: "settings/agent-access-loading", place: Place(page: .access)) { $0.agentChanges = nil; $0.daemon = .checking },
+		State(id: "settings/agent-access-older-service", place: Place(page: .access)) { $0.agentChanges = nil },
+		State(id: "settings/stopped", place: Place(page: .general)) { $0.daemon = .offline },
+		State(id: "settings/settings-window", place: Place(page: .overview), window: .settings),
 
 		// Sheets
 		State(id: "add-server/url", place: Place(page: .servers), window: .sheet, hooks: Hooks(addKind: .remote)) { $0.sheet = .addServer },
@@ -282,10 +299,13 @@ extension Gallery {
 
 		// The window and its sidebar
 		State(id: "window/not-running", place: Place(page: .overview)) { $0.daemon = .offline },
+		State(id: "window/plug-missing", place: Place(page: .overview)) { $0.daemon = .offline; $0.plugInstalled = false },
 		State(id: "window/checking", place: Place(page: .overview)) { $0.daemon = .checking },
-		State(id: "window/problem-banner", place: Place(page: .servers)) { $0.problem = Problem(title: "Couldn’t turn off linear", detail: "The daemon didn’t answer in time.", action: Problem.Action(label: "Try Again") {}) },
+		State(id: "window/checking-slow", place: Place(page: .overview), hooks: Hooks(slow: true)) { $0.daemon = .checking },
+		State(id: "window/problem-banner", place: Place(page: .servers)) { $0.problem = Problem(title: "Couldn’t refresh the servers", detail: "Plugboard didn’t answer in time.", action: Problem.Action(label: "Try Again") {}) },
 		State(id: "sidebar/usual", place: Place(page: .overview), window: .sidebar),
 		State(id: "sidebar/search", place: Place(page: .overview), window: .sidebar, sidebarSearch: "issue"),
+		State(id: "sidebar/search-script", place: Place(page: .overview), window: .sidebar, sidebarSearch: "tax"),
 		State(id: "sidebar/search-none", place: Place(page: .overview), window: .sidebar, sidebarSearch: "zzzz"),
 	]
 }
