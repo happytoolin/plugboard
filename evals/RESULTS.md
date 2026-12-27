@@ -293,4 +293,8 @@ DeepSeek 5.1 → 4.7, Codex 5.6 → 4.4). Over all runs only Codex's saving is c
   could not: a limit on columns cut off tables late in the alphabet, and tables of other schemas weren't told apart.
 - The evals only read. A check before it went on for everyone found that an `INSERT` with a wrong column was told its
   table didn't exist, and that a tool which keeps its SQL (create_view) could have been sent the lookup. Both fixed.
+- Tried live after it shipped: Supabase gets the names (3.2 seconds for 1.8). ClickHouse doesn't yet, on the two servers
+  tried: ClickHouse Cloud sends a failed query as an ordinary result (`status: "error"`, not `isError`), so nothing is
+  looked up, and Laminar refuses `system.columns`, so its error stays as it was, 0.3 seconds later. The ClickHouse part
+  has only been tested on sample errors.
 - 36 databases starting at once overloaded the machine: `crm-server.ts` now starts from a prepared image (70 ms for 635).
