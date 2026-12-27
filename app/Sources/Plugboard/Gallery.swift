@@ -16,6 +16,8 @@ import SwiftUI
 		var run: String?
 		var officialOnly = false
 		var adding: String?
+		var category: String?
+		var details = false
 		var sheetError: String?
 		var addKind: AddServerSheet.Kind?
 		var secret = false
@@ -237,6 +239,19 @@ extension Gallery {
 		State(id: "discover/results", place: Place(page: .discover)) { $0.query = "postgres"; $0.searches["postgres"] = Fixtures.registrySearch },
 		State(id: "discover/no-results", place: Place(page: .discover)) { $0.query = "quickbooks desktop"; $0.searches["quickbooks desktop"] = [] },
 		State(id: "discover/official-only-none", place: Place(page: .discover), hooks: Hooks(officialOnly: true)) { $0.query = "postgres"; $0.searches["postgres"] = Fixtures.registrySearch.filter { !$0.official } },
+		State(id: "discover/category", place: Place(page: .discover), hooks: Hooks(category: "Data")),
+		State(id: "discover/details", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "directory/pg-aiguide", details: true)) {
+			$0.query = "postgres"; $0.searches["postgres"] = Fixtures.registrySearch
+		},
+		State(id: "discover/needs-own-app", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "plugboard/slack")) {
+			$0.query = "slack"
+			$0.searches["slack"] = [Fixtures.decode(DiscoverEntry.self, [
+				"registryName": "plugboard/slack", "suggestedName": "slack", "title": "Slack", "publisher": "slack.com",
+				"official": true, "needsOwnApp": true, "category": "Work", "version": "", "websiteUrl": "https://slack.com",
+				"description": "Search and read messages, and send them.",
+				"install": ["kind": "remote", "url": "https://mcp.slack.com/mcp", "inputs": []]
+			])].compactMap { $0 }
+		},
 		State(id: "discover/add", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "app.linear/linear")),
 		State(id: "discover/add-with-key", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "io.github.github/github-mcp-server")),
 		State(id: "discover/add-failed", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "io.github.github/github-mcp-server", sheetError: "github answered HTTP 401 (not signed in). Check the key.")),
