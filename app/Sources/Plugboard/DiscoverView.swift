@@ -291,7 +291,6 @@ private struct DiscoverAddSheet: View {
 	@Environment(\.dismiss) private var dismiss
 	let entry: DiscoverEntry
 	@State var inspecting: Bool
-	@FocusState private var focused: String?
 	@State private var name = ""
 	@State private var values: [String: String] = [:]
 	@State private var note = ""
@@ -349,7 +348,7 @@ private struct DiscoverAddSheet: View {
 				}
 				Spacer()
 				Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-				Button(inspecting ? "Continue…" : adding ? "Adding…" : "Add") {
+				Button(inspecting ? "Continue…" : adding ? "Adding…" : error == nil ? "Add" : "Try Again") {
 					if inspecting { inspecting = false } else { Task { await add() } }
 				}
 					.keyboardShortcut(.defaultAction)
@@ -361,7 +360,6 @@ private struct DiscoverAddSheet: View {
 		.frame(width: 520)
 		.onAppear {
 			name = freeName(entry.suggestedName)
-			focused = rejected
 			for input in entry.install.inputs { if let value = input.default { values[input.id] = value } }
 		}
 	}
@@ -369,11 +367,6 @@ private struct DiscoverAddSheet: View {
 	private var authCommand: String {
 		let safe = name.range(of: "^[A-Za-z0-9._-]+$", options: .regularExpression) != nil
 		return "plug auth \(safe ? name : "SERVER_NAME") --client-id CLIENT_ID"
-	}
-
-	private var rejected: String? {
-		guard error?.contains("401") == true else { return nil }
-		return entry.install.inputs.first { $0.name.lowercased() == "authorization" }?.id
 	}
 
 	@ViewBuilder private var fields: some View {
@@ -384,17 +377,14 @@ private struct DiscoverAddSheet: View {
 		Form {
 			TextField("Name in Plugboard", text: $name)
 			ForEach(entry.install.inputs) { input in
-				let label = input.required || rejected == input.id ? input.name : "\(input.name) (optional)"
+				let label = input.required ? input.name : "\(input.name) (optional)"
 				if input.secret {
-					SecureField(label, text: binding(input)).focused($focused, equals: input.id)
+					SecureField(label, text: binding(input))
 				} else {
 					TextField(label, text: binding(input))
 				}
-				if rejected == input.id {
-					Text("Check your access token and try again.").font(.callout).foregroundStyle(.red)
-				}
 				if entry.id == "io.github.github/github-mcp-server" && input.name == "Authorization" {
-					Text(rejected == nil ? "Use Bearer YOUR_TOKEN with your GitHub token. Leave blank to connect without a token." : "Use Bearer YOUR_TOKEN with your GitHub token.").font(.callout).foregroundStyle(.secondary)
+					Text("Use Bearer YOUR_TOKEN with your GitHub token. Leave blank to connect without a token.").font(.callout).foregroundStyle(.secondary)
 				} else if let hint = input.description {
 					Text(hint).font(.callout).foregroundStyle(.secondary)
 				}
@@ -405,8 +395,8 @@ private struct DiscoverAddSheet: View {
 		if entry.install.inputs.contains(where: \.secret) {
 			Text("Keys go to Plugboard’s vault.").font(.caption).foregroundStyle(.secondary)
 		}
-		if let error, rejected == nil {
-			Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).textSelection(.enabled)
+		if let error {
+			Label(error.hasSuffix("no answer in 10 s") ? "The MCP Registry timed out. Try adding again." : error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).textSelection(.enabled)
 		}
 	}
 
@@ -416,7 +406,7 @@ private struct DiscoverAddSheet: View {
 
 	private var ready: Bool {
 		name.range(of: "^[A-Za-z0-9._-]+$", options: .regularExpression) != nil
-			&& entry.install.inputs.allSatisfy { !($0.required || rejected == $0.id) || !(values[$0.id] ?? "").isEmpty }
+			&& entry.install.inputs.allSatisfy { !$0.required || !(values[$0.id] ?? "").isEmpty }
 	}
 
 	private func freeName(_ base: String) -> String {
@@ -440,7 +430,6 @@ private struct DiscoverAddSheet: View {
 		let result = await runPlug(arguments)
 		guard result.ok else {
 			error = result.message
-			focused = rejected
 			return
 		}
 		await store.update()

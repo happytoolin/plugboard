@@ -24,6 +24,7 @@ import SwiftUI
 		/// What Import finds: nil keeps it looking.
 		var candidates: ImportList?
 		var importError: String?
+		var renaming: String?
 	}
 
 	struct State {
@@ -254,7 +255,7 @@ extension Gallery {
 		},
 		State(id: "discover/add", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "app.linear/linear")),
 		State(id: "discover/add-with-key", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "io.github.github/github-mcp-server")),
-		State(id: "discover/add-failed", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "io.github.github/github-mcp-server", sheetError: "github answered HTTP 401 (not signed in). Check the key.")),
+		State(id: "discover/add-failed", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "io.github.github/github-mcp-server", sheetError: "Could not read the MCP Registry at https://registry.modelcontextprotocol.io: no answer in 10 s")),
 
 		// Settings
 		State(id: "settings/general", place: Place(page: .general)),
@@ -279,9 +280,16 @@ extension Gallery {
 			["name": "linear", "kind": "http", "target": "https://mcp.linear.app/mcp", "sources": ["Codex"], "status": "exists", "existingName": "linear"],
 			["name": "github", "kind": "stdio", "target": "docker run -i --rm ghcr.io/github/github-mcp-server", "sources": ["Claude Desktop"], "status": "conflict"],
 		]))) { $0.sheet = .importServers },
+		State(id: "import/rename", place: Place(page: .servers), window: .sheet, hooks: Hooks(candidates: candidates([
+			["name": "github", "kind": "stdio", "target": "docker run -i --rm ghcr.io/github/github-mcp-server", "sources": ["Claude Desktop"], "status": "conflict"],
+		]), renaming: "github")) { $0.sheet = .importServers },
 		State(id: "import/nothing", place: Place(page: .servers), window: .sheet, hooks: Hooks(candidates: candidates([]))) { $0.sheet = .importServers },
 		State(id: "import/looking", place: Place(page: .servers), window: .sheet) { $0.sheet = .importServers },
-		State(id: "import/failed", place: Place(page: .servers), window: .sheet, hooks: Hooks(importError: "Cursor’s settings file isn’t valid JSON: ~/.cursor/mcp.json, line 12.")) { $0.sheet = .importServers },
+		State(id: "import/failed", place: Place(page: .servers), window: .sheet, hooks: Hooks(candidates: Fixtures.decode(ImportList.self, [
+			"warnings": ["Could not read ~/.cursor/mcp.json; skipped"],
+			"candidates": [["name": "playwright", "kind": "stdio", "target": "npx -y @playwright/mcp@latest", "sources": ["Claude Code"], "status": "new"]]
+		]))) { $0.sheet = .importServers },
+		State(id: "import/scan-error", place: Place(page: .servers), window: .sheet, hooks: Hooks(importError: "Plugboard couldn’t read its configuration.")) { $0.sheet = .importServers },
 
 		// The approval panel
 		State(id: "approval/destructive", place: Place(page: .overview), window: .panel) { $0.approvals = [Approval.demo] },
