@@ -39,27 +39,43 @@ Intel), `Plugboard-X.Y.Z.zip` (the app), and `SHA256SUMS`. The app carries `plug
 install it in `~/.local/bin` when it isn't there: with the app, the first line below isn't needed.
 
 ```sh
-mkdir -p ~/.local/bin && tar -xzf plug-*-macos-universal.tar.gz -C ~/.local/bin
+mkdir -p ~/.local/bin && tar -xzf plug-*-macos-universal.tar.gz -C ~/.local/bin plug
 unzip -q Plugboard-*.zip -d ~/Applications
 ```
 
-Releases are signed ad hoc until a Developer ID certificate is set up, so macOS blocks them the
-first time. Allow them once with `xattr -d com.apple.quarantine ~/.local/bin/plug` and
-`xattr -dr com.apple.quarantine ~/Applications/Plugboard.app` (or open the app with Control-click,
-Open).
+Releases are signed ad hoc until a Developer ID certificate is set up, so macOS blocks a downloaded
+copy the first time. Open the app once, then allow it in System Settings → Privacy & Security → Open
+Anyway. In a terminal: `xattr -dr com.apple.quarantine ~/Applications/Plugboard.app`, and
+`xattr -d com.apple.quarantine ~/.local/bin/plug` for the CLI alone.
+
+To check that a file was built from this repository, by its release workflow:
+
+```sh
+gh attestation verify Plugboard-*.zip -R happytoolin/plugboard
+```
 
 ### Release a version
+
+Write what changed in `CHANGELOG.md` under `## 0.2.0` (it becomes the release's notes), commit, then
+from `main`:
 
 ```sh
 scripts/release.sh 0.2.0   # sets the version, commits, tags v0.2.0, pushes
 ```
 
-The tag starts `.github/workflows/release.yml`: it runs the tests (`ci.yml`), builds both, and
-publishes the release. Run the workflow by hand (`gh workflow run release.yml`) to build without
-publishing; the files are kept as the run's artifact. With the `MACOS_CERTIFICATE`,
-`MACOS_CERTIFICATE_PASSWORD`, and `MACOS_SIGN_IDENTITY` secrets it signs with a Developer ID, and
-with `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD` too it notarizes (see the comment at the
-top of the workflow).
+The tag starts `.github/workflows/release.yml`. It runs the tests (`ci.yml`) and builds both side by
+side, publishes the release with checksums and a build attestation, and points the Homebrew cask in
+`happytoolin/homebrew-happytap` at it. That last step needs the `HOMEBREW_TAP_GITHUB_TOKEN` secret;
+without it, run `scripts/brew.sh 0.2.0` afterwards. Run the workflow by hand
+(`gh workflow run release.yml`) to build without publishing; the files are kept as the run's artifact.
+
+With the `MACOS_CERTIFICATE`, `MACOS_CERTIFICATE_PASSWORD`, and `MACOS_SIGN_IDENTITY` secrets it signs
+with a Developer ID, and with `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD` too it notarizes
+(see the comment at the top of the workflow).
+
+`THIRD_PARTY_NOTICES.txt`, in the app and next to the CLI, holds the licenses of what `plug` is made
+of. `daemon/scripts/notices.ts` writes it at every build, from the installed packages and
+`daemon/licenses/`; update `licenses/bun.md` when Bun's version changes.
 
 ## Mac app
 
@@ -469,4 +485,5 @@ bun test                # from daemon/ (uses its own keychain item, never the re
 
 ## License
 
-MIT
+MIT (`LICENSE`). `packages/mcp` is a fork of `@earendil-works/pi-mcp` (`packages/mcp/NOTICE.md`), and
+builds carry the licenses of everything inside them in `THIRD_PARTY_NOTICES.txt`.

@@ -2,6 +2,7 @@
 	"name": "@plugboard/daemon",
 	"version": "0.1.0",
 	"private": true,
+	"license": "MIT",
 	"type": "module",
 	"bin": {
 		"plug": "src/main.ts"

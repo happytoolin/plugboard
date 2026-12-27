@@ -1,11 +1,17 @@
 # Build a release: the plug CLI (one binary for Apple silicon and Intel) and Plugboard.app.
 #
-# Pushing a tag vX.Y.Z publishes a GitHub release (scripts/release.sh makes the tag). Running the
-# workflow by hand builds the same files and keeps them as a workflow artifact, without publishing.
+# Pushing a tag vX.Y.Z publishes a GitHub release and points the Homebrew cask at it
+# (scripts/release.sh makes the tag). Running the workflow by hand builds the same files and keeps
+# them as a workflow artifact, without publishing.
 #
-# Signing is optional. Without these secrets both are signed ad hoc, and macOS asks people to
-# allow them the first time (see "Install a release" in the README). With them, both are signed
-# with a Developer ID and notarized:
+# Every secret is optional.
+#
+# Homebrew: HOMEBREW_TAP_GITHUB_TOKEN, a fine-grained token that can write the contents of
+# happytoolin/homebrew-happytap. Without it, run scripts/brew.sh by hand after the release.
+#
+# Signing: without these both are signed ad hoc, and macOS asks people to allow them the first time
+# (see "Install a release" in docs/reference.md). With them, both are signed with a Developer ID and
+# notarized:
 #   MACOS_CERTIFICATE           the Developer ID Application certificate and key, a .p12 in base64
 #   MACOS_CERTIFICATE_PASSWORD  the .p12's password
 #   MACOS_SIGN_IDENTITY         e.g. "Developer ID Application: Name (TEAMID)"
@@ -18,28 +24,33 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
 
 jobs:
+  # The tests and the build run side by side; publishing waits for both.
   checks:
     uses: ./.github/workflows/ci.yml
 
   build:
-    needs: checks
     runs-on: macos-26
     timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      signed: ${{ env.SIGNED }}
+      notarized: ${{ env.NOTARIZE }}
+      app-sha256: ${{ steps.checksums.outputs.app }}
     env:
       SIGNED: ${{ secrets.MACOS_CERTIFICATE != '' }}
       NOTARIZE: ${{ secrets.MACOS_CERTIFICATE != '' && secrets.APPLE_ID != '' }}
       PLUG_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the build number counts commits
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
@@ -57,6 +68,8 @@ jobs:
             echo "::error::The tag $GITHUB_REF_NAME does not match the version $version."
             exit 1
           fi
+          # A release without notes stops here, not after the build.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then scripts/release-notes.sh "$version"; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "build=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -97,13 +110,15 @@ jobs:
           codesign --verify --strict daemon/dist/plug
           codesign --verify --deep --strict app/build/Plugboard.app
           test "$(app/build/Plugboard.app/Contents/Helpers/plug version)" = "${{ steps.version.outputs.version }}"
+          test -s app/build/Plugboard.app/Contents/Resources/THIRD_PARTY_NOTICES.txt
 
       - name: Package
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir -p out
-          tar -czf "out/plug-$VERSION-macos-universal.tar.gz" -C daemon/dist plug
+          cp LICENSE daemon/dist/
+          tar -czf "out/plug-$VERSION-macos-universal.tar.gz" -C daemon/dist plug LICENSE THIRD_PARTY_NOTICES.txt
           ditto -c -k --keepParent app/build/Plugboard.app "out/Plugboard-$VERSION.zip"
 
       - name: Notarize
@@ -124,23 +139,84 @@ jobs:
           ditto -c -k --keepParent app/build/Plugboard.app "out/Plugboard-$VERSION.zip"
 
       - name: Checksums
+        id: checksums
         working-directory: out
-        run: shasum -a 256 -- * > SHA256SUMS && cat SHA256SUMS
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          shasum -a 256 -- * > SHA256SUMS
+          cat SHA256SUMS
+          echo "app=$(awk -v file="Plugboard-$VERSION.zip" '$2 == file { print $1 }' SHA256SUMS)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plugboard-${{ steps.version.outputs.version }}
           path: out/*
+          if-no-files-found: error
 
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [checks, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write # to sign the attestation
+      attestations: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plugboard-${{ needs.build.outputs.version }}
+          path: out
+      - run: sha256sum --check SHA256SUMS
+        working-directory: out
+      # Says which commit and workflow built each file: gh attestation verify <file> -R happytoolin/plugboard
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/*
       - name: Publish the release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
+          SIGNED: ${{ needs.build.outputs.signed }}
+          NOTARIZED: ${{ needs.build.outputs.notarized }}
         run: |
-          if [ "$SIGNED" = true ]; then
-            note="Signed with a Developer ID$( [ "$NOTARIZE" = true ] && echo " and notarized")."
-          else
-            note="Signed ad hoc: macOS asks you to allow Plugboard the first time. See \"Install a release\" in the README."
+          {
+            scripts/release-notes.sh "$VERSION"
+            echo
+            echo "## Install"
+            echo
+            echo '```sh'
+            echo "brew install --cask happytoolin/happytap/plugboard"
+            echo '```'
+            echo
+            echo "Or download \`Plugboard-$VERSION.zip\` below, unzip it, and open the app: it installs the \`plug\` command for you. macOS 15 or later, Apple silicon and Intel."
+            if [ "$NOTARIZED" != true ]; then
+              echo
+              echo "This build is $([ "$SIGNED" = true ] && echo "signed but not notarized" || echo "not signed with an Apple Developer ID yet"), so macOS blocks a downloaded copy the first time. [How to allow it](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/reference.md#install-a-release)."
+            fi
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" out/* --verify-tag --title "Plugboard $VERSION" --notes-file notes.md
+
+  homebrew:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+      VERSION: ${{ needs.build.outputs.version }}
+      SHA256: ${{ needs.build.outputs.app-sha256 }}
+      NOTARIZED: ${{ needs.build.outputs.notarized }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Update the Homebrew cask
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::HOMEBREW_TAP_GITHUB_TOKEN is not set, so the cask still installs the previous version. Run scripts/brew.sh $VERSION."
+            exit 0
           fi
-          gh release create "$GITHUB_REF_NAME" out/* --verify-tag --title "Plugboard $VERSION" --generate-notes --notes "$note"
+          scripts/brew.sh "$VERSION"

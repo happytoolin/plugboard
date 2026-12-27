@@ -1,11 +1,29 @@
+<div align="center">
+
+<img src="docs/icon.png" width="112" alt="">
+
 # Plugboard
 
-**One home for all your MCP servers, on your Mac.** Connect GitHub, Datadog, ClickHouse, Linear,
-and the rest once. Every agent you use (Claude Code, Codex, Cursor, Pi, Claude Desktop, Devin) gets them
-all through one connection, writes small scripts instead of dozens of tool calls, and asks you
-before anything risky.
+**One home for all your MCP servers, on your Mac.**
+
+[![CI](https://github.com/happytoolin/plugboard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/happytoolin/plugboard/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![macOS 15 or later](https://img.shields.io/badge/macOS-15%2B-black?logo=apple)](#install)
+
+[Install](#install) · [Get started](#get-started) · [What it looks like](#what-it-looks-like) · [Staying in control](#staying-in-control) · [Privacy](#private-by-default) · [Reference](docs/reference.md)
+
+</div>
 
 ![Plugboard's Overview: what needs you, what is worth a look, the last 24 hours, and the servers used most](docs/screenshots/overview.png)
+
+Connect GitHub, Datadog, ClickHouse, Linear, and the rest once. Every agent you use gets them all
+through one connection, writes small scripts instead of dozens of tool calls, and asks you before
+anything risky.
+
+Works with **Claude Code**, **Codex**, **Cursor**, **Pi**, **Claude Desktop**, and **Devin**.
+
+> [!NOTE]
+> Plugboard is early. Commands and settings can still change.
 
 ## Why
 
@@ -17,6 +35,38 @@ before anything risky.
 - **You stay in charge.** Mark a server read-only, ask before a tool runs, or block it. Risky calls
   wait for your answer in the agent's window or in Plugboard.
 - **See what happened.** Every run, every call, what was sent and what came back, in plain words.
+
+## Install
+
+Plugboard runs on macOS 15 or later, on Apple silicon and Intel. It is a Mac app and a small command,
+`plug`, that runs in the background.
+
+Build it from source with [Bun](https://bun.sh) and Xcode 26:
+
+```sh
+git clone https://github.com/happytoolin/plugboard && cd plugboard
+bun install
+app/build.sh --install               # the Mac app, in ~/Applications
+```
+
+The app opens and offers to install `plug` and start it at login. To use only the command:
+
+```sh
+bun run --cwd daemon install-local   # builds and installs ~/.local/bin/plug
+plug daemon install                  # start Plugboard at login
+```
+
+## Get started
+
+```sh
+plug add linear https://mcp.linear.app/mcp --auth oauth
+plug auth linear                    # sign in, in your browser
+plug discover datadog               # find servers, the companies' own first
+plug import                         # list servers your agents already set up; --all moves them in
+plug connect claude-code            # or codex, cursor, pi, claude-desktop, devin
+```
+
+Everything here is also in the app: **Discover**, **Servers → Add**, **Import**, and **Agents → Connect**.
 
 ## What it looks like
 
@@ -37,32 +87,6 @@ fixes what is wrong, and tools you can turn off or set to ask first.
 ![Servers: GitHub, Datadog, ClickHouse, Linear, Supabase, Sentry, PostHog, and Notion needing a sign-in](docs/screenshots/servers.png)
 
 ![GitHub's page: its status, its URL, and each tool with its policy](docs/screenshots/server.png)
-
-## Install
-
-Plugboard runs on macOS 15 or later. It is a small daemon with a CLI (`plug`) and a Mac app.
-
-```sh
-bun install
-cd daemon && bun run install-local   # builds and installs ~/.local/bin/plug
-plug daemon install                  # start Plugboard at login
-app/build.sh --install               # the Mac app, in ~/Applications
-```
-
-Or download `Plugboard-X.Y.Z.zip` from the latest release and open the app: it carries `plug` and
-installs it with one click. The CLI alone is `plug-X.Y.Z-macos-universal.tar.gz` (see [the reference](docs/reference.md#install-a-release)).
-
-## Get started
-
-```sh
-plug add linear https://mcp.linear.app/mcp --auth oauth
-plug auth linear                    # sign in, in your browser
-plug discover datadog               # find servers, the companies' own first
-plug import                         # list servers your agents already set up; --all moves them in
-plug connect claude-code            # or codex, cursor, pi, claude-desktop, devin
-```
-
-Everything here is also in the app: **Discover**, **Servers → Add**, **Import**, and **Agents → Connect**.
 
 ## How agents use it
 
@@ -106,12 +130,18 @@ never see secret values, and the activity log and traces stay in
 
 ## Learn more
 
-- [Reference](docs/reference.md): every CLI command, tool settings and hooks, toolkits, approvals,
+- [Reference](docs/reference.md): every command, tool settings and hooks, toolkits, approvals,
   connecting agents by URL, and debugging with traces.
-- [Design notes](PLAN.md) and [evals](evals/README.md) for contributors.
+- [Changelog](CHANGELOG.md): what is new in each version.
+- [Design notes](PLAN.md) and [evals](evals/README.md), for contributors.
 
-The screenshots use made-up data: `scripts/screenshots.sh` regenerates them.
+Found a bug, or missing something? [Open an issue](https://github.com/happytoolin/plugboard/issues).
+
+The screenshots use made-up data. The names and logos in them belong to their companies, which have
+no part in Plugboard.
 
 ## License
 
-MIT
+[MIT](LICENSE). The MCP client in [`packages/mcp`](packages/mcp/NOTICE.md) is a fork of
+[pi-mcp](https://github.com/earendil-works/pi), and scripts run on its `pi-codemode`; both are MIT too.
+Each build carries the licenses of everything inside it, in `THIRD_PARTY_NOTICES.txt`.

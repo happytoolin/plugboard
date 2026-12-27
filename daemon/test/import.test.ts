@@ -548,8 +548,8 @@ Authorization = "Bearer exec-SECRET-token"
 			chrome_devtools: undefined,
 		});
 		const { servers } = parseJsonc(await Bun.file(box.config).text()) as { servers: Record<string, Record<string, unknown>> };
-		expect(servers.datadog).toMatchObject({ url: "https://mcp.us5.datadoghq.com/api/unstable/mcp-server/mcp?toolsets=core", auth: "oauth" });
-		expect(servers["datadog-prod"]).toMatchObject({ url: "https://mcp.us5.datadoghq.com/api/unstable/mcp-server/mcp?toolsets=core", auth: "oauth" });
+		expect(servers.datadog).toMatchObject({ url: "https://mcp.us3.datadoghq.com/api/unstable/mcp-server/mcp?toolsets=core", auth: "oauth" });
+		expect(servers["datadog-prod"]).toMatchObject({ url: "https://mcp.us3.datadoghq.com/api/unstable/mcp-server/mcp?toolsets=core", auth: "oauth" });
 		expect(servers["laminar-prod"]).toMatchObject({ url: "https://api.lmnr.ai/v1/mcp", headers: { Authorization: "Bearer ${secret:laminar-prod-api_key}" } });
 		expect(servers.chrome_devtools).toMatchObject({ command: "npx", args: ["-y", "chrome-devtools-mcp@latest"] });
 		expect(servers.executor).toBeUndefined();
@@ -576,7 +576,7 @@ Authorization = "Bearer exec-SECRET-token"
 
 	it("--move turns executor off once all its sources are in Plugboard, and --restore turns it back on", async () => {
 		// datadog-prod is in Plugboard already; laminar-dev's name is taken by a different server.
-		const { box } = await executorBox(false, { "datadog-prod": { url: "https://mcp.us5.datadoghq.com/api/unstable/mcp-server/mcp?toolsets=core", auth: "oauth" }, "laminar-dev": { url: "https://other.example.com/mcp" } });
+		const { box } = await executorBox(false, { "datadog-prod": { url: "https://mcp.us3.datadoghq.com/api/unstable/mcp-server/mcp?toolsets=core", auth: "oauth" }, "laminar-dev": { url: "https://other.example.com/mcp" } });
 		const before = await box.snapshot();
 		const partial = JSON.parse((await box.plug("import", "executor", "--move", "--no-connect", "--json")).out) as MoveJson;
 		expect(partial.imported.map((i) => i.name).sort()).toEqual(["chrome_devtools", "datadog", "laminar-prod"]);

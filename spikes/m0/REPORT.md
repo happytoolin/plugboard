@@ -27,7 +27,7 @@ falls back to `initialize`. Full output: `spikes/m0/out/probe.json`.
 |---|---|---|---|---|
 | chrome-devtools (stdio) | 2025-11-25 | none | — | — |
 | aws | 2025-06-18 | none | — | — |
-| datadog (us5) | unknown (401) | OAuth | yes | no |
+| datadog | unknown (401) | OAuth | yes | no |
 | clickhouse-cloud | unknown (401) | OAuth | yes | no |
 | vercel | unknown (401) | OAuth | yes | yes |
 | linear | **2026-07-28** (also serves 2025-11-25) | OAuth | yes | yes |

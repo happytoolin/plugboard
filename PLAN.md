@@ -89,10 +89,6 @@ Status: v2, 2026-10-30. Decisions confirmed.
   - `plug enable|disable`, `plug edit` (URL, note, read-only), `plug tools off|on` (off tools are invisible to agents, not just blocked), `plug policy default`.
   - `plug import` reads Claude Code, Cursor, Claude Desktop, Pi, Windsurf, VS Code, and Codex configs (read-only) and moves their keys to the vault.
   - `plug discover [query]` and `plug discover add <registry name>`: the official MCP Registry (`registry.modelcontextprotocol.io/v0.1`). "Official" means the publisher's domain is the service's own, not a proxy or a shared host.
-- **Your config:** 11 servers in `~/.config/plugboard/config.jsonc`.
-  - Linear, AWS and Chrome DevTools work today.
-  - The others need `plug auth <name>`.
-  - Laminar needs `plug secret set laminar-dev` and `laminar-prod`.
 
 ### Decisions (confirmed 2026-10-30)
 
@@ -153,18 +149,17 @@ Sources read: Executor source (`RhysSullivan/executor`), pi-mono (`packages/code
 `yolonir/pi-codemcp`, `steipete/mcporter`, `cloudflare/agents` (codemode), the MCP
 2026-07-28 spec changelog, and Cloudflare's and Anthropic's code-mode posts.
 
-### Your current setup (Executor 1.6.8, port 4789, `mode=passthrough`)
+### What a working setup needs
 
-- **11 connections, all MCP:** AWS, Chrome DevTools, ClickHouse (token expired),
-  Datadog, Intercom, Laminar dev and prod, Linear, PostHog, Supabase (read-only),
-  and Vercel (note: "Prod, do it very safely").
+Seen in a setup of about ten MCP servers behind Executor 1.6.8 (`mode=passthrough`).
+
 - **Requirements this gives us:**
   - Several accounts for one service.
   - A note per connection that the model sees.
   - Visible health and auth expiry.
   - Read-only production connections.
-- **Passthrough mode** exposes `search` and `invoke` only. Your agents are not using
-  code mode today.
+- **Passthrough mode** exposes `search` and `invoke` only, so agents don't use code
+  mode there.
 
 ### Executor (closest product)
 

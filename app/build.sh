@@ -69,6 +69,8 @@ if [ -n "$plug" ]; then
 	cp "$plug" "$app/Contents/Helpers/plug"
 	# Signed by its own build, with what it needs to run JavaScript; the app's signature below seals it as it is.
 	codesign --verify --strict "$app/Contents/Helpers/plug"
+	# The licenses of what plug is made of; the daemon's build writes them next to it.
+	cp ../LICENSE "$(dirname "$plug")/THIRD_PARTY_NOTICES.txt" "$app/Contents/Resources/"
 fi
 identity=${PLUG_SIGN_IDENTITY:--}
 if [ "$identity" = "-" ]; then

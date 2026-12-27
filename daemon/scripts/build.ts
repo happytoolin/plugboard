@@ -5,9 +5,10 @@
  *   bun scripts/build.ts --universal     # arm64 + x64, joined with lipo
  *
  * The worker entry is a second entry point so Bun embeds it; quickjs.wasm is
- * embedded through its `with { type: "file" }` import.
+ * embedded through its `with { type: "file" }` import. dist/THIRD_PARTY_NOTICES.txt goes with it.
  */
 import { $ } from "bun";
+import { notices } from "./notices.ts";
 
 const root = new URL("..", import.meta.url).pathname;
 const entitlements = `${root}scripts/entitlements.plist`;
@@ -27,6 +28,7 @@ async function sign(file: string): Promise<void> {
 }
 
 await $`mkdir -p dist`.cwd(root);
+await Bun.write(`${root}dist/THIRD_PARTY_NOTICES.txt`, notices());
 if (process.argv.includes("--universal")) {
 	await compile("bun-darwin-arm64", "dist/plug-arm64");
 	await compile("bun-darwin-x64", "dist/plug-x64");
