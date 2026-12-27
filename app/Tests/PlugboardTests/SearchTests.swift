@@ -33,4 +33,33 @@ struct SearchTests {
 		#expect(SearchResults.find("dock", servers: [], tools: [], runs: []).settings.map(\.title) == ["Show in Dock"])
 		#expect(SearchResults.find("   ", servers: [], tools: tools, runs: []).isEmpty)
 	}
+
+	@Test func `marks what matched, everywhere it is`() {
+		func marked(_ query: String, _ text: String) -> [String] { Fuzzy.matches(query, in: text).map { String(text[$0]) } }
+		#expect(marked("issue", "List issues, Search Issues") == ["issue", "Issue"])
+		#expect(marked("search issues", "Search issues") == ["Search", "issues"])
+		// Overlapping words are one mark, and a word that isn't there is none.
+		#expect(marked("iss issues", "List issues") == ["issues"])
+		#expect(marked("zzzz", "List issues").isEmpty)
+		#expect(marked("lsiss", "List issues").joined() == "Lsiss")
+	}
+
+	@Test func `a run shows the tools that match first, and the words when no tool does`() throws {
+		let run = try #require(Fixtures.decode(Execution.self, [
+			"id": "x", "client": "claude-code", "ok": true, "code": "// Why?\nconst rate = await lookUp(\"the TaxRate table\");\nreturn rate;",
+			"calls": ["datadog__search_logs", "sentry__search_issues", "linear__save_issue"].map { ["id": $0, "ok": true, "ms": 1] as [String: Any] },
+		] as [String: Any]))
+		#expect(RunMatch(run, query: "issue") == RunMatch(title: "Search issues, Save issue and 1 more", snippet: nil))
+		let byScript = RunMatch(run, query: "taxrate")
+		#expect(byScript.title == run.toolsHeadline)
+		#expect(byScript.snippet?.contains("TaxRate table") == true)
+		#expect(byScript.snippet?.hasPrefix("…") == true)
+		// The agent's name is on the row already.
+		#expect(RunMatch(run, query: "claude").snippet == nil)
+	}
+
+	@Test func `Return opens the first result listed`() {
+		guard case .page(.agents)? = SearchResults.find("agents", servers: [], tools: [], runs: []).first else { return #expect(Bool(false), "Agents comes first") }
+		#expect(SearchResults().first == nil)
+	}
 }

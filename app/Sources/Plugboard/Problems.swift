@@ -5,7 +5,7 @@ import SwiftUI
 /// Shown as a banner at the bottom of the window, never as a modal alert that blocks work.
 struct Problem: Identifiable, Equatable {
 	let id = UUID()
-	/// What failed, as a short sentence: "Couldn't turn off linear".
+	/// What failed, as a short sentence: "Couldn't turn off Linear".
 	let title: String
 	/// Why, in plain words, when known.
 	var detail: String?
@@ -57,6 +57,7 @@ struct ProblemBanner: View {
 			Image(systemName: "exclamationmark.triangle.fill")
 				.foregroundStyle(.orange)
 				.font(.body.weight(.semibold))
+				.accessibilityHidden(true)
 			VStack(alignment: .leading, spacing: 2) {
 				Text(problem.title).font(.headline).lineLimit(2)
 				if let detail = problem.detail, !detail.isEmpty {
@@ -74,7 +75,7 @@ struct ProblemBanner: View {
 					dismiss()
 					Task { await action.run() }
 				}
-				.controlSize(.small)
+				.buttonStyle(.bordered)
 			}
 			Button(action: dismiss) {
 				Image(systemName: "xmark").font(.caption.weight(.bold))
@@ -82,12 +83,14 @@ struct ProblemBanner: View {
 			.buttonStyle(.borderless)
 			.foregroundStyle(.secondary)
 			.help("Dismiss")
+			.accessibilityLabel("Dismiss")
 		}
 		.padding(.horizontal, 16)
 		.padding(.vertical, 12)
 		.frame(maxWidth: 560)
-		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-		.overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.separator.opacity(0.6), lineWidth: 0.5))
+		// Solid, not glass: its words stay as easy to read over a list as over an empty page.
+		.background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+		.overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.separator, lineWidth: 0.5))
 		.shadow(color: .black.opacity(0.18), radius: 18, y: 8)
 		.onHover { hovering = $0 }
 		// Read it at your pace: the clock stops while the pointer is on the banner.
@@ -98,6 +101,8 @@ struct ProblemBanner: View {
 		}
 		.accessibilityElement(children: .contain)
 		.accessibilityLabel("\(problem.title). \(problem.detail ?? "")")
+		// It shows at the bottom and goes away again, so VoiceOver says it when it comes.
+		.onAppear { AccessibilityNotification.Announcement("\(problem.title). \(problem.detail ?? "")").post() }
 	}
 }
 

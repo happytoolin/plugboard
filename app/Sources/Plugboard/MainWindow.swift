@@ -10,28 +10,24 @@ struct MainWindow: View {
 	var body: some View {
 		@Bindable var store = store
 		NavigationSplitView(columnVisibility: $columns) {
-			Sidebar(search: search)
+			Sidebar(search: search) { search = "" }
 				.searchable(text: $search, placement: .sidebar, prompt: "Search")
 				.navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
 
 		} detail: {
 			Group {
-				switch store.daemon {
-				case .checking:
-					ProgressView()
-				case .offline:
-					DaemonOffline()
-				case .online:
-					switch store.section ?? .overview {
-					case .overview: OverviewView()
-					case .servers: ServersView()
-					case .activity: ActivityView()
-					case .agents: AgentsView()
-					case .discover: DiscoverView()
-					case .general: SettingsPage(page: .general) { GeneralSettings() }
-					case .approvals: SettingsPage(page: .approvals) { ApprovalSettings() }
-					case .access: SettingsPage(page: .access) { AgentAccessSettings() }
-					}
+				switch (store.section ?? .overview, store.daemon) {
+				// Settings show whether it runs or not: Restart and the logs are here, and each part says what it waits for.
+				case (.general, _): SettingsPage(page: .general) { GeneralSettings() }
+				case (.approvals, _): SettingsPage(page: .approvals) { ApprovalSettings() }
+				case (.access, _): SettingsPage(page: .access) { AgentAccessSettings() }
+				case (_, .checking): ServiceChecking()
+				case (_, .offline): ServiceStopped()
+				case (.overview, _): OverviewView()
+				case (.servers, _): ServersView()
+				case (.activity, _): ActivityView()
+				case (.agents, _): AgentsView()
+				case (.discover, _): DiscoverView()
 				}
 			}
 			// What failed shows at the bottom of the content and goes away by itself; it never blocks the window.
@@ -92,6 +88,8 @@ struct MainWindow: View {
 struct Sidebar: View {
 	@Environment(Store.self) private var store
 	let search: String
+	/// Empties the search field.
+	var clear: () -> Void = {}
 
 	var body: some View {
 		// The footer below the list, not over it: a long list of results ends above it.
@@ -103,6 +101,10 @@ struct Sidebar: View {
 		.task(id: search.isEmpty) {
 			if !search.isEmpty { await store.loadSearch() }
 		}
+		// Return opens the best match, as it does in Spotlight.
+		.onSubmit(of: .search) {
+			if let first = found.first { open(first) }
+		}
 	}
 
 	private var list: some View {
@@ -111,7 +113,7 @@ struct Sidebar: View {
 				Section {
 					ForEach(Page.allCases.filter { !$0.isSetting }) { row($0) }
 				}
-				Section {
+				Section("Settings") {
 					ForEach(Page.allCases.filter(\.isSetting)) { row($0) }
 				}
 			} else {
@@ -119,29 +121,39 @@ struct Sidebar: View {
 			}
 		}
 		.overlay {
-			if !search.trimmingCharacters(in: .whitespaces).isEmpty && found.isEmpty {
-				ContentUnavailableView.search(text: search)
-			}
+			if !search.trimmingCharacters(in: .whitespaces).isEmpty && found.isEmpty { nothingFound }
 		}
 		.listStyle(.sidebar)
 	}
 
-	/// One page: its icon on a colored tile, its name, and a count when something needs you there.
+	/// One page: its icon on a colored tile, its name, and what waits there, in words: a bare number
+	/// would mean servers on one row and runs on the next.
 	private func row(_ page: Page) -> some View {
-		Label {
+		let badge = badge(for: page)
+		return Label {
 			Text(page.rawValue)
 		} icon: {
 			SidebarIcon(symbol: page.symbol, tint: page.tint)
 		}
-		.badge(badge(for: page))
+		.badge(badge?.text)
+		.help(badge?.help ?? page.rawValue)
 		.tag(page)
 	}
 
-	private func badge(for section: Page) -> Int {
-		switch section {
-		case .servers: store.needsUser.count
-		case .activity: store.activity.prefix(10).filter { !$0.ok || $0.failedCalls > 0 }.count
-		case .overview, .agents, .discover, .general, .approvals, .access: 0
+	private func badge(for page: Page) -> (text: Text, help: String)? {
+		switch page {
+		case .servers:
+			let waiting = store.needsUser
+			guard !waiting.isEmpty else { return nil }
+			let text = Text(waiting.count == 1 ? "1 needs you" : "\(waiting.count) need you")
+			// The one badge that asks for something is the one in color, except on the selected row.
+			return (store.section == page ? text : text.foregroundStyle(.orange), waiting.prefix(5).map { "\($0.displayName): \($0.statusText.lowercased())" }.joined(separator: "\n"))
+		case .activity:
+			let recent = store.activity.prefix(10)
+			let failed = recent.filter { !$0.ok || $0.failedCalls > 0 }.count
+			guard failed > 0 else { return nil }
+			return (Text("\(failed) failed"), "\(failed) of the last \(plural(recent.count, "run")) failed, or had a call that did")
+		case .overview, .agents, .discover, .general, .approvals, .access: return nil
 		}
 	}
 
@@ -158,10 +170,8 @@ struct Sidebar: View {
 		if !found.settings.isEmpty {
 			Section("Settings") {
 				ForEach(found.settings) { setting in
-					result(title: setting.title, detail: setting.page.rawValue) {
+					result(.setting(setting), title: setting.title, detail: Text(setting.page.rawValue), help: "Open \(setting.page.rawValue) settings") {
 						SidebarIcon(symbol: setting.page.symbol, tint: setting.page.tint)
-					} open: {
-						store.go(to: Place(page: setting.page))
 					}
 				}
 			}
@@ -169,45 +179,62 @@ struct Sidebar: View {
 		if !found.servers.isEmpty {
 			Section("Servers") {
 				ForEach(found.servers) { server in
-					result(title: server.displayName, detail: server.note ?? server.statusText) {
+					result(.server(server), title: server.displayName, detail: marked(server.note.flatMap { $0.isEmpty ? nil : $0 } ?? server.statusText), help: "Open \(server.displayName)’s page") {
 						ServerIcon(name: server.name, kind: server.kind, size: 21)
-					} open: {
-						store.navigate(to: .servers(server.name))
 					}
 				}
 			}
 		}
 		if !found.tools.isEmpty {
-			Section(found.toolCount > found.tools.count ? "Tools · \(found.toolCount)" : "Tools") {
+			Section(heading("Tools", shown: found.tools.count, of: found.toolCount)) {
 				ForEach(found.tools) { tool in
-					result(title: tool.title ?? tool.name, detail: tool.summary.isEmpty ? store.title(of: tool.server) : "\(store.title(of: tool.server)) · \(tool.summary)") {
+					let server = store.title(of: tool.server)
+					result(.tool(tool), title: tool.title ?? Readable.tool(tool.name), detail: tool.summary.isEmpty ? Text(server) : Text("\(server) · \(marked(tool.summary))"), help: "Open \(server)’s page at this tool\n\(tool.id)") {
 						ServerIcon(name: tool.server, kind: store.server(named: tool.server)?.kind ?? "http", size: 21)
-					} open: {
-						store.openTool(tool)
 					}
 				}
 			}
 		}
 		if !found.runs.isEmpty {
-			Section(found.runCount > found.runs.count ? "Runs · \(found.runCount)" : "Runs") {
+			Section(heading("Runs", shown: found.runs.count, of: found.runCount)) {
 				ForEach(found.runs) { run in
-					result(title: run.headline, detail: "\(run.ok && run.failedCalls == 0 ? "" : "failed · ")\(run.client) · \(run.date.formatted(.relative(presentation: .named)))") {
-						SidebarIcon(symbol: run.ok && run.failedCalls == 0 ? "checkmark" : "exclamationmark", tint: run.ok && run.failedCalls == 0 ? .green : .red)
-					} open: {
-						store.openRun(run)
+					let match = RunMatch(run, query: search)
+					let failed = !run.ok || run.failedCalls > 0
+					let when = "\(AgentIcon.name(run.client, in: store)) · \(run.date.formatted(.relative(presentation: .named)))"
+					result(.run(run), title: match.title, snippet: match.snippet, detail: failed ? Text("\(Text("Failed").foregroundStyle(.red)) · \(when)") : Text(when), help: "Open this run in Activity\n\(run.headline)") {
+						// Apps' own icons have a margin: a little larger, so they line up with the servers'.
+						AgentIcon(id: run.client, size: 25).frame(width: 21, height: 21)
 					}
 				}
 			}
 		}
 	}
 
-	/// A search result: its icon, what it is, a line on where it is, and what opens on a click.
-	private func result<Icon: View>(title: String, detail: String, @ViewBuilder icon: () -> Icon, open: @escaping () -> Void) -> some View {
-		Button(action: open) {
+	/// "Tools", or "Tools: 8 of 23" when more match than are listed.
+	private func heading(_ name: String, shown: Int, of all: Int) -> String {
+		all > shown ? "\(name): \(shown) of \(all.formatted())" : name
+	}
+
+	/// Text with what the search matched in it standing out.
+	private func marked(_ text: String) -> Text {
+		var marked = AttributedString(text)
+		for range in Fuzzy.matches(search, in: text) {
+			guard let range = Range(range, in: marked) else { continue }
+			marked[range].inlinePresentationIntent = .stronglyEmphasized
+			marked[range].foregroundColor = .primary
+		}
+		return Text(marked)
+	}
+
+	/// A search result: its icon, what it is with the match marked, a line on where it is, and what
+	/// opens on a click.
+	private func result<Icon: View>(_ hit: SearchHit, title: String, snippet: String? = nil, detail: Text, help: String, @ViewBuilder icon: () -> Icon) -> some View {
+		Button { open(hit) } label: {
 			Label {
 				VStack(alignment: .leading, spacing: 1) {
-					Text(title).lineLimit(1)
-					Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+					marked(title).lineLimit(2)
+					if let snippet { marked(snippet).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+					detail.font(.caption).foregroundStyle(.secondary).lineLimit(1)
 				}
 			} icon: {
 				icon()
@@ -215,14 +242,53 @@ struct Sidebar: View {
 			.contentShape(Rectangle())
 		}
 		.buttonStyle(.plain)
-		.help(detail)
+		.help(help)
 	}
 
-	/// The daemon at the foot of the sidebar, plainly: its version, and the port agents reach it on.
+	private func open(_ hit: SearchHit) {
+		switch hit {
+		case let .page(page): store.go(to: Place(page: page))
+		case let .setting(setting): store.go(to: Place(page: setting.page))
+		case let .server(server): store.navigate(to: .servers(server.name))
+		case let .tool(tool): store.openTool(tool)
+		case let .run(run): store.openRun(run)
+		}
+	}
+
+	/// Nothing matched, or not yet: what was looked through, and where else to look.
+	@ViewBuilder private var nothingFound: some View {
+		let words = search.trimmingCharacters(in: .whitespaces)
+		if store.loadingSearch {
+			VStack(spacing: 10) {
+				ProgressView().controlSize(.small)
+				Text("Searching tools and runs…").font(.callout).foregroundStyle(.secondary)
+			}
+		} else {
+			ContentUnavailableView {
+				Label("Nothing matches “\(shortened(words, to: 40))”", systemImage: "magnifyingglass")
+			} description: {
+				Text(store.daemon.isOnline ? "Not in your servers, their tools, the settings, or the last 500 runs." : "Only pages and settings were searched: Plugboard’s background service is stopped.")
+			} actions: {
+				VStack(spacing: 10) {
+					if store.daemon.isOnline {
+						Button("Find New Servers") {
+							store.navigate(to: .discover(words))
+							clear()
+						}
+						.help("Search Discover for “\(shortened(words, to: 40))”")
+					}
+					Button("Clear Search", action: clear).buttonStyle(.link)
+				}
+			}
+			.padding(.horizontal, 12)
+		}
+	}
+
+	/// The background service at the foot of the sidebar, plainly: its version, and the port agents reach it on.
 	private var footer: some View {
 		HStack(alignment: .firstTextBaseline, spacing: 7) {
 			Circle()
-				.fill(store.daemon == .offline ? Color.secondary : .green)
+				.fill(store.daemon.isOnline ? Color.green : .secondary)
 				.frame(width: 6, height: 6)
 				.alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 3 }
 			VStack(alignment: .leading, spacing: 1) {
@@ -231,9 +297,9 @@ struct Sidebar: View {
 					Text("Plugboard \(version)")
 					if let port = store.endpoint?.port { Text("Port \(String(port))").foregroundStyle(.secondary) }
 				case .offline:
-					Text("Not running")
+					Text("Stopped")
 				case .checking:
-					Text("Checking…").foregroundStyle(.secondary)
+					Text("Connecting…").foregroundStyle(.secondary)
 				}
 			}
 			.font(.caption)
@@ -255,27 +321,5 @@ struct SidebarIcon: View {
 			.foregroundStyle(.white)
 			.frame(width: 21, height: 21)
 			.background(tint.gradient, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
-	}
-}
-
-struct DaemonOffline: View {
-	@Environment(Store.self) private var store
-
-	var body: some View {
-		ContentUnavailableView {
-			Label {
-				Text("Plugboard isn't running")
-			} icon: {
-				Image(nsImage: Mark.unplugged).resizable().frame(width: 44, height: 44)
-			}
-		} description: {
-			Text("It connects your MCP servers and serves your agents.")
-		} actions: {
-			Button(store.startingDaemon ? "Starting…" : "Start Plugboard") {
-				Task { await store.startDaemon() }
-			}
-			.buttonStyle(.borderedProminent)
-			.disabled(store.startingDaemon)
-		}
 	}
 }
