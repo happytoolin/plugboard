@@ -19,6 +19,8 @@ struct AddServerSheet: View {
 	@State private var url: String
 	private let notePrompt: String
 	@State private var command = ""
+	@State private var variable = ""
+	@State private var value = ""
 	@State private var json = ""
 	@State private var signIn = true
 	@State private var readOnly = false
@@ -42,46 +44,66 @@ struct AddServerSheet: View {
 					Text("Add an MCP server").font(.title3.weight(.semibold))
 				}
 			}
-			Picker("", selection: $kind) {
+			Picker("Connection method", selection: $kind) {
 				ForEach(Kind.allCases) { Text($0.rawValue).tag($0) }
 			}
 			.pickerStyle(.segmented)
 			.labelsHidden()
+			.frame(maxWidth: .infinity)
+			.onChange(of: kind) { error = nil }
 
 			Form {
 				switch kind {
 				case .remote:
-					TextField("URL", text: $url, prompt: Text("https://mcp.example.com/mcp"))
+					TextField("URL", text: $url, prompt: Text(verbatim: "https://mcp.example.com/mcp"))
 						.onChange(of: url) { _, value in if !nameEdited { name = suggestedName(value) } }
-					TextField("Name", text: nameBinding, prompt: Text("example"))
+					TextField("Name", text: nameBinding, prompt: Text("Required"))
 					Toggle("Sign in with OAuth", isOn: $signIn)
 				case .local:
 					TextField("Command", text: $command, prompt: Text("npx -y @example/mcp-server"))
 						.onChange(of: command) { _, value in if !nameEdited { name = suggestedName(value) } }
-					TextField("Name", text: nameBinding, prompt: Text("example"))
-				case .json:
-					TextField("Name", text: nameBinding, prompt: Text("example"))
-					TextEditor(text: $json)
-						.font(.system(.callout, design: .monospaced))
-						.frame(height: 110)
-						.overlay(alignment: .topLeading) {
-							if json.isEmpty { Text("{ \"command\": \"npx\", \"args\": [\"-y\", \"…\"] }").font(.system(.callout, design: .monospaced)).foregroundStyle(.tertiary).padding(.top, 1).padding(.leading, 5).allowsHitTesting(false) }
+					TextField("Name", text: nameBinding, prompt: Text("Required"))
+					LabeledContent("Environment") {
+						HStack {
+							TextField("Variable", text: $variable, prompt: Text("KEY")).labelsHidden()
+							SecureField("Value", text: $value, prompt: Text("Value")).labelsHidden()
 						}
+					}
+					Text("Optional. Recognized keys go to the vault.")
+						.font(.caption).foregroundStyle(.secondary)
+				case .json:
+					TextField("Name", text: nameBinding, prompt: Text("Required"))
+					LabeledContent("Server JSON") {
+						TextEditor(text: $json)
+							.font(.system(.callout, design: .monospaced))
+							.frame(height: 82)
+							.accessibilityLabel("Server JSON")
+							.overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.separator))
+							.overlay(alignment: .topLeading) {
+								if json.isEmpty { Text("{ \"command\": \"npx\", \"args\": [\"-y\", \"…\"] }").font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary).padding(.top, 5).padding(.leading, 5).allowsHitTesting(false) }
+							}
+					}
+					if let error {
+						Text(error.contains("mcpServers entry") ? "Include a “url” or “command” in the server JSON." : error)
+							.font(.callout).foregroundStyle(.red).textSelection(.enabled)
+					}
 				}
 				Toggle("Read-only", isOn: $readOnly)
 					.help("Agents may only run the tools the server marks read-only")
+				Text(kind == .local ? "Limits agent tools only. Local permissions stay the same." : "Agents can only use tools the server marks read-only.")
+					.font(.caption).foregroundStyle(.secondary)
 				TextField("Note for agents", text: $note, prompt: Text(notePrompt))
 			}
 			.formStyle(.columns)
 
-			if let error {
+			if let error, kind != .json {
 				Label(error, systemImage: "exclamationmark.triangle.fill")
 					.font(.callout)
 					.foregroundStyle(.red)
 					.textSelection(.enabled)
 			}
 			HStack {
-				if kind == .json { Text("Keys go to Plugboard’s vault.").font(.caption).foregroundStyle(.secondary) }
+				if kind == .json { Text("Recognized keys go to the vault.").font(.caption).foregroundStyle(.secondary) }
 				Spacer()
 				Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
 				Button(adding ? "Adding…" : "Add Server") { Task { await add() } }
@@ -101,8 +123,8 @@ struct AddServerSheet: View {
 	private var canAdd: Bool {
 		guard name.range(of: "^[A-Za-z0-9._-]+$", options: .regularExpression) != nil else { return false }
 		switch kind {
-		case .remote: return URL(string: url)?.scheme?.hasPrefix("http") == true
-		case .local: return !command.trimmingCharacters(in: .whitespaces).isEmpty
+		case .remote: return validServerURL(url)
+		case .local: return !splitCommand(command).isEmpty && validEnvironment(variable, value)
 		case .json: return !json.trimmingCharacters(in: .whitespaces).isEmpty
 		}
 	}
@@ -114,12 +136,29 @@ struct AddServerSheet: View {
 		if readOnly { flags.append("--read-only") }
 		if !note.isEmpty { flags += ["--note", note] }
 		let arguments: [String]
+		var input: String?
 		switch kind {
 		case .remote: arguments = [name, url] + (signIn ? ["--auth", "oauth", "--no-connect"] : []) + flags
-		case .local: arguments = [name] + flags + ["--"] + splitCommand(command)
-		case .json: arguments = [name, "--json", json] + flags
+		case .local:
+			let words = splitCommand(command)
+			guard let executable = words.first else { return }
+			if variable.isEmpty {
+				arguments = [name] + flags + ["--"] + words
+			} else {
+				// Keep credentials out of the process list. The CLI also vaults keys in JSON.
+				let entry: [String: Any] = ["command": executable, "args": Array(words.dropFirst()), "env": [variable: value]]
+				guard let data = try? JSONSerialization.data(withJSONObject: entry) else {
+					error = "Couldn’t prepare the command."
+					return
+				}
+				input = String(decoding: data, as: UTF8.self)
+				arguments = [name, "--json", "-"] + flags
+			}
+		case .json:
+			input = json
+			arguments = [name, "--json", "-"] + flags
 		}
-		if let failure = await store.addServer(arguments) {
+		if let failure = await store.addServer(arguments, input: input) {
 			error = failure
 			return
 		}
@@ -140,6 +179,16 @@ struct AddServerSheet: View {
 		let base = last.split(separator: "/").last.map(String.init) ?? last
 		return base.replacingOccurrences(of: "-mcp", with: "").replacingOccurrences(of: "mcp-", with: "").replacingOccurrences(of: "@", with: "").lowercased()
 	}
+}
+
+func validServerURL(_ text: String) -> Bool {
+	guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), let host = url.host(), !host.isEmpty else { return false }
+	return ["http", "https"].contains(scheme)
+}
+
+func validEnvironment(_ key: String, _ value: String) -> Bool {
+	if key.isEmpty { return value.isEmpty }
+	return key.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil && !value.isEmpty
 }
 
 /// Words of a shell command, with "quoted" and 'quoted' parts kept together.
@@ -170,6 +219,8 @@ struct ImportSheet: View {
 	@State private var loadError: String?
 	@State private var selected: Set<String> = []
 	@State private var importing = false
+	@State private var aliases: [String: String] = [:]
+	@State private var scan = 0
 	@State private var error: String?
 
 	var body: some View {
@@ -181,52 +232,109 @@ struct ImportSheet: View {
 					Text("From Claude Code, Cursor, Codex, and others. Keys go to the vault.").font(.callout).foregroundStyle(.secondary)
 				}
 			}
-			Group {
+			VStack(spacing: 10) {
 				if let loadError {
-					Label(loadError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+					Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.orange)
+					Text("Couldn’t scan agent settings").font(.headline)
+					Text(loadError).foregroundStyle(.secondary).textSelection(.enabled)
+					Button("Try Again") { scan += 1 }.keyboardShortcut(.defaultAction)
 				} else if let list {
+					if let warnings = list.warnings, !warnings.isEmpty {
+						HStack {
+							ScrollView {
+								VStack(alignment: .leading) {
+									ForEach(warnings.indices, id: \.self) { index in
+										Label { Text(warnings[index]).textSelection(.enabled) } icon: {
+											Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+										}
+									}
+								}.frame(maxWidth: .infinity, alignment: .leading)
+							}.frame(maxHeight: 56).fixedSize(horizontal: false, vertical: true)
+							Button("Rescan") { scan += 1 }
+						}
+					}
 					if list.candidates.isEmpty {
-						ContentUnavailableView("Nothing to import", systemImage: "tray", description: Text("Your agents have no MCP servers that Plugboard does not already have."))
+						Image(systemName: "tray").font(.largeTitle).foregroundStyle(.secondary)
+						Text("No new servers found").font(.headline)
 					} else {
 						List(list.candidates) { candidate in
-							row(candidate)
-						}
-						.listStyle(.bordered)
+							row(candidate).alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+						}.listStyle(.bordered)
 					}
 				} else {
-					ProgressView("Looking at your agents’ settings…").frame(maxWidth: .infinity)
+					ProgressView("Scanning agent settings…")
 				}
 			}
-			.frame(height: 300)
+			.frame(maxWidth: .infinity)
+			.frame(height: list?.candidates.isEmpty == false ? 275 : 150)
+			.disabled(importing)
 			if let error {
-				Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+				HStack {
+					Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled).lineLimit(3).help(error)
+					Button("Rescan") { scan += 1 }.disabled(importing)
+				}
+			} else if !validNames {
+				Text("Choose a unique name using letters, numbers, dots, underscores or hyphens.").font(.callout).foregroundStyle(.red)
 			}
 			HStack {
 				Spacer()
-				Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-				Button(importing ? "Importing…" : "Import \(selected.count) \(selected.count == 1 ? "Server" : "Servers")") {
-					Task {
-						importing = true
-						defer { importing = false }
-						if let failure = await store.importServers(selected.sorted()) { error = failure } else { dismiss() }
+				if let list, !list.candidates.contains(where: { ["new", "conflict"].contains($0.status) }) {
+					Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+				} else {
+					Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(importing)
+					if list != nil {
+						Button(importing ? "Importing…" : selected.isEmpty ? "Import" : "Import \(selected.count) \(selected.count == 1 ? "Server" : "Servers")") {
+							Task { await importSelection() }
+						}
+						.keyboardShortcut(.defaultAction)
+						.buttonStyle(.borderedProminent)
+						.disabled(selected.isEmpty || importing || !validNames)
 					}
 				}
-				.keyboardShortcut(.defaultAction)
-				.buttonStyle(.borderedProminent)
-				.disabled(selected.isEmpty || importing)
 			}
 		}
 		.padding(20)
 		.frame(width: 560)
-		.task {
+		.task(id: scan) {
+			loadError = nil
+			list = nil
+			error = nil
+			aliases = [:]
+			selected = []
 			do {
 				let found = try await store.importCandidates()
 				list = found
 				selected = Set(found.candidates.filter { $0.status == "new" && suggested($0) }.map(\.name))
+				if let conflict = Gallery.hooks?.renaming {
+					aliases[conflict] = conflict + "-2"
+					selected.insert(conflict)
+				}
 			} catch {
 				loadError = error.localizedDescription
 			}
 		}
+	}
+
+	private var validNames: Bool {
+		validImportNames(selected, aliases: aliases, taken: Set(store.servers.map(\.name)))
+	}
+
+	/// The CLI accepts --as for one server at a time. Keep completed imports out of a retry.
+	private func importSelection() async {
+		importing = true
+		defer { importing = false }
+		error = nil
+		let batch = selected.filter { aliases[$0] == nil }
+		if !batch.isEmpty {
+			if let failure = await store.importServers(batch.sorted()) { error = failure; return }
+			selected.subtract(batch)
+		}
+		for name in selected.sorted() {
+			guard let alias = aliases[name] else { continue }
+			if let failure = await store.importServers([name, "--as", alias]) { error = failure; return }
+			selected.remove(name)
+		}
+		dismiss()
 	}
 
 	/// Ticked at first: new servers, except other local hubs (an http server on this Mac, such as
@@ -237,25 +345,54 @@ struct ImportSheet: View {
 	}
 
 	private func row(_ candidate: ImportCandidate) -> some View {
-		let available = candidate.status == "new"
+		let available = candidate.status == "new" || aliases[candidate.name] != nil
 		return HStack(spacing: 10) {
 			Toggle("", isOn: Binding(get: { selected.contains(candidate.name) }, set: { if $0 { selected.insert(candidate.name) } else { selected.remove(candidate.name) } }))
 				.labelsHidden()
+				.accessibilityLabel("Import \(candidate.name)")
 				.disabled(!available)
 			ServerIcon(name: candidate.name, kind: candidate.kind, size: 26)
 			VStack(alignment: .leading, spacing: 2) {
-				Text(candidate.name).fontWeight(.medium)
-				Text(candidate.target).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+				if aliases[candidate.name] != nil {
+					TextField("Import as", text: Binding(get: { aliases[candidate.name] ?? "" }, set: { aliases[candidate.name] = $0 }))
+						.textFieldStyle(.roundedBorder)
+						.accessibilityLabel("Import \(candidate.name) as")
+				} else {
+					Text(candidate.title ?? candidate.name).fontWeight(.medium).help(candidate.name)
+				}
+				Text(candidate.target).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(candidate.target)
 				Text("From \(candidate.sources.joined(separator: ", "))").font(.caption).foregroundStyle(.secondary)
 			}
 			Spacer()
 			switch candidate.status {
-			case "exists": StatusPill(text: candidate.existingName.map { "Added as \($0)" } ?? "Already added", color: .secondary)
-			case "conflict": StatusPill(text: "Name taken", color: .orange).help("Plugboard has a different server with this name. Import it from the terminal with: plug import \(candidate.name) --as <new name>")
+			case "exists": StatusPill(text: candidate.existingName.map { "Added as \(store.title(of: $0))" } ?? "Already added", color: .secondary)
+			case "conflict":
+				if aliases[candidate.name] != nil {
+					Button("Undo") {
+						aliases[candidate.name] = nil
+						selected.remove(candidate.name)
+					}.buttonStyle(.link)
+				} else {
+					Text("Name taken").font(.caption).foregroundStyle(.secondary)
+					Button("Rename…") {
+						aliases[candidate.name] = candidate.name + "-2"
+						selected.insert(candidate.name)
+					}.buttonStyle(.link)
+				}
+			case "hub": Text("Grouped servers").foregroundStyle(.secondary)
 			default: StatusPill(text: "New", color: .green)
 			}
 		}
 		.padding(.vertical, 2)
-		.opacity(available ? 1 : 0.6)
+		.buttonStyle(.borderless)
+	}
+}
+
+
+func validImportNames(_ selected: Set<String>, aliases: [String: String], taken: Set<String>) -> Bool {
+	let names = selected.map { aliases[$0] ?? $0 }
+	return !selected.contains(where: { $0.hasPrefix("-") }) && Set(names).count == names.count && names.allSatisfy { name in
+		name.range(of: "^[A-Za-z0-9._-]+$", options: .regularExpression) != nil
+			&& !taken.contains(name)
 	}
 }

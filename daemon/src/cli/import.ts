@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { parse as parseJsonc } from "jsonc-parser";
+import { displayName } from "../brand/names.ts";
 import type { PlugConfig } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
 import { flag, parseArgs, UsageError } from "./args.ts";
@@ -70,6 +71,8 @@ interface Candidate extends Normalized {
 /** What `--json` prints for each candidate: no entry, no values. */
 interface CandidateView {
 	name: string;
+	/** The name as people write it, for showing. */
+	title: string;
 	kind: "http" | "stdio";
 	target: string;
 	sources: string[];
@@ -525,6 +528,7 @@ function view(candidate: Candidate): CandidateView {
 	const movable = candidate.origins.length > 0 && !candidate.native;
 	return {
 		name: candidate.name,
+		title: displayName(candidate.name, candidate.target.kind === "http" ? { url: candidate.target.url } : {}),
 		kind: candidate.target.kind,
 		target: describeTarget(candidate.target),
 		sources: candidate.sources,

@@ -17,6 +17,8 @@ import SwiftUI
 		var approvalGrant: String?
 		var officialOnly = false
 		var adding: String?
+		var category: String?
+		var details = false
 		var sheetError: String?
 		var addKind: AddServerSheet.Kind?
 		var secret = false
@@ -25,6 +27,7 @@ import SwiftUI
 		var importError: String?
 		/// The first check of the background service has already taken long.
 		var slow = false
+		var renaming: String?
 	}
 
 	struct State {
@@ -51,7 +54,8 @@ import SwiftUI
 		let wanted = all.filter { only.isEmpty || $0.id.contains(only) }.enumerated().filter { $0.offset % max(1, part.last ?? 1) == part.first ?? 0 }.map(\.element)
 		Task {
 			await walk(into: URL(filePath: path), states: wanted)
-			NSApp.terminate(nil)
+			// Not terminate: it waits for the last state's sheet to be answered.
+			exit(0)
 		}
 	}
 
@@ -259,9 +263,22 @@ extension Gallery {
 		State(id: "discover/results", place: Place(page: .discover)) { $0.query = "postgres"; $0.searches["postgres"] = Fixtures.registrySearch },
 		State(id: "discover/no-results", place: Place(page: .discover)) { $0.query = "quickbooks desktop"; $0.searches["quickbooks desktop"] = [] },
 		State(id: "discover/official-only-none", place: Place(page: .discover), hooks: Hooks(officialOnly: true)) { $0.query = "postgres"; $0.searches["postgres"] = Fixtures.registrySearch.filter { !$0.official } },
+		State(id: "discover/category", place: Place(page: .discover), hooks: Hooks(category: "Data")),
+		State(id: "discover/details", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "directory/pg-aiguide", details: true)) {
+			$0.query = "postgres"; $0.searches["postgres"] = Fixtures.registrySearch
+		},
+		State(id: "discover/needs-own-app", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "plugboard/slack")) {
+			$0.query = "slack"
+			$0.searches["slack"] = [Fixtures.decode(DiscoverEntry.self, [
+				"registryName": "plugboard/slack", "suggestedName": "slack", "title": "Slack", "publisher": "slack.com",
+				"official": true, "needsOwnApp": true, "category": "Work", "version": "", "websiteUrl": "https://slack.com",
+				"description": "Search and read messages, and send them.",
+				"install": ["kind": "remote", "url": "https://mcp.slack.com/mcp", "inputs": []]
+			])].compactMap { $0 }
+		},
 		State(id: "discover/add", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "app.linear/linear")),
 		State(id: "discover/add-with-key", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "io.github.github/github-mcp-server")),
-		State(id: "discover/add-failed", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "io.github.github/github-mcp-server", sheetError: "github answered HTTP 401 (not signed in). Check the key.")),
+		State(id: "discover/add-failed", place: Place(page: .discover), window: .sheet, hooks: Hooks(adding: "io.github.github/github-mcp-server", sheetError: "Could not read the MCP Registry at https://registry.modelcontextprotocol.io: no answer in 10 s")),
 
 		// Settings
 		State(id: "settings/general", place: Place(page: .general)),
@@ -284,14 +301,21 @@ extension Gallery {
 		State(id: "add-server/command", place: Place(page: .servers), window: .sheet, hooks: Hooks(addKind: .local)) { $0.sheet = .addServer },
 		State(id: "add-server/json-failed", place: Place(page: .servers), window: .sheet, hooks: Hooks(sheetError: "That isn’t an mcpServers entry: it needs a url or a command.", addKind: .json)) { $0.sheet = .addServer },
 		State(id: "import/list", place: Place(page: .servers), window: .sheet, hooks: Hooks(candidates: candidates([
-			["name": "playwright", "kind": "stdio", "target": "npx -y @playwright/mcp@latest", "sources": ["Claude Code", "Cursor"], "status": "new"],
-			["name": "context7", "kind": "http", "target": "https://mcp.context7.com/mcp", "sources": ["Cursor"], "status": "new", "keys": ["CONTEXT7_API_KEY"]],
-			["name": "linear", "kind": "http", "target": "https://mcp.linear.app/mcp", "sources": ["Codex"], "status": "exists", "existingName": "linear"],
-			["name": "github", "kind": "stdio", "target": "docker run -i --rm ghcr.io/github/github-mcp-server", "sources": ["Claude Desktop"], "status": "conflict"],
+			["name": "playwright", "title": "Playwright", "kind": "stdio", "target": "npx -y @playwright/mcp@latest", "sources": ["Claude Code", "Cursor"], "status": "new"],
+			["name": "context7", "title": "Context7", "kind": "http", "target": "https://mcp.context7.com/mcp", "sources": ["Cursor"], "status": "new", "keys": ["CONTEXT7_API_KEY"]],
+			["name": "linear", "title": "Linear", "kind": "http", "target": "https://mcp.linear.app/mcp", "sources": ["Codex"], "status": "exists", "existingName": "linear"],
+			["name": "github", "title": "GitHub", "kind": "stdio", "target": "docker run -i --rm ghcr.io/github/github-mcp-server", "sources": ["Claude Desktop"], "status": "conflict"],
 		]))) { $0.sheet = .importServers },
+		State(id: "import/rename", place: Place(page: .servers), window: .sheet, hooks: Hooks(candidates: candidates([
+			["name": "github", "title": "GitHub", "kind": "stdio", "target": "docker run -i --rm ghcr.io/github/github-mcp-server", "sources": ["Claude Desktop"], "status": "conflict"],
+		]), renaming: "github")) { $0.sheet = .importServers },
 		State(id: "import/nothing", place: Place(page: .servers), window: .sheet, hooks: Hooks(candidates: candidates([]))) { $0.sheet = .importServers },
 		State(id: "import/looking", place: Place(page: .servers), window: .sheet) { $0.sheet = .importServers },
-		State(id: "import/failed", place: Place(page: .servers), window: .sheet, hooks: Hooks(importError: "Cursor’s settings file isn’t valid JSON: ~/.cursor/mcp.json, line 12.")) { $0.sheet = .importServers },
+		State(id: "import/failed", place: Place(page: .servers), window: .sheet, hooks: Hooks(candidates: Fixtures.decode(ImportList.self, [
+			"warnings": ["Could not read ~/.cursor/mcp.json; skipped"],
+			"candidates": [["name": "playwright", "title": "Playwright", "kind": "stdio", "target": "npx -y @playwright/mcp@latest", "sources": ["Claude Code"], "status": "new"]]
+		]))) { $0.sheet = .importServers },
+		State(id: "import/scan-error", place: Place(page: .servers), window: .sheet, hooks: Hooks(importError: "Plugboard couldn’t read its configuration.")) { $0.sheet = .importServers },
 
 		// The approval panel
 		State(id: "approval/destructive", place: Place(page: .overview), window: .panel) { $0.approvals = [Approval.demo] },

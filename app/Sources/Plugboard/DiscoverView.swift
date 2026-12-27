@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A server in the official MCP Registry (`plug discover --json`).
+/// A server available through Discover (`plug discover --json`).
 struct DiscoverEntry: Decodable, Identifiable, Sendable {
 	var id: String { registryName }
 	let registryName: String
@@ -50,6 +50,17 @@ struct DiscoverEntry: Decodable, Identifiable, Sendable {
 	}
 }
 
+extension DiscoverEntry {
+	/// Some publishers reuse their own name for every stack they publish.
+	var displayTitle: String {
+		guard !official, publisher.lowercased().hasPrefix(title.lowercased() + "."),
+			let slug = registryName.split(separator: "/").last, slug.contains("-") else { return title }
+		return slug.replacingOccurrences(of: "-", with: " ").capitalized
+	}
+
+	var destination: String { install.url ?? install.command?.joined(separator: " ") ?? "" }
+}
+
 struct DiscoverList: Decodable, Sendable {
 	let entries: [DiscoverEntry]
 	let source: String
@@ -72,7 +83,7 @@ struct RegistryList: Sendable {
 	let servers: Set<String>
 }
 
-/// Browse the official MCP Registry: popular services first, search for anything else, add in a click.
+/// Browse servers: popular services first, search for anything else, add in a click.
 /// Lists come from the store's copy, so a return visit or a repeated search shows at once; while a new
 /// search is asked, the last results stay on screen.
 struct DiscoverView: View {
@@ -80,7 +91,13 @@ struct DiscoverView: View {
 	/// The search whose results are on screen.
 	@State private var shown: String?
 	@State private var adding: DiscoverEntry?
+	@State private var details = Gallery.hooks?.details ?? false
+	@State private var category = Gallery.hooks?.category ?? ""
 	@State private var officialOnly = Gallery.hooks?.officialOnly ?? false
+
+	private var manual: some View {
+		Button("Add by URL or Command…") { store.sheet = .addServer }
+	}
 
 	private var query: String { store.discoverQuery.trimmingCharacters(in: .whitespaces) }
 
@@ -88,41 +105,86 @@ struct DiscoverView: View {
 		let failure = store.registry[query] == nil ? store.registryErrors[query] : nil
 		let key = store.registry[query] != nil ? query : shown ?? query
 		let list = failure == nil ? store.registry[key] : nil
+		let entries = list?.entries ?? []
+		let categories = Set(entries.compactMap(\.category)).sorted()
+		let group = key.isEmpty && categories.contains(category) ? category : ""
+		let matches = entries.filter { group.isEmpty || $0.category == group }
+		let visible = matches.filter { !officialOnly || $0.official }
 		ScrollView {
-			VStack(alignment: .leading, spacing: 16) {
+			VStack(spacing: 16) {
 				HStack {
-					VStack(alignment: .leading, spacing: 2) {
-						Text(key.isEmpty ? "Popular servers" : "Results for “\(key)”").font(.title2.weight(.semibold))
-						Text("From the official MCP Registry").font(.callout).foregroundStyle(.secondary)
-					}
+					Text(key.isEmpty ? "Popular servers" : "Results for “\(key)”")
+						.font(.title2.weight(.semibold)).lineLimit(1)
 					if list != nil, store.registryLoading.contains(query) {
-						ProgressView().controlSize(.small).help("Asking the registry…")
+						ProgressView().controlSize(.small).accessibilityLabel("Updating servers")
 					}
 					Spacer()
-					Toggle("Official only", isOn: $officialOnly).toggleStyle(.switch).controlSize(.small)
+					if key.isEmpty && !categories.isEmpty {
+						Picker("Category", selection: $category) {
+							Text("All Categories").tag("")
+							ForEach(categories, id: \.self) { Text($0).tag($0) }
+						}.labelsHidden().fixedSize()
+					}
+					if !entries.isEmpty {
+						Toggle("Official only", isOn: $officialOnly).toggleStyle(.switch).controlSize(.small)
+							.help("Show only services’ own servers checked by Plugboard")
+					}
 				}
 				if let failure {
-					LoadFailure(title: "Couldn’t reach the MCP Registry", detail: failure) { await store.loadRegistry(query, force: true) }
-				} else if let list {
-					if list.entries.isEmpty {
-						ContentUnavailableView.search(text: key)
-					}
-					LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 14)], spacing: 14) {
-						ForEach(list.entries.filter { !officialOnly || $0.official }) { entry in
-							DiscoverCard(entry: entry) { adding = entry }
+					VStack(spacing: 12) {
+						Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.orange)
+						Text("Couldn’t load servers").font(.title3.bold())
+						Text(failure.hasSuffix("no answer in 10 s") ? "The MCP Registry didn’t respond within 10 seconds." : failure)
+							.foregroundStyle(.secondary).textSelection(.enabled)
+						HStack {
+							Button("Try Again") { Task { await store.loadRegistry(query, force: true) } }
+								.buttonStyle(.borderedProminent)
+							manual
+						}
+					}.padding(.top, 76)
+				} else if list == nil {
+					ProgressView(query.isEmpty ? "Loading popular servers…" : "Searching for servers…").padding(.top, 100)
+				} else if visible.isEmpty {
+					VStack(spacing: 12) {
+						Image(systemName: matches.isEmpty ? "magnifyingglass" : "line.3.horizontal.decrease.circle")
+							.font(.largeTitle).foregroundStyle(.secondary)
+						if matches.isEmpty {
+							Text("No servers found").font(.title3.bold())
+							Text("Try a shorter search or add a server you already know.").foregroundStyle(.secondary)
+							manual
+						} else {
+							Text("No official matches").font(.title3.bold())
+							Text("Official only hides \(matches.count) \(matches.count == 1 ? "result" : "results").").foregroundStyle(.secondary)
+							Button("Show All Publishers") { officialOnly = false }.buttonStyle(.borderedProminent)
+						}
+					}.padding(.top, 76)
+				} else {
+					let groups = Dictionary(grouping: visible) { key.isEmpty && group.isEmpty ? $0.category ?? "Other" : "" }
+					let order = visible.map { $0.category ?? "Other" }
+					ForEach(groups.keys.sorted { (order.firstIndex(of: $0) ?? 0) < (order.firstIndex(of: $1) ?? 0) }, id: \.self) { section in
+						if !section.isEmpty {
+							Text(section).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+						}
+						LazyVGrid(columns: [GridItem(.adaptive(minimum: 285), spacing: 14)], spacing: 14) {
+							ForEach(groups[section] ?? []) { entry in
+								DiscoverCard(entry: entry) { inspect in
+									details = inspect
+									adding = entry
+								}
+							}
 						}
 					}
-				} else {
-					ProgressView("Asking the registry…").frame(maxWidth: .infinity).padding(.top, 40)
+					if !key.isEmpty { manual }
 				}
 			}
 			.padding(20)
 		}
+		.id(key)
 		.blurUnderToolbar()
 		// The same flat background as every other page, not the window's.
 		.background(Color(nsColor: .controlBackgroundColor))
 		.navigationTitle("Discover")
-		.searchable(text: Bindable(store).discoverQuery, prompt: "Search the MCP Registry")
+		.searchable(text: Bindable(store).discoverQuery, prompt: "Search servers")
 		.task(id: query) {
 			// A search already asked shows at once; a new one waits for typing to pause.
 			if store.registry[query] != nil {
@@ -134,25 +196,25 @@ struct DiscoverView: View {
 			await store.loadRegistry(query)
 			if !Task.isCancelled, store.registry[query] != nil { shown = query }
 		}
-		.sheet(item: $adding) { entry in DiscoverAddSheet(entry: entry) }
-		.onAppear { if let id = Gallery.hooks?.adding { adding = store.registry[""]?.entries.first { $0.id == id } } }
+		.sheet(item: $adding) { entry in DiscoverAddSheet(entry: entry, inspecting: details) }
+		.onAppear { if let id = Gallery.hooks?.adding { adding = store.registry[query]?.entries.first { $0.id == id } } }
 	}
 }
 
 private struct DiscoverCard: View {
 	@Environment(Store.self) private var store
 	let entry: DiscoverEntry
-	let add: () -> Void
+	let open: (Bool) -> Void
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 10) {
 			HStack(alignment: .top, spacing: 12) {
 				RegistryIcon(entry: entry, size: 44)
 				VStack(alignment: .leading, spacing: 2) {
-					Text(entry.title).font(.headline).lineLimit(1).help(entry.title)
+					Text(entry.displayTitle).font(.headline).lineLimit(1).help(entry.displayTitle)
 					HStack(spacing: 4) {
-						if entry.official { Image(systemName: "checkmark.seal.fill").foregroundStyle(.blue).help("Published by the service from its own domain") }
-						Text(entry.publisher).lineLimit(1)
+						if entry.official { Image(systemName: "checkmark.seal.fill").foregroundStyle(.blue).help("Official server checked by Plugboard") }
+						Text(entry.official ? "Official · \(entry.publisher)" : entry.publisher).lineLimit(1)
 					}
 					.font(.caption)
 					.foregroundStyle(.secondary)
@@ -165,24 +227,30 @@ private struct DiscoverCard: View {
 				.lineLimit(2, reservesSpace: true)
 				.help(shortened(entry.description, to: 1_000))
 			HStack(spacing: 6) {
-				Chip(text: entry.install.kind == "remote" ? "Remote" : (entry.install.registryType ?? "Local"), symbol: entry.install.kind == "remote" ? "globe" : "shippingbox")
-				if entry.install.inputs.contains(where: { $0.required && $0.secret }) { Chip(text: "Needs a key", symbol: "key.fill") }
+				Button("Details…") { open(true) }.buttonStyle(.link).accessibilityLabel("Details for \(entry.displayTitle)")
+				if entry.needsOwnApp == true {
+					Chip(text: "Needs client ID", symbol: "key")
+				} else if entry.install.inputs.contains(where: { $0.required && $0.secret }) {
+					Chip(text: "Needs a key", symbol: "key.fill")
+				} else if entry.install.kind != "remote" {
+					Chip(text: entry.install.registryType ?? "Local", symbol: "terminal")
+				}
 				Spacer()
 				if let added = entry.added, let first = added.first {
 					Menu {
-						Button("Open \(first)") {
+						Button("Open \(store.title(of: first))") {
 							store.navigate(to: .servers(first))
 						}
-						Button("Add Another…", action: add)
+						Button("Add Another…") { open(false) }
 					} label: {
 						Label("Added", systemImage: "checkmark")
 					}
 					.menuStyle(.borderlessButton)
 					.fixedSize()
 				} else {
-					Button("Add", action: add).buttonStyle(.borderedProminent).controlSize(.small)
+					Button("Add…") { open(false) }.controlSize(.small).accessibilityLabel("Add \(entry.displayTitle)")
 				}
-			}
+			}.frame(height: 22)
 		}
 		.padding(14)
 		.background(.background.secondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -222,6 +290,7 @@ private struct DiscoverAddSheet: View {
 	@Environment(Store.self) private var store
 	@Environment(\.dismiss) private var dismiss
 	let entry: DiscoverEntry
+	@State var inspecting: Bool
 	@State private var name = ""
 	@State private var values: [String: String] = [:]
 	@State private var note = ""
@@ -234,50 +303,57 @@ private struct DiscoverAddSheet: View {
 			HStack(spacing: 12) {
 				RegistryIcon(entry: entry, size: 44)
 				VStack(alignment: .leading, spacing: 2) {
-					Text("Add \(entry.title)").font(.title3.weight(.semibold))
-					HStack(spacing: 4) {
-						if entry.official { Image(systemName: "checkmark.seal.fill").foregroundStyle(.blue) }
-						Text("\(entry.publisher) · \(entry.registryName) \(entry.version)")
-					}
-					.font(.caption)
-					.foregroundStyle(.secondary)
+					Text(inspecting ? entry.displayTitle : "Add \(entry.displayTitle)").font(.title3.weight(.semibold)).lineLimit(2)
+					Text(entry.official ? "Official server · \(entry.publisher)" : "Published by \(entry.publisher)")
+						.foregroundStyle(.secondary)
 				}
 			}
-			Form {
-				TextField("Name in Plugboard", text: $name)
-				LabeledContent("Connects to") {
-					Text(entry.install.url ?? entry.install.command?.joined(separator: " ") ?? "").font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
-				}
-				ForEach(entry.install.inputs) { input in
-					Group {
-						if input.secret {
-							SecureField(label(input), text: binding(input), prompt: Text(input.description ?? ""))
-						} else {
-							TextField(label(input), text: binding(input), prompt: Text(input.description ?? input.default ?? ""))
+			ScrollView {
+				VStack(alignment: .leading, spacing: 12) {
+					if inspecting {
+						Text(entry.description).textSelection(.enabled)
+						if !entry.official {
+							Text(entry.ownDomain == true ? "The publisher controls the server’s domain. Plugboard hasn’t verified this server." : "Plugboard hasn’t verified this server.")
+								.foregroundStyle(.secondary)
+						}
+						if let sources = entry.listedBy, !sources.isEmpty {
+							LabeledContent("Listed by", value: sources.joined(separator: ", "))
+						}
+						if !entry.version.isEmpty { LabeledContent("Version", value: entry.version) }
+						ForEach(entry.install.inputs) { input in
+							LabeledContent(input.name, value: input.required ? "Required" : "Optional")
+						}
+						Divider()
+					}
+					LabeledContent(entry.install.url == nil ? "Runs on this Mac" : "Connects to") {
+						Text(verbatim: entry.destination).font(.callout.monospaced()).textSelection(.enabled)
+					}
+					if entry.needsOwnApp == true {
+						Text("Register your own app with \(entry.title). After adding the server, replace CLIENT_ID with your app’s client ID and run this in Terminal.")
+						HStack {
+							Text(authCommand).font(.callout.monospaced()).textSelection(.enabled)
+							Button("Copy", systemImage: "doc.on.doc") { copy(authCommand) }.labelStyle(.iconOnly)
 						}
 					}
-					.help(input.description ?? "")
+					if !inspecting { fields }
 				}
-				Toggle("Read-only", isOn: $readOnly)
-				TextField("Note for agents", text: $note, prompt: Text("Optional"))
+				.frame(maxWidth: .infinity, alignment: .leading).padding(4)
 			}
-			.formStyle(.columns)
-			if entry.install.inputs.contains(where: \.secret) {
-				Text("Keys go to Plugboard’s vault.").font(.caption).foregroundStyle(.secondary)
-			}
-			if let error {
-				Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).textSelection(.enabled)
-			}
+			.scrollBounceBehavior(.basedOnSize)
+			.frame(maxHeight: 286)
+			.fixedSize(horizontal: false, vertical: true)
 			HStack {
-				if let website = entry.websiteUrl.flatMap(URL.init(string:)) {
+				if let website = entry.websiteUrl.flatMap(URL.init(string:)), ["https", "http"].contains(website.scheme) {
 					Link("Website", destination: website).font(.callout)
 				}
 				Spacer()
 				Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-				Button(adding ? "Adding…" : "Add") { Task { await add() } }
+				Button(inspecting ? "Continue…" : adding ? "Adding…" : error == nil ? "Add" : "Try Again") {
+					if inspecting { inspecting = false } else { Task { await add() } }
+				}
 					.keyboardShortcut(.defaultAction)
 					.buttonStyle(.borderedProminent)
-					.disabled(adding || !ready)
+					.disabled(adding || (!inspecting && !ready))
 			}
 		}
 		.padding(20)
@@ -288,7 +364,41 @@ private struct DiscoverAddSheet: View {
 		}
 	}
 
-	private func label(_ input: DiscoverEntry.Input) -> String { input.required ? input.name : "\(input.name) (optional)" }
+	private var authCommand: String {
+		let safe = name.range(of: "^[A-Za-z0-9._-]+$", options: .regularExpression) != nil
+		return "plug auth \(safe ? name : "SERVER_NAME") --client-id CLIENT_ID"
+	}
+
+	@ViewBuilder private var fields: some View {
+		if store.servers.contains(where: { $0.name == entry.suggestedName }) {
+			Text("“\(entry.suggestedName)” is already in use. Choose a different name for this connection.")
+				.font(.callout).foregroundStyle(.secondary)
+		}
+		Form {
+			TextField("Name in Plugboard", text: $name)
+			ForEach(entry.install.inputs) { input in
+				let label = input.required ? input.name : "\(input.name) (optional)"
+				if input.secret {
+					SecureField(label, text: binding(input))
+				} else {
+					TextField(label, text: binding(input))
+				}
+				if entry.id == "io.github.github/github-mcp-server" && input.name == "Authorization" {
+					Text("Use Bearer YOUR_TOKEN with your GitHub token. Leave blank to connect without a token.").font(.callout).foregroundStyle(.secondary)
+				} else if let hint = input.description {
+					Text(hint).font(.callout).foregroundStyle(.secondary)
+				}
+			}
+			Toggle("Read-only", isOn: $readOnly).help("Agents can only use tools the server marks read-only")
+			TextField("Note for agents", text: $note, prompt: Text("Optional"))
+		}.formStyle(.columns)
+		if entry.install.inputs.contains(where: \.secret) {
+			Text("Keys go to Plugboard’s vault.").font(.caption).foregroundStyle(.secondary)
+		}
+		if let error {
+			Label(error.hasSuffix("no answer in 10 s") ? "The MCP Registry timed out. Try adding again." : error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).textSelection(.enabled)
+		}
+	}
 
 	private func binding(_ input: DiscoverEntry.Input) -> Binding<String> {
 		Binding(get: { values[input.id] ?? "" }, set: { values[input.id] = $0 })
@@ -314,6 +424,7 @@ private struct DiscoverAddSheet: View {
 			guard let value = values[input.id], !value.isEmpty else { continue }
 			arguments += [input.kind == "header" ? "--header" : "--env", "\(input.name)=\(value)"]
 		}
+		if entry.needsOwnApp == true { arguments.append("--no-connect") }
 		if readOnly { arguments.append("--read-only") }
 		if !note.isEmpty { arguments += ["--note", note] }
 		let result = await runPlug(arguments)
@@ -326,6 +437,6 @@ private struct DiscoverAddSheet: View {
 		// Open the new server's page: its safety review is the first thing to see.
 		store.navigate(to: .servers(name))
 		// A remote that wants OAuth shows up as needing sign-in: start it now.
-		if let added = store.servers.first(where: { $0.name == name }), added.canSignIn { await store.signIn(name) }
+		if entry.needsOwnApp != true, let added = store.servers.first(where: { $0.name == name }), added.canSignIn { await store.signIn(name) }
 	}
 }

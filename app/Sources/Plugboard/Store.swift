@@ -736,8 +736,8 @@ final class Store {
 	}
 
 	/// `plug add …`; returns the CLI's message when it failed.
-	func addServer(_ arguments: [String]) async -> String? {
-		let result = await runPlug(["add"] + arguments)
+	func addServer(_ arguments: [String], input: String? = nil) async -> String? {
+		let result = await runPlug(["add"] + arguments, input: input)
 		await update()
 		return result.ok ? nil : result.message
 	}

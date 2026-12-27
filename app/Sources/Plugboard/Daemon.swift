@@ -401,6 +401,8 @@ struct AgentList: Decodable, Sendable {
 struct ImportCandidate: Decodable, Identifiable, Sendable {
 	var id: String { name }
 	let name: String
+	/// The name as people write it; older plug commands send none.
+	let title: String?
 	let kind: String
 	let target: String
 	let sources: [String]
