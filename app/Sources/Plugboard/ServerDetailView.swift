@@ -26,7 +26,7 @@ struct ServerDetailView: View {
 				ContentUnavailableView("No server named \(name)", systemImage: "questionmark.circle")
 			}
 		}
-		.navigationTitle(name)
+		.navigationTitle(server?.displayName ?? name)
 		// Before the first frame, so the field doesn't fill in while the page comes in.
 		.onAppear {
 			note = server?.note ?? ""
@@ -79,7 +79,7 @@ struct ServerDetailView: View {
 				if server.kind == "http" {
 					LabeledContent("Accounts") {
 						Button("Add Another…") { addingAccount = true }
-							.help("Connect a second \(name) account, workspace, or project as its own server.")
+							.help("Connect a second \(server.displayName) account, workspace, or project as its own server.")
 					}
 				}
 			}
@@ -114,7 +114,7 @@ struct ServerDetailView: View {
 					ForEach(skills) { skill in SkillRow(skill: skill) }
 				} header: {
 					Text("Skills")
-						.help("Instructions for a task, with files, that \(name) publishes. Agents find them with search and load them when they need one; Plugboard checks each file against the server’s list and tells agents where it came from.")
+						.help("Instructions for a task, with files, that \(server.displayName) publishes. Agents find them with search and load them when they need one; Plugboard checks each file against the server’s list and tells agents where it came from.")
 				}
 			}
 
@@ -131,7 +131,7 @@ struct ServerDetailView: View {
 					}
 				} header: {
 					Text("Events")
-						.help("Things \(name) can tell Plugboard about as they happen. Turn one on and Plugboard checks for new ones in the background, keeps them for agents, and shows each as a notification.")
+						.help("Things \(server.displayName) can tell Plugboard about as they happen. Turn one on and Plugboard checks for new ones in the background, keeps them for agents, and shows each as a notification.")
 				}
 			}
 
@@ -182,7 +182,7 @@ struct ServerDetailView: View {
 			Section {
 				HStack {
 					Spacer()
-					Button("Remove \(name)…", role: .destructive) { confirmingRemove = true }
+					Button("Remove \(server.displayName)…", role: .destructive) { confirmingRemove = true }
 				}
 			}
 		}
@@ -194,7 +194,7 @@ struct ServerDetailView: View {
 			AddServerSheet(prefillURL: server.url, prefillName: nextName(), notePrompt: "Which account is this? e.g. Personal workspace")
 		}
 		.sheet(isPresented: $askingSecret) { SecretSheet(server: server) }
-		.confirmationDialog("Remove \(name)?", isPresented: $confirmingRemove) {
+		.confirmationDialog("Remove \(server.displayName)?", isPresented: $confirmingRemove) {
 			Button("Remove", role: .destructive) {
 				Task { await store.removeServer(name) }
 			}
@@ -209,7 +209,7 @@ struct ServerDetailView: View {
 			ServerIcon(name: server.name, kind: server.kind, size: 56)
 			VStack(alignment: .leading, spacing: 4) {
 				HStack(spacing: 6) {
-					Text(server.name).font(.title2.weight(.semibold)).lineLimit(2)
+					Text(server.displayName).font(.title2.weight(.semibold)).lineLimit(2)
 					if server.readOnly {
 						Image(systemName: "lock.fill").foregroundStyle(.secondary).help("Read-only")
 					}

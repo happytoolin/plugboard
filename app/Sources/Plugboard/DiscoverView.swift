@@ -18,10 +18,17 @@ struct DiscoverEntry: Decodable, Identifiable, Sendable {
 	let category: String?
 	/// The company lets in only apps it knows: signing in needs a client id the person makes there.
 	let needsOwnApp: Bool?
+	/// Whose directory lists it (Claude, ChatGPT, integrations.sh): a person checked it there.
+	let listedBy: [String]?
+	/// The page its icon comes from when it has none of its own.
+	let iconSite: String?
 	let publisher: String
 	let icon: String?
 	let install: Install
 	let added: [String]?
+
+	/// Where its icon is kept in the store: its own icon's address, or the page to take one from.
+	var iconKey: String { icon.flatMap { $0.hasPrefix("https") ? $0 : nil } ?? iconSite ?? websiteUrl ?? install.url ?? "" }
 
 	struct Install: Decodable, Sendable {
 		let kind: String
@@ -189,7 +196,7 @@ private struct RegistryIcon: View {
 	let entry: DiscoverEntry
 	let size: CGFloat
 
-	private var key: String { entry.icon.flatMap { $0.hasPrefix("https") ? $0 : nil } ?? entry.websiteUrl ?? entry.install.url ?? "" }
+	private var key: String { entry.iconKey }
 
 	var body: some View {
 		if let image = store.siteIcons[key] {
@@ -199,7 +206,7 @@ private struct RegistryIcon: View {
 		} else {
 			ServerIcon(name: entry.title, kind: entry.install.kind == "remote" ? "http" : "stdio", size: size)
 				.task(id: key) {
-					await store.loadSiteIcon(icon: entry.icon.flatMap { $0.hasPrefix("https") ? $0 : nil }, site: entry.websiteUrl ?? entry.install.url)
+					await store.loadSiteIcon(icon: entry.icon.flatMap { $0.hasPrefix("https") ? $0 : nil }, site: entry.iconSite ?? entry.websiteUrl ?? entry.install.url)
 				}
 		}
 	}

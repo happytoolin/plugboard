@@ -6,6 +6,13 @@ enum Readable {
 	/// Short words that read as capitals.
 	private static let acronyms: Set<String> = ["id", "ids", "url", "urls", "uri", "sql", "api", "http", "https", "json", "uuid", "ip", "dns", "ui", "ai", "llm", "pr", "ssh", "html", "csv", "utc", "mcp", "rum", "apm", "oauth", "jwt", "s3", "aws", "gcp", "db"]
 
+	/// Companies and formats spelled their own way, where they are words of a tool's name: "Search Datadog logs".
+	private static let brands: [String: String] = Dictionary(uniqueKeysWithValues: [
+		"Airtable", "Amplitude", "Asana", "Atlassian", "Azure", "BigQuery", "ClickHouse", "ClickUp", "Cloudflare", "Confluence", "Datadog", "DynamoDB", "Figma", "GitHub", "GitLab", "Gmail", "Google", "Grafana",
+		"GraphQL", "HubSpot", "Intercom", "Jira", "Kubernetes", "Laminar", "LaunchDarkly", "Mixpanel", "MongoDB", "MySQL", "Notion", "OpenAI", "PagerDuty", "PayPal", "Postgres", "PostgreSQL", "PostHog", "Prisma",
+		"Redis", "Salesforce", "Sentry", "Shopify", "Slack", "Snowflake", "SQLite", "Stripe", "Supabase", "Vercel", "YouTube", "Zendesk",
+	].map { ($0.lowercased(), $0) })
+
 	/// A tool's name as words: the part after `server__`, split at underscores, dashes, dots and
 	/// lowerUpper joins. A name with no such breaks (`exec`) only gets its first letter raised.
 	static func tool(_ id: String) -> String {
@@ -43,6 +50,7 @@ enum Readable {
 		return words.enumerated().map { index, word in
 			let lower = word.lowercased()
 			if acronyms.contains(lower) { return lower == "ids" ? "IDs" : lower == "urls" ? "URLs" : lower.uppercased() }
+			if let brand = brands[lower] { return brand }
 			// A word already in capitals (SQL, ARN) keeps them.
 			if word.count > 1, word == word.uppercased(), word.contains(where: \.isLetter) { return word }
 			return index == 0 ? lower.prefix(1).uppercased() + lower.dropFirst() : lower

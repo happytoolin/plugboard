@@ -103,9 +103,12 @@ extension Fixtures {
 		return load
 	}
 
+	/// What the daemon calls them (`displayName` in daemon/src/brand/names.ts).
+	private static let titles = ["github": "GitHub", "datadog": "Datadog", "clickhouse": "ClickHouse", "linear": "Linear", "supabase": "Supabase", "sentry": "Sentry", "posthog": "PostHog", "notion": "Notion", "stripe": "Stripe", "postgres": "Postgres", "figma": "Figma", "render": "Render"]
+
 	static func server(_ name: String, _ url: String, tools: Int, readOnly: Bool = false, status: String = "connected", message: String? = nil) -> [String: Any] {
 		[
-			"name": name, "kind": "http", "enabled": true, "readOnly": readOnly, "tools": tools, "status": status,
+			"name": name, "title": titles[name] ?? name, "kind": "http", "enabled": true, "readOnly": readOnly, "tools": tools, "status": status,
 			"usable": status == "connected", "message": message ?? NSNull(), "url": url, "disabledTools": [],
 		]
 	}

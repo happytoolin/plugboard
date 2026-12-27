@@ -141,11 +141,11 @@ struct MenuBarMenu: View {
 		ForEach(store.enabledServers) { server in
 			if server.canSignIn {
 				Button { Task { await store.signIn(server.name) } } label: {
-					Label { Text("\(server.name) — Sign In…") } icon: { Image(nsImage: menuIcon(server)) }
+					Label { Text("\(server.displayName) — Sign In…") } icon: { Image(nsImage: menuIcon(server)) }
 				}
 			} else {
 				Button { show(.servers, highlight: server.name) } label: {
-					Label { Text("\(server.name) — \(server.tools.map { plural($0, "tool") } ?? server.statusText)") } icon: { Image(nsImage: menuIcon(server)) }
+					Label { Text("\(server.displayName) — \(server.tools.map { plural($0, "tool") } ?? server.statusText)") } icon: { Image(nsImage: menuIcon(server)) }
 				}
 			}
 		}

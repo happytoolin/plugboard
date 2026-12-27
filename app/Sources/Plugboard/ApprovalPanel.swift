@@ -108,7 +108,7 @@ private struct ApprovalCard: View {
 						.lineLimit(3)
 						.fixedSize(horizontal: false, vertical: true)
 					HStack(spacing: 6) {
-						Text(isPlugboard ? "in Plugboard’s settings" : "on \(approval.server)").foregroundStyle(.secondary)
+						Text(isPlugboard ? "in Plugboard’s settings" : "on \(store.title(of: approval.server))").foregroundStyle(.secondary)
 						if approval.destructive {
 							Label("Changes data", systemImage: "exclamationmark.triangle.fill")
 								.labelStyle(.titleAndIcon)
@@ -190,7 +190,7 @@ private struct QuestionCard: View {
 			HStack(alignment: .top, spacing: 12) {
 				ServerIcon(name: question.server, kind: kind, size: 40)
 				VStack(alignment: .leading, spacing: 3) {
-					Text(question.mode == .url ? "\(question.server) asks you to open a page" : "\(question.server) asks for some details")
+					Text(question.mode == .url ? "\(store.title(of: question.server)) asks you to open a page" : "\(store.title(of: question.server)) asks for some details")
 						.font(.headline)
 						.lineLimit(3)
 						.fixedSize(horizontal: false, vertical: true)
@@ -435,7 +435,7 @@ private func countdown(to expires: Date, at now: Date) -> String {
 			for approval in approvals {
 				let content = UNMutableNotificationContent()
 				content.title = "\(approval.client) wants to run \(approval.title ?? approval.tool)"
-				content.subtitle = approval.server
+				content.subtitle = Store.shared.title(of: approval.server)
 				content.body = shortened(approval.why, to: 500)
 				content.categoryIdentifier = category
 				content.userInfo = ["id": approval.id]
@@ -452,7 +452,7 @@ private func countdown(to expires: Date, at now: Date) -> String {
 			guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
 			for question in questions {
 				let content = UNMutableNotificationContent()
-				content.title = question.mode == .url ? "\(question.server) asks you to open \(question.host ?? "a page")" : "\(question.server) asks for some details"
+				content.title = question.mode == .url ? "\(Store.shared.title(of: question.server)) asks you to open \(question.host ?? "a page")" : "\(Store.shared.title(of: question.server)) asks for some details"
 				if let client = question.client { content.subtitle = "While \(client) works" }
 				content.body = shortened(question.message, to: 500)
 				content.userInfo = ["id": question.id]
@@ -473,7 +473,7 @@ private func countdown(to expires: Date, at now: Date) -> String {
 			for rule in rules {
 				let content = UNMutableNotificationContent()
 				content.title = "Plugboard now allows \(rule.toolId)"
-				content.subtitle = rule.server
+				content.subtitle = Store.shared.title(of: rule.server)
 				content.body = "You approved it again and again, so it runs without asking. Undo to be asked again."
 				content.categoryIdentifier = learnedCategory
 				content.userInfo = ["learned": rule.toolId]

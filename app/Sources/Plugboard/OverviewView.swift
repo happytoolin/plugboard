@@ -128,7 +128,7 @@ private struct MostUsed: View {
 				} label: {
 					HStack(spacing: 6) {
 						if let server = store.server(named: entry.name) { ServerIcon(name: server.name, kind: server.kind, size: 16) }
-						Text(entry.name)
+						Text(store.title(of: entry.name))
 						Text(entry.calls.formatted()).monospacedDigit().foregroundStyle(.secondary)
 						if entry.failed > 0 { Text("\(entry.failed) failed").foregroundStyle(.orange) }
 					}
@@ -140,7 +140,7 @@ private struct MostUsed: View {
 					.fixedSize()
 				}
 				.buttonStyle(.plain)
-				.help("\(entry.name): \(plural(entry.calls, "call")) in the last 24 hours. Click to see its runs.")
+				.help("\(store.title(of: entry.name)): \(plural(entry.calls, "call")) in the last 24 hours. Click to see its runs.")
 			}
 		}
 		.frame(maxWidth: .infinity, alignment: .leading)
@@ -187,7 +187,7 @@ struct WorthALook: Identifiable {
 			said[server] = ((said[server]?.count ?? 0) + 1, said[server]?.text ?? text)
 		}
 		for (server, found) in said.sorted(by: { $0.value.count > $1.value.count }) {
-			items.append(WorthALook(id: "said-\(server)", symbol: "quote.bubble", tint: .orange, server: server, title: "\(server) replies report errors · \(plural(found.count, "run"))", detail: shortened(found.text, to: 300), filter: ActivityFilter(server: server)))
+			items.append(WorthALook(id: "said-\(server)", symbol: "quote.bubble", tint: .orange, server: server, title: "\(store.title(of: server)) replies report errors · \(plural(found.count, "run"))", detail: shortened(found.text, to: 300), filter: ActivityFilter(server: server)))
 		}
 		guard let insights = store.insights else { return Array(items.prefix(3)) }
 		for failing in insights.failing where failing.failed >= 3 && Double(failing.failed) / Double(max(failing.calls, 1)) >= 0.03 {
@@ -324,7 +324,7 @@ private struct NeedsYou: View {
 			} label: {
 				HStack(spacing: 12) {
 					ServerIcon(name: server.name, kind: server.kind, size: 22)
-					Text(server.name).lineLimit(1)
+					Text(server.displayName).lineLimit(1)
 					Spacer(minLength: 4)
 					Text(server.statusText).font(.callout).foregroundStyle(server.color).lineLimit(1)
 					Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
@@ -332,7 +332,7 @@ private struct NeedsYou: View {
 				.contentShape(Rectangle())
 			}
 			.buttonStyle(.plain)
-			.help("Open \(server.name)")
+			.help("Open \(server.displayName)")
 			.pageRow(7)
 		}
 		if servers.count > Self.shownServers {

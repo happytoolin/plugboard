@@ -104,6 +104,8 @@ final class Store {
 
 	/// A server by name, without scanning the list (trace rows ask once each).
 	func server(named name: String) -> Server? { serversByName[name] }
+	/// A server's name for showing, from its id: "ClickHouse Cloud" for clickhouse-cloud. Plugboard's own tools are Plugboard's.
+	func title(of name: String) -> String { serversByName[name]?.displayName ?? (name == "plugboard" ? "Plugboard" : name) }
 
 	/// Load what search looks through, when a search starts (again after 30 seconds).
 	func loadSearch() async {
@@ -618,11 +620,11 @@ final class Store {
 	}
 
 	func setEnabled(_ server: String, _ on: Bool) async {
-		await change([on ? "enable" : "disable", server], tools: server, failure: on ? "Couldn’t turn on \(server)" : "Couldn’t turn off \(server)")
+		await change([on ? "enable" : "disable", server], tools: server, failure: on ? "Couldn’t turn on \(title(of: server))" : "Couldn’t turn off \(title(of: server))")
 	}
 
 	func setReadOnly(_ server: String, _ on: Bool) async {
-		await change(["edit", server, on ? "--read-only" : "--writable"], tools: server, failure: on ? "Couldn’t make \(server) read-only" : "Couldn’t make \(server) writable")
+		await change(["edit", server, on ? "--read-only" : "--writable"], tools: server, failure: on ? "Couldn’t make \(title(of: server)) read-only" : "Couldn’t make \(title(of: server)) writable")
 	}
 
 	func setNote(_ server: String, _ note: String) async {
@@ -709,7 +711,7 @@ final class Store {
 			}
 		} catch is CancellationError {
 		} catch {
-			report("Couldn’t sign in to \(server)", describe(error)) { await self.signIn(server) }
+			report("Couldn’t sign in to \(title(of: server))", describe(error)) { await self.signIn(server) }
 		}
 		iconsAsked.remove(server)
 		await update()
@@ -732,7 +734,7 @@ final class Store {
 
 	func removeServer(_ name: String) async {
 		let result = await runPlug(["rm", name])
-		if !result.ok { report("Couldn’t remove \(name)", result.message) { await self.removeServer(name) } }
+		if !result.ok { report("Couldn’t remove \(title(of: name))", result.message) { await self.removeServer(name) } }
 		await update()
 	}
 
@@ -1016,7 +1018,7 @@ final class Store {
 			let body = QuestionAnswer(action: action, content: action == "accept" && question.mode == .form ? content : nil)
 			let _: Answered = try await client.post("api/questions/\(DaemonClient.part(question.id))", json: body)
 		} catch {
-			answerFailed(error, "Couldn’t answer \(question.server)’s question")
+			answerFailed(error, "Couldn’t answer \(title(of: question.server))’s question")
 		}
 	}
 
@@ -1106,6 +1108,12 @@ final class Store {
 		catalog = state.tools.flatMap { server, tools in tools.map { CatalogEntry(id: $0.id, server: server, name: $0.name, title: $0.title, summary: $0.description) } }
 		show(place)
 		sheet = state.sheet
+		// Discover's logos, from a folder outside the repository when there is one (scripts/gallery.sh): `<name>.img`.
+		guard let dir = ProcessInfo.processInfo.environment["PLUGBOARD_GALLERY_ICONS"] else { return }
+		for entry in registry.values.flatMap(\.entries) where siteIcons[entry.iconKey] == nil {
+			guard let data = try? Data(contentsOf: URL(filePath: dir).appending(path: "\(entry.suggestedName).img")) else { continue }
+			Task { if let image = await Self.icon(from: data) { siteIcons[entry.iconKey] = image } }
+		}
 	}
 }
 

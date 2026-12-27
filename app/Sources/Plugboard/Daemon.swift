@@ -70,7 +70,10 @@ struct LockState: Decodable, Sendable {
 
 struct Server: Decodable, Identifiable, Hashable, Sendable {
 	var id: String { name }
+	/// Its id: what commands, links, and tool ids use.
 	let name: String
+	/// The name as people write it (ClickHouse Cloud, AWS), for showing. Older daemons send none.
+	let title: String?
 	let kind: String
 	let enabled: Bool
 	let readOnly: Bool
@@ -94,6 +97,7 @@ struct Server: Decodable, Identifiable, Hashable, Sendable {
 	}
 
 	/// Needs something from the user before it can be used.
+	var displayName: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? name }
 	var needsUser: Bool { enabled && usable == false }
 	var canSignIn: Bool { status == "needs-auth" || status == "auth-expired" }
 	/// Tool ids use the server name with "-" as "_" (chrome-devtools → chrome_devtools__…).

@@ -22,6 +22,7 @@ extension Fixtures {
   "ownDomain": false,
   "publisher": "github",
   "category": "Code",
+  "iconSite": "https://github.com/github",
   "install": {
    "kind": "remote",
    "url": "https://api.githubcopilot.com/mcp/",
@@ -48,6 +49,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "linear.app",
   "category": "Work",
+  "iconSite": "https://linear.app",
   "install": {
    "kind": "remote",
    "url": "https://mcp.linear.app/mcp",
@@ -68,6 +70,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "notion.com",
   "category": "Work",
+  "iconSite": "https://mcp.notion.com/mcp",
   "install": {
    "kind": "remote",
    "url": "https://mcp.notion.com/mcp",
@@ -89,6 +92,7 @@ extension Fixtures {
   "ownDomain": false,
   "publisher": "getsentry",
   "category": "Monitoring",
+  "iconSite": "https://mcp.sentry.dev",
   "install": {
    "kind": "remote",
    "url": "https://mcp.sentry.dev/mcp",
@@ -110,6 +114,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "supabase.com",
   "category": "Data",
+  "iconSite": "https://supabase.com/mcp",
   "install": {
    "kind": "remote",
    "url": "https://mcp.supabase.com/mcp",
@@ -131,6 +136,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "atlassian.com",
   "category": "Work",
+  "iconSite": "https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/",
   "install": {
    "kind": "remote",
    "url": "https://mcp.atlassian.com/v2/mcp",
@@ -148,6 +154,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "figma.com",
   "category": "Design",
+  "iconSite": "https://mcp.figma.com/mcp",
   "install": {
    "kind": "remote",
    "url": "https://mcp.figma.com/mcp",
@@ -165,6 +172,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "stripe.com",
   "category": "Money",
+  "iconSite": "https://mcp.stripe.com",
   "install": {
    "kind": "remote",
    "url": "https://mcp.stripe.com",
@@ -182,6 +190,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "cloudflare.com",
   "category": "Deploy",
+  "iconSite": "https://docs.mcp.cloudflare.com/mcp",
   "install": {
    "kind": "remote",
    "url": "https://docs.mcp.cloudflare.com/mcp",
@@ -199,6 +208,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "vercel.com",
   "category": "Deploy",
+  "iconSite": "https://mcp.vercel.com",
   "install": {
    "kind": "remote",
    "url": "https://mcp.vercel.com",
@@ -212,6 +222,7 @@ extension Fixtures {
   "title": "Datadog",
   "description": "Logs, metrics, traces, monitors, and incidents. This is the US1 site’s address; other sites have their own.",
   "websiteUrl": "https://www.datadoghq.com",
+  "iconSite": "https://www.datadoghq.com",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -235,6 +246,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "neon.com",
   "category": "Data",
+  "iconSite": "https://neon.com/docs/ai/neon-mcp-server",
   "install": {
    "kind": "remote",
    "url": "https://mcp.neon.tech/mcp",
@@ -264,6 +276,7 @@ extension Fixtures {
   "title": "ClickHouse Cloud",
   "description": "Services, databases, and read-only queries in ClickHouse Cloud.",
   "websiteUrl": "https://clickhouse.com",
+  "iconSite": "https://clickhouse.com",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -287,6 +300,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "posthog.com",
   "category": "Monitoring",
+  "iconSite": "https://posthog.com/docs/model-context-protocol",
   "install": {
    "kind": "remote",
    "url": "https://mcp.posthog.com/mcp",
@@ -305,6 +319,7 @@ extension Fixtures {
   "ownDomain": false,
   "publisher": "upstash",
   "category": "Web and docs",
+  "iconSite": "https://context7.com",
   "install": {
    "kind": "remote",
    "url": "https://mcp.context7.com/mcp",
@@ -330,6 +345,7 @@ extension Fixtures {
   "ownDomain": false,
   "publisher": "ChromeDevTools",
   "category": "Web and docs",
+  "iconSite": "https://github.com/ChromeDevTools",
   "install": {
    "kind": "package",
    "registryType": "npm",
@@ -351,6 +367,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "railway.com",
   "category": "Deploy",
+  "iconSite": "https://mcp.railway.com/",
   "install": {
    "kind": "remote",
    "url": "https://mcp.railway.com/",
@@ -364,6 +381,7 @@ extension Fixtures {
   "title": "Render",
   "description": "Services, databases, deploys, logs, and metrics.",
   "websiteUrl": "https://render.com",
+  "iconSite": "https://render.com",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -390,6 +408,7 @@ extension Fixtures {
   "title": "Netlify",
   "description": "Sites, deploys, and their settings.",
   "websiteUrl": "https://www.netlify.com",
+  "iconSite": "https://www.netlify.com",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -412,6 +431,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "gitlab.com",
   "category": "Code",
+  "iconSite": "https://gitlab.com/api/v4/mcp",
   "install": {
    "kind": "remote",
    "url": "https://gitlab.com/api/v4/mcp",
@@ -429,6 +449,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "circleci.com",
   "category": "Code",
+  "iconSite": "https://mcp.circleci.com/v1/mcp",
   "install": {
    "kind": "remote",
    "url": "https://mcp.circleci.com/v1/mcp",
@@ -454,6 +475,7 @@ extension Fixtures {
   "ownDomain": false,
   "publisher": "buildkite",
   "category": "Code",
+  "iconSite": "https://github.com/buildkite",
   "install": {
    "kind": "remote",
    "url": "https://mcp.buildkite.com/mcp",
@@ -467,6 +489,7 @@ extension Fixtures {
   "title": "Semgrep",
   "description": "Scan code for security problems, and read what was found.",
   "websiteUrl": "https://semgrep.dev",
+  "iconSite": "https://semgrep.dev",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -490,6 +513,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "postman.com",
   "category": "Code",
+  "iconSite": "https://www.postman.com/product/mcp-server/",
   "install": {
    "kind": "remote",
    "url": "https://mcp.postman.com/mcp",
@@ -516,6 +540,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "planetscale.com",
   "category": "Data",
+  "iconSite": "https://planetscale.com/docs/mcp-server",
   "install": {
    "kind": "remote",
    "url": "https://mcp.pscale.dev/mcp",
@@ -534,6 +559,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "prisma.io",
   "category": "Data",
+  "iconSite": "https://www.prisma.io/docs/ai/tools/mcp-server",
   "install": {
    "kind": "remote",
    "url": "https://mcp.prisma.io/mcp",
@@ -559,6 +585,7 @@ extension Fixtures {
   "ownDomain": false,
   "publisher": "mongodb-js",
   "category": "Data",
+  "iconSite": "https://github.com/mongodb-js",
   "install": {
    "kind": "package",
    "registryType": "npm",
@@ -973,6 +1000,7 @@ extension Fixtures {
   "ownDomain": false,
   "publisher": "redis",
   "category": "Data",
+  "iconSite": "https://github.com/redis",
   "install": {
    "kind": "package",
    "registryType": "pypi",
@@ -993,6 +1021,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "airtable.com",
   "category": "Data",
+  "iconSite": "https://mcp.airtable.com/mcp",
   "install": {
    "kind": "remote",
    "url": "https://mcp.airtable.com/mcp",
@@ -1011,6 +1040,7 @@ extension Fixtures {
   "ownDomain": false,
   "publisher": "grafana",
   "category": "Monitoring",
+  "iconSite": "https://grafana.com/docs/grafana/latest/developer-resources/mcp/",
   "install": {
    "kind": "remote",
    "url": "https://mcp.grafana.com/mcp",
@@ -1037,6 +1067,7 @@ extension Fixtures {
   "ownDomain": false,
   "publisher": "PagerDuty",
   "category": "Monitoring",
+  "iconSite": "https://docs.pagerduty.com/ai-automation/advance/pagerduty-mcp-server",
   "install": {
    "kind": "remote",
    "url": "https://mcp.pagerduty.com/mcp",
@@ -1055,6 +1086,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "honeycomb.io",
   "category": "Monitoring",
+  "iconSite": "https://docs.honeycomb.io/integrations/mcp",
   "install": {
    "kind": "remote",
    "url": "https://mcp.honeycomb.io/mcp",
@@ -1072,6 +1104,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "newrelic.com",
   "category": "Monitoring",
+  "iconSite": "https://mcp.newrelic.com/mcp",
   "install": {
    "kind": "remote",
    "url": "https://mcp.newrelic.com/mcp",
@@ -1097,6 +1130,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "amplitude.com",
   "category": "Monitoring",
+  "iconSite": "https://mcp.amplitude.com/mcp",
   "install": {
    "kind": "remote",
    "url": "https://mcp.amplitude.com/mcp",
@@ -1110,6 +1144,7 @@ extension Fixtures {
   "title": "ClickUp",
   "description": "Tasks, lists, docs, and time tracking.",
   "websiteUrl": "https://clickup.com",
+  "iconSite": "https://clickup.com",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -1132,6 +1167,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "monday.com",
   "category": "Work",
+  "iconSite": "https://mcp.monday.com/mcp",
   "install": {
    "kind": "remote",
    "url": "https://mcp.monday.com/mcp",
@@ -1158,6 +1194,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "todoist.net",
   "category": "Work",
+  "iconSite": "https://www.todoist.com/help/todoist/todoist-and-ai/connect-todoist-to-an-ai-assistant-xMSzFfHng",
   "install": {
    "kind": "remote",
    "url": "https://ai.todoist.net/mcp",
@@ -1171,6 +1208,7 @@ extension Fixtures {
   "title": "Granola",
   "description": "Search and read your meeting notes.",
   "websiteUrl": "https://www.granola.ai",
+  "iconSite": "https://www.granola.ai",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -1189,6 +1227,7 @@ extension Fixtures {
   "title": "Calendly",
   "description": "Event types, availability, and scheduled meetings.",
   "websiteUrl": "https://calendly.com",
+  "iconSite": "https://calendly.com",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -1212,6 +1251,7 @@ extension Fixtures {
   "ownDomain": false,
   "publisher": "zapier.com",
   "category": "Work",
+  "iconSite": "https://docs.zapier.com/mcp/home",
   "install": {
    "kind": "remote",
    "url": "https://mcp.zapier.com/api/v1/connect",
@@ -1229,6 +1269,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "canva.com",
   "category": "Design",
+  "iconSite": "https://mcp.canva.com/mcp",
   "install": {
    "kind": "remote",
    "url": "https://mcp.canva.com/mcp",
@@ -1246,6 +1287,7 @@ extension Fixtures {
   "ownDomain": false,
   "publisher": "miroapp",
   "category": "Design",
+  "iconSite": "https://github.com/miroapp",
   "install": {
    "kind": "remote",
    "url": "https://mcp.miro.com/",
@@ -1263,6 +1305,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "webflow.com",
   "category": "Design",
+  "iconSite": "https://mcp.webflow.com/mcp",
   "install": {
    "kind": "remote",
    "url": "https://mcp.webflow.com/mcp",
@@ -1276,6 +1319,7 @@ extension Fixtures {
   "title": "Framer",
   "description": "Read and change your Framer projects.",
   "websiteUrl": "https://www.framer.com",
+  "iconSite": "https://www.framer.com",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -1294,6 +1338,7 @@ extension Fixtures {
   "title": "Gamma",
   "description": "Make presentations, documents, and web pages.",
   "websiteUrl": "https://gamma.app",
+  "iconSite": "https://gamma.app",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -1317,6 +1362,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "sanity.io",
   "category": "Web and docs",
+  "iconSite": "https://www.sanity.io/docs/ai/mcp-server",
   "install": {
    "kind": "remote",
    "url": "https://mcp.sanity.io",
@@ -1335,6 +1381,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "exa.ai",
   "category": "Web and docs",
+  "iconSite": "https://exa.ai",
   "install": {
    "kind": "remote",
    "url": "https://mcp.exa.ai/mcp",
@@ -1352,6 +1399,7 @@ extension Fixtures {
   "ownDomain": false,
   "publisher": "firecrawl",
   "category": "Web and docs",
+  "iconSite": "https://github.com/firecrawl",
   "install": {
    "kind": "remote",
    "url": "https://mcp.firecrawl.dev/v2/mcp",
@@ -1377,6 +1425,7 @@ extension Fixtures {
   "ownDomain": false,
   "publisher": "brave",
   "category": "Web and docs",
+  "iconSite": "https://github.com/brave",
   "install": {
    "kind": "package",
    "registryType": "npm",
@@ -1406,6 +1455,7 @@ extension Fixtures {
   "ownDomain": false,
   "publisher": "tavily-ai",
   "category": "Web and docs",
+  "iconSite": "https://github.com/tavily-ai",
   "install": {
    "kind": "package",
    "registryType": "npm",
@@ -1442,6 +1492,7 @@ extension Fixtures {
   "ownDomain": false,
   "publisher": "browserbase",
   "category": "Web and docs",
+  "iconSite": "https://github.com/browserbase",
   "install": {
    "kind": "package",
    "registryType": "npm",
@@ -1486,6 +1537,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "apify.com",
   "category": "Web and docs",
+  "iconSite": "https://mcp.apify.com",
   "install": {
    "kind": "remote",
    "url": "https://mcp.apify.com/",
@@ -1507,6 +1559,7 @@ extension Fixtures {
   "title": "DeepWiki",
   "description": "Ask about any public GitHub repository. No account needed.",
   "websiteUrl": "https://deepwiki.com",
+  "iconSite": "https://deepwiki.com",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -1525,6 +1578,7 @@ extension Fixtures {
   "title": "Microsoft Learn",
   "description": "Search Microsoft’s and Azure’s documentation. No account needed.",
   "websiteUrl": "https://learn.microsoft.com",
+  "iconSite": "https://learn.microsoft.com",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -1543,6 +1597,7 @@ extension Fixtures {
   "title": "AWS Knowledge",
   "description": "Search AWS’s documentation, guides, and what’s new. No account needed.",
   "websiteUrl": "https://aws.amazon.com",
+  "iconSite": "https://aws.amazon.com",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -1565,6 +1620,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "huggingface.co",
   "category": "AI",
+  "iconSite": "https://huggingface.co/mcp?login",
   "install": {
    "kind": "remote",
    "url": "https://huggingface.co/mcp?login",
@@ -1583,6 +1639,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "elevenlabs.io",
   "category": "AI",
+  "iconSite": "https://elevenlabs.io/mcp",
   "install": {
    "kind": "remote",
    "url": "https://api.us.elevenlabs.io/v1/mcp",
@@ -1601,6 +1658,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "deepl.com",
   "category": "AI",
+  "iconSite": "https://developers.deepl.com/docs/mcp",
   "install": {
    "kind": "remote",
    "url": "https://mcp.deepl.com/v1/mcp",
@@ -1618,6 +1676,7 @@ extension Fixtures {
   "ownDomain": false,
   "publisher": "perplexity.ai",
   "category": "AI",
+  "iconSite": "https://perplexity.ai",
   "install": {
    "kind": "package",
    "registryType": "npm",
@@ -1640,6 +1699,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "clerk.com",
   "category": "Code",
+  "iconSite": "https://clerk.com/docs/guides/ai/mcp/clerk-mcp-server",
   "install": {
    "kind": "remote",
    "url": "https://mcp.clerk.com/mcp",
@@ -1653,6 +1713,7 @@ extension Fixtures {
   "title": "Intercom",
   "description": "Conversations, contacts, and help articles.",
   "websiteUrl": "https://www.intercom.com",
+  "iconSite": "https://www.intercom.com",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -1671,6 +1732,7 @@ extension Fixtures {
   "title": "Attio",
   "description": "Companies, people, deals, and notes in your CRM.",
   "websiteUrl": "https://attio.com",
+  "iconSite": "https://attio.com",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -1689,6 +1751,7 @@ extension Fixtures {
   "title": "Pipedrive",
   "description": "Deals, contacts, and activities in your CRM.",
   "websiteUrl": "https://www.pipedrive.com",
+  "iconSite": "https://www.pipedrive.com",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -1712,6 +1775,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "resend.com",
   "category": "Customers",
+  "iconSite": "https://resend.com/docs/mcp-server",
   "install": {
    "kind": "remote",
    "url": "https://mcp.resend.com/mcp",
@@ -1729,6 +1793,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "paypal.com",
   "category": "Money",
+  "iconSite": "https://mcp.paypal.com/mcp",
   "install": {
    "kind": "remote",
    "url": "https://mcp.paypal.com/mcp",
@@ -1750,6 +1815,7 @@ extension Fixtures {
   "title": "Square",
   "description": "Payments, orders, catalog, and customers.",
   "websiteUrl": "https://squareup.com",
+  "iconSite": "https://squareup.com",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -1768,6 +1834,7 @@ extension Fixtures {
   "title": "Ramp",
   "description": "Spending, cards, bills, and reimbursements.",
   "websiteUrl": "https://ramp.com",
+  "iconSite": "https://ramp.com",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -1786,6 +1853,7 @@ extension Fixtures {
   "title": "Mercury",
   "description": "Accounts, balances, and transactions.",
   "websiteUrl": "https://mercury.com",
+  "iconSite": "https://mercury.com",
   "version": "",
   "official": true,
   "ownDomain": true,
@@ -1814,6 +1882,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "supabase.com",
   "category": "Data",
+  "iconSite": "https://supabase.com/mcp",
   "install": {
    "kind": "remote",
    "url": "https://mcp.supabase.com/mcp",
@@ -1835,6 +1904,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "neon.com",
   "category": "Data",
+  "iconSite": "https://neon.com/docs/ai/neon-mcp-server",
   "install": {
    "kind": "remote",
    "url": "https://mcp.neon.tech/mcp",
@@ -1869,6 +1939,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "planetscale.com",
   "category": "Data",
+  "iconSite": "https://planetscale.com/docs/mcp-server",
   "install": {
    "kind": "remote",
    "url": "https://mcp.pscale.dev/mcp",
@@ -1887,6 +1958,7 @@ extension Fixtures {
   "ownDomain": true,
   "publisher": "prisma.io",
   "category": "Data",
+  "iconSite": "https://www.prisma.io/docs/ai/tools/mcp-server",
   "install": {
    "kind": "remote",
    "url": "https://mcp.prisma.io/mcp",
@@ -1912,6 +1984,7 @@ extension Fixtures {
   "official": false,
   "ownDomain": true,
   "publisher": "softwarebymiles.com",
+  "iconSite": "https://tools.softwarebymiles.com/postgres/",
   "install": {
    "kind": "remote",
    "url": "https://tools.softwarebymiles.com/postgres/mcp",
@@ -1928,6 +2001,7 @@ extension Fixtures {
   "official": false,
   "ownDomain": false,
   "publisher": "waystation.ai",
+  "iconSite": "https://waystation.ai/postgres/mcp",
   "install": {
    "kind": "remote",
    "url": "https://waystation.ai/postgres/mcp",
@@ -1945,6 +2019,7 @@ extension Fixtures {
   "official": false,
   "ownDomain": true,
   "publisher": "getvda.ai",
+  "iconSite": "https://postgres-grafana-stack-generator.getvda.ai",
   "install": {
    "kind": "remote",
    "url": "https://postgres-grafana-stack-generator.getvda.ai/mcp",
@@ -1962,6 +2037,7 @@ extension Fixtures {
   "official": false,
   "ownDomain": true,
   "publisher": "getvda.ai",
+  "iconSite": "https://postgres-minio-stack-generator.getvda.ai",
   "install": {
    "kind": "remote",
    "url": "https://postgres-minio-stack-generator.getvda.ai/mcp",
@@ -1979,6 +2055,7 @@ extension Fixtures {
   "official": false,
   "ownDomain": true,
   "publisher": "mcpstamp.com",
+  "iconSite": "https://www.mcpstamp.com/free-servers/postgres-vacuum-bloat-tuner-mcp/",
   "install": {
    "kind": "remote",
    "url": "https://mcp-cluster-84.lipmichal.workers.dev/postgres-vacuum-bloat-tuner-mcp/mcp",
@@ -1995,6 +2072,7 @@ extension Fixtures {
   "official": false,
   "ownDomain": false,
   "publisher": "ofershap",
+  "iconSite": "https://github.com/ofershap",
   "install": {
    "kind": "package",
    "registryType": "npm",
@@ -2015,6 +2093,7 @@ extension Fixtures {
   "official": false,
   "ownDomain": false,
   "publisher": "marcelo-ochoa",
+  "iconSite": "https://github.com/marcelo-ochoa",
   "install": {
    "kind": "package",
    "registryType": "npm",
@@ -2051,6 +2130,7 @@ extension Fixtures {
   "official": false,
   "ownDomain": true,
   "publisher": "hove.capital",
+  "iconSite": "https://hove.capital",
   "install": {
    "kind": "package",
    "registryType": "npm",
@@ -2072,6 +2152,7 @@ extension Fixtures {
   "official": false,
   "ownDomain": false,
   "publisher": "insightfulpipe.com",
+  "iconSite": "https://insightfulpipe.com/mcp-servers/postgresql",
   "install": {
    "kind": "remote",
    "url": "https://postgresql.insightfulmcp.com/",
@@ -2088,9 +2169,31 @@ extension Fixtures {
   "official": false,
   "ownDomain": false,
   "publisher": "sadri-dridi",
+  "iconSite": "https://github.com/sadri-dridi",
   "install": {
    "kind": "remote",
    "url": "https://agent-observatory-sensor.nolimit-observatory.workers.dev/s/postgres-url-shape/mcp",
+   "transport": "streamable-http",
+   "inputs": []
+  }
+ },
+ {
+  "registryName": "directory/pg-aiguide",
+  "suggestedName": "pg-aiguide",
+  "title": "pg-aiguide",
+  "description": "Give your agent Postgres skills and documentation. Helps AI coding tools generate better PostgreSQL code.",
+  "websiteUrl": "https://tigerdata.com",
+  "iconSite": "https://tigerdata.com",
+  "version": "",
+  "official": false,
+  "ownDomain": true,
+  "publisher": "tigerdata.com",
+  "listedBy": [
+   "Claude"
+  ],
+  "install": {
+   "kind": "remote",
+   "url": "https://mcp.tigerdata.com/docs",
    "transport": "streamable-http",
    "inputs": []
   }
@@ -2104,6 +2207,7 @@ extension Fixtures {
   "official": false,
   "ownDomain": false,
   "publisher": "AIops-tools",
+  "iconSite": "https://github.com/AIops-tools",
   "install": {
    "kind": "package",
    "registryType": "pypi",
@@ -2123,6 +2227,7 @@ extension Fixtures {
   "official": false,
   "ownDomain": false,
   "publisher": "dockndevai",
+  "iconSite": "https://github.com/dockndevai",
   "install": {
    "kind": "package",
    "registryType": "npm",
@@ -2166,6 +2271,7 @@ extension Fixtures {
   "official": false,
   "ownDomain": false,
   "publisher": "sezzlee",
+  "iconSite": "https://docs.sezzlee.app/docs/postgres-mcp/quickstart",
   "install": {
    "kind": "package",
    "registryType": "npm",
@@ -2247,6 +2353,7 @@ extension Fixtures {
   "official": false,
   "ownDomain": false,
   "publisher": "sparta2025",
+  "iconSite": "https://github.com/sparta2025",
   "install": {
    "kind": "package",
    "registryType": "pypi",
@@ -2274,6 +2381,7 @@ extension Fixtures {
   "official": false,
   "ownDomain": false,
   "publisher": "edelciomolina",
+  "iconSite": "https://github.com/edelciomolina",
   "install": {
    "kind": "package",
    "registryType": "npm",
@@ -2326,28 +2434,6 @@ extension Fixtures {
      "secret": false
     }
    ]
-  }
- },
- {
-  "registryName": "io.github.pgEdge/postgres-mcp",
-  "suggestedName": "postgres",
-  "title": "Postgres",
-  "description": "Enterprise PostgreSQL MCP server with NL queries, hybrid search (pgvector+BM25), and web UI",
-  "version": "1.0.0",
-  "official": false,
-  "ownDomain": false,
-  "publisher": "pgEdge",
-  "install": {
-   "kind": "package",
-   "registryType": "oci",
-   "command": [
-    "docker",
-    "run",
-    "-i",
-    "--rm",
-    "ghcr.io/pgedge/postgres-mcp:latest"
-   ],
-   "inputs": []
   }
  }
 ]

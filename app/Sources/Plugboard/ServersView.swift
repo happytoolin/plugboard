@@ -37,7 +37,7 @@ struct ServersView: View {
 			}
 		}
 		.animation(Motion.page, value: open)
-		.navigationTitle(open ?? "Servers")
+		.navigationTitle(open.map(store.title(of:)) ?? "Servers")
 		.toolbar { toolbar }
 		.onExitCommand(perform: open == nil ? nil : { close() })
 		// A removed server's page closes.
@@ -94,7 +94,7 @@ private struct ServerListRow: View {
 				ServerIcon(name: server.name, kind: server.kind, size: 32)
 				VStack(alignment: .leading, spacing: 1) {
 					HStack(spacing: 5) {
-						Text(server.name).fontWeight(.medium).lineLimit(1)
+						Text(server.displayName).fontWeight(.medium).lineLimit(1)
 						if server.readOnly { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary).help("Read-only") }
 					}
 					if let note = server.note, !note.isEmpty {
@@ -122,12 +122,12 @@ private struct ServerListRow: View {
 			if server.kind == "http" { Button("Add Another Account…") { addingAccount = true } }
 			Button("Copy Name") { copy(server.name) }
 			Divider()
-			Button("Remove \(server.name)…", role: .destructive) { confirmingRemove = true }
+			Button("Remove \(server.displayName)…", role: .destructive) { confirmingRemove = true }
 		}
 		.sheet(isPresented: $addingAccount) {
 			AddServerSheet(prefillURL: server.url, prefillName: nextAccountName(), notePrompt: "Which account is this? e.g. Personal workspace")
 		}
-		.confirmationDialog("Remove \(server.name)?", isPresented: $confirmingRemove) {
+		.confirmationDialog("Remove \(server.displayName)?", isPresented: $confirmingRemove) {
 			Button("Remove", role: .destructive) { Task { await store.removeServer(server.name) } }
 		} message: {
 			Text("Its tools and sign-in are deleted. Agents can no longer use it.")
@@ -170,7 +170,7 @@ struct SecretSheet: View {
 			HStack(spacing: 12) {
 				ServerIcon(name: server.name, kind: server.kind, size: 40)
 				VStack(alignment: .leading) {
-					Text("\(server.name) needs \(name)").font(.headline)
+					Text("\(server.displayName) needs \(name)").font(.headline)
 					Text("Saved in Plugboard’s vault, encrypted with a key in your login keychain.").font(.callout).foregroundStyle(.secondary)
 				}
 			}

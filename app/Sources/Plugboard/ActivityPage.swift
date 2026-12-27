@@ -246,7 +246,7 @@ private struct FilterBar: View {
 				}
 				if !servers.isEmpty { Divider().frame(height: 14) }
 				ForEach(servers, id: \.self) { server in
-					Pill(text: server, server: server, on: filter.server == server) { filter.server = filter.server == server ? nil : server }
+					Pill(text: store.title(of: server), server: server, on: filter.server == server) { filter.server = filter.server == server ? nil : server }
 				}
 			}
 			.padding(.vertical, 2)
@@ -336,11 +336,11 @@ private struct StatusDot: View {
 }
 
 extension Execution {
-	/// The servers a run called, by their names in Plugboard, in order of use.
+	/// The servers a run called, by their names for showing, in order of use.
 	@MainActor func servers(in store: Store) -> [String] {
 		var names: [String] = []
 		for group in callGroups {
-			let name = store.server(forTool: group.tool)?.name ?? group.tool.components(separatedBy: "__").first ?? group.tool
+			let name = store.server(forTool: group.tool)?.displayName ?? store.title(of: group.tool.components(separatedBy: "__").first ?? group.tool)
 			if !names.contains(name) { names.append(name) }
 		}
 		return names

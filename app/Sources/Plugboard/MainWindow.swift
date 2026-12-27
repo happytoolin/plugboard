@@ -169,7 +169,7 @@ struct Sidebar: View {
 		if !found.servers.isEmpty {
 			Section("Servers") {
 				ForEach(found.servers) { server in
-					result(title: server.name, detail: server.note ?? server.statusText) {
+					result(title: server.displayName, detail: server.note ?? server.statusText) {
 						ServerIcon(name: server.name, kind: server.kind, size: 21)
 					} open: {
 						store.navigate(to: .servers(server.name))
@@ -180,7 +180,7 @@ struct Sidebar: View {
 		if !found.tools.isEmpty {
 			Section(found.toolCount > found.tools.count ? "Tools · \(found.toolCount)" : "Tools") {
 				ForEach(found.tools) { tool in
-					result(title: tool.title ?? tool.name, detail: tool.summary.isEmpty ? tool.server : "\(tool.server) · \(tool.summary)") {
+					result(title: tool.title ?? tool.name, detail: tool.summary.isEmpty ? store.title(of: tool.server) : "\(store.title(of: tool.server)) · \(tool.summary)") {
 						ServerIcon(name: tool.server, kind: store.server(named: tool.server)?.kind ?? "http", size: 21)
 					} open: {
 						store.openTool(tool)
