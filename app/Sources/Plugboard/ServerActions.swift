@@ -175,6 +175,8 @@ struct URLSheet: View {
 	let server: Server
 	@State private var url: String
 	@State private var saving = false
+	/// The user said the saved key may go to the new host.
+	@State private var sendKey = false
 	@State private var error: String? = Gallery.hooks?.sheetError
 
 	init(server: Server) {
@@ -189,6 +191,14 @@ struct URLSheet: View {
 		return ["http", "https"].contains(scheme) && parsed.host()?.isEmpty == false && trimmed != server.url
 	}
 
+	private var ready: Bool { valid && (handover == nil || sendKey) }
+
+	/// The new and the old host, when a saved key would change hands: whoever runs the new one can use it.
+	private var handover: (new: String, old: String)? {
+		guard valid, server.keyHeaders?.isEmpty == false, let new = URL(string: trimmed)?.host()?.lowercased(), let old = server.url.flatMap(URL.init(string:))?.host()?.lowercased(), new != old else { return nil }
+		return (shortened(new, to: 80), shortened(old, to: 80))
+	}
+
 	var body: some View {
 		VStack(alignment: .leading, spacing: 16) {
 			HStack(spacing: 12) {
@@ -200,10 +210,21 @@ struct URLSheet: View {
 			}
 			VStack(alignment: .leading, spacing: 8) {
 				TextField("URL", text: $url, prompt: Text("https://mcp.example.com/mcp")).textFieldStyle(.roundedBorder).labelsHidden().onSubmit(save)
-				Text("A sign-in belongs to the old address, so you may need to sign in again. A key it uses is sent to the new one.")
+				Text("A sign-in belongs to the old address, so you may need to sign in again.")
 					.font(.callout)
 					.foregroundStyle(.secondary)
 					.fixedSize(horizontal: false, vertical: true)
+			}
+			if let handover {
+				VStack(alignment: .leading, spacing: 8) {
+					Label("Its key goes to a different site", systemImage: "key.fill").font(.headline).foregroundStyle(.orange)
+					Text("You saved this key for \(handover.old). Whoever runs \(handover.new) will be able to use it.")
+						.fixedSize(horizontal: false, vertical: true)
+					Toggle("Send the key to \(handover.new)", isOn: $sendKey)
+				}
+				.padding(12)
+				.frame(maxWidth: .infinity, alignment: .leading)
+				.background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 			}
 			if let error {
 				Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).textSelection(.enabled)
@@ -214,15 +235,17 @@ struct URLSheet: View {
 				Button(saving ? "Saving…" : "Change URL", action: save)
 					.keyboardShortcut(.defaultAction)
 					.buttonStyle(.borderedProminent)
-					.disabled(!valid || saving)
+					.disabled(!ready || saving)
 			}
 		}
 		.padding(20)
 		.frame(width: 480)
+		// A yes is for the address it was said about.
+		.onChange(of: handover?.new) { sendKey = false }
 	}
 
 	private func save() {
-		guard valid, !saving else { return }
+		guard ready, !saving else { return }
 		saving = true
 		Task {
 			error = await store.setURL(server.name, trimmed)

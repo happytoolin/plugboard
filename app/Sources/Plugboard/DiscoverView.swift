@@ -18,6 +18,8 @@ struct DiscoverEntry: Decodable, Identifiable, Sendable {
 	let category: String?
 	/// The company lets in only apps it knows: signing in needs a client id the person makes there.
 	let needsOwnApp: Bool?
+	/// Where to make that app.
+	let appsUrl: String?
 	/// Whose directory lists it (Claude, ChatGPT, integrations.sh): a person checked it there.
 	let listedBy: [String]?
 	/// The page its icon comes from when it has none of its own.
@@ -143,7 +145,10 @@ struct DiscoverView: View {
 						}
 					}.padding(.top, 76)
 				} else if list == nil {
-					ProgressView(query.isEmpty ? "Loading popular servers…" : "Searching for servers…").padding(.top, 100)
+					VStack(spacing: 18) {
+						ProgressView(query.isEmpty ? "Loading popular servers…" : "Searching for servers…")
+						manual
+					}.padding(.top, 90)
 				} else if visible.isEmpty {
 					VStack(spacing: 12) {
 						Image(systemName: matches.isEmpty ? "magnifyingglass" : "line.3.horizontal.decrease.circle")
@@ -334,6 +339,9 @@ private struct DiscoverAddSheet: View {
 							Text(authCommand).font(.callout.monospaced()).textSelection(.enabled)
 							Button("Copy", systemImage: "doc.on.doc") { copy(authCommand) }.labelStyle(.iconOnly)
 						}
+						if let page = entry.appsUrl.flatMap(URL.init(string:)), page.scheme == "https" {
+							Link("Make an app at \(page.host() ?? entry.title)", destination: page)
+						}
 					}
 					if !inspecting { fields }
 				}
@@ -383,9 +391,7 @@ private struct DiscoverAddSheet: View {
 				} else {
 					TextField(label, text: binding(input))
 				}
-				if entry.id == "io.github.github/github-mcp-server" && input.name == "Authorization" {
-					Text("Use Bearer YOUR_TOKEN with your GitHub token. Leave blank to connect without a token.").font(.callout).foregroundStyle(.secondary)
-				} else if let hint = input.description {
+				if let hint = hint(input) {
 					Text(hint).font(.callout).foregroundStyle(.secondary)
 				}
 			}
@@ -416,13 +422,26 @@ private struct DiscoverAddSheet: View {
 		return "\(base)-\(n)"
 	}
 
+	/// The description, without the format the app takes care of itself.
+	private func hint(_ input: DiscoverEntry.Input) -> String? {
+		guard let text = input.description else { return nil }
+		return input.name.lowercased() == "authorization" ? text.replacing(/\s*Format: Bearer \{[^}]*\}\.?/.ignoresCase(), with: "") : text
+	}
+
+	/// A bare token where the server wants "Bearer <token>": the person pastes what the company gave them.
+	private func bearer(_ input: DiscoverEntry.Input, _ value: String) -> String {
+		let wants = input.name.lowercased() == "authorization" && input.description?.localizedCaseInsensitiveContains("bearer") == true
+		let token = value.trimmingCharacters(in: .whitespacesAndNewlines)
+		return wants && !token.contains(" ") ? "Bearer \(token)" : value
+	}
+
 	private func add() async {
 		adding = true
 		defer { adding = false }
 		var arguments = ["discover", "add", entry.registryName, "--as", name]
 		for input in entry.install.inputs {
 			guard let value = values[input.id], !value.isEmpty else { continue }
-			arguments += [input.kind == "header" ? "--header" : "--env", "\(input.name)=\(value)"]
+			arguments += [input.kind == "header" ? "--header" : "--env", "\(input.name)=\(bearer(input, value))"]
 		}
 		if entry.needsOwnApp == true { arguments.append("--no-connect") }
 		if readOnly { arguments.append("--read-only") }

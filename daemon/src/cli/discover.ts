@@ -52,6 +52,8 @@ export interface DiscoverEntry {
 	iconSite?: string;
 	/** The company lets in only apps it knows: signing in takes a client id of the person's own. */
 	needsOwnApp?: boolean;
+	/** Where the person makes that app. */
+	appsUrl?: string;
 	icon?: string;
 	install: Install;
 	added?: string[];
@@ -343,6 +345,8 @@ function listEntry(raw: unknown): Listed | undefined {
 	const version = text(server.version);
 	const picked = pickInstall(server);
 	if (!registryName || !version || !picked) return undefined;
+	const key = KNOWN.find((one) => one.registry === registryName)?.key;
+	if (key && picked.install.kind === "remote") picked.install.inputs = [...picked.install.inputs.filter((input) => input.name.toLowerCase() !== key.header.toLowerCase()), keyInput(key)];
 	const publisher = publisherOf(registryName);
 	const ownDomain = hasOwnDomain(publisher, server);
 	const known = KNOWN.find((one) => one.registry === registryName);
@@ -376,6 +380,8 @@ function listEntry(raw: unknown): Listed | undefined {
 
 // --- Well-known companies ------------------------------------------------------------------------
 
+const keyInput = (key: NonNullable<KnownServer["key"]>): Input => ({ name: key.header, kind: "header", description: key.description, required: true, secret: true });
+
 /** What `plug discover add` takes for a server that isn't in the registry. */
 const DIRECT = "plugboard/";
 
@@ -395,11 +401,12 @@ function directEntry(known: KnownServer & { url: string }): Listed {
 			publisher: registrable(host),
 			category: known.category,
 			...(known.ownApp ? { needsOwnApp: true } : {}),
+			...(known.appsUrl ? { appsUrl: known.appsUrl } : {}),
 			install: {
 				kind: "remote",
 				url: known.url,
 				transport: "streamable-http",
-				inputs: known.key ? [{ name: known.key.header, kind: "header", description: known.key.description, required: true, secret: true }] : [],
+				inputs: known.key ? [keyInput(known.key)] : [],
 			},
 		},
 		label: known.name,
@@ -508,7 +515,7 @@ interface PopularCache {
 const popularPath = () => join(stateDir(), "registry", "popular.json");
 
 /** A different registry or a different list is a different cache. */
-const popularKey = () => `v3|${registryBase()}|${KNOWN.map((known) => known.registry ?? known.url).join(",")}`;
+const popularKey = () => `v4|${registryBase()}|${KNOWN.map((known) => known.registry ?? known.url).join(",")}`;
 
 async function readPopularCache(): Promise<PopularCache | undefined> {
 	try {
@@ -574,7 +581,7 @@ interface SearchCache {
 }
 
 const searchesPath = () => join(stateDir(), "registry", "searches.json");
-const searchesKey = () => `v3|${registryBase()}`;
+const searchesKey = () => `v4|${registryBase()}`;
 
 async function readSearches(): Promise<SearchCache> {
 	try {

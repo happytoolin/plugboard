@@ -21,7 +21,7 @@ struct AddServerSheet: View {
 	@State private var command = ""
 	@State private var variable = ""
 	@State private var value = ""
-	@State private var json = ""
+	@State private var json = Gallery.hooks?.json ?? ""
 	@State private var signIn = true
 	@State private var readOnly = false
 	@State private var note = ""
@@ -181,6 +181,13 @@ struct AddServerSheet: View {
 	}
 }
 
+/// The settings file a warning is about ("Could not read ~/.cursor/mcp.json; skipped"), when it is there to show.
+func fileNamed(in warning: String) -> URL? {
+	guard let match = warning.firstMatch(of: /(~|\/)[^;:"“”]*\.(json|jsonc|toml|yaml|yml)/) else { return nil }
+	let path = (String(match.output.0) as NSString).expandingTildeInPath
+	return Gallery.requested || FileManager.default.fileExists(atPath: path) ? URL(filePath: path) : nil
+}
+
 func validServerURL(_ text: String) -> Bool {
 	guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), let host = url.host(), !host.isEmpty else { return false }
 	return ["http", "https"].contains(scheme)
@@ -244,8 +251,13 @@ struct ImportSheet: View {
 							ScrollView {
 								VStack(alignment: .leading) {
 									ForEach(warnings.indices, id: \.self) { index in
-										Label { Text(warnings[index]).textSelection(.enabled) } icon: {
-											Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+										HStack {
+											Label { Text(warnings[index]).textSelection(.enabled) } icon: {
+												Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+											}
+											if let file = fileNamed(in: warnings[index]) {
+												Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }.buttonStyle(.link)
+											}
 										}
 									}
 								}.frame(maxWidth: .infinity, alignment: .leading)
@@ -256,6 +268,8 @@ struct ImportSheet: View {
 					if list.candidates.isEmpty {
 						Image(systemName: "tray").font(.largeTitle).foregroundStyle(.secondary)
 						Text("No new servers found").font(.headline)
+						Text("Claude Code, Cursor, Codex, and your other agents have no MCP servers that aren’t here already.")
+							.font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380)
 					} else {
 						List(list.candidates) { candidate in
 							row(candidate).alignmentGuide(.listRowSeparatorLeading) { _ in 0 }

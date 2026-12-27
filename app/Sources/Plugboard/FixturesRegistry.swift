@@ -31,8 +31,8 @@ extension Fixtures {
     {
      "name": "Authorization",
      "kind": "header",
-     "description": "Authorization header with authentication token (PAT or App token)",
-     "required": false,
+     "description": "A GitHub personal access token. Format: Bearer {token}",
+     "required": true,
      "secret": true
     }
    ]

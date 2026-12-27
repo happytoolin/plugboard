@@ -127,7 +127,12 @@ private struct ApprovalCard: View {
 	@State private var grant = Gallery.hooks?.approvalGrant
 	// Both come from outside: cut, so a name of thousands of letters can't push Deny off the screen.
 	private var client: String { shortened(AgentIcon.name(approval.client, in: store), to: 60) }
-	private var tool: String { shortened(approval.title ?? Readable.tool(approval.tool), to: 140) }
+	private var tool: String { shortened(approval.title ?? Readable.tool(approval.tool), to: 80) }
+	/// The tool's real name, when the title its server gave it says something else.
+	private var realName: String? {
+		guard let title = approval.title, Readable.tool(approval.tool).lowercased() != title.lowercased() else { return nil }
+		return shortened(approval.tool, to: 80)
+	}
 
 	private var reason: String {
 		guard approval.why.hasPrefix(approval.server + " ") else { return approval.why }
@@ -151,6 +156,9 @@ private struct ApprovalCard: View {
 						.font(.headline)
 						.help(shortened(approval.toolId, to: 400))
 						.fixedSize(horizontal: false, vertical: true)
+					if let realName {
+						Text("The tool’s real name is \(realName)").font(.callout.monospaced()).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+					}
 					HStack(spacing: 6) {
 						Text(isPlugboard ? "in Plugboard’s settings" : "on \(store.title(of: approval.server))").foregroundStyle(.secondary)
 						if approval.destructive {
@@ -164,7 +172,7 @@ private struct ApprovalCard: View {
 				Spacer(minLength: 0)
 			}
 
-			Text(shortened(reason, to: 600)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+			Text(shortened(reason, to: 300)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 				// Cut by length, so Deny and Allow stay on screen; all of it in the tooltip. Not lineLimit: the
 				// panel sizes itself to its content, and a line-limited text can answer a different height on
 				// each pass, which resizes the window in a loop until AppKit gives up.
@@ -202,14 +210,14 @@ private struct ApprovalCard: View {
 					Button("Back") { self.grant = nil }
 					Button("Deny") { Task { await store.answer(approval, "deny") } }
 						.keyboardShortcut(.cancelAction)
-					Button(grant == "session" ? "Allow for 8 Hours" : "Always Allow") {
+					Button(grant == "session" ? "Allow for 8 Hours" : "Always Allow for All Agents") {
 						Task { await store.answer(approval, grant) }
 					}
 				} else {
 					if approval.permanent != false && !isPlugboard {
 						Menu("Future Calls") {
 							Button("Allow for 8 Hours…") { grant = "session" }
-							Button("Always Allow…") { grant = "always" }
+							Button("Always Allow for All Agents…") { grant = "always" }
 						}
 						.fixedSize().controlSize(.regular)
 					}
@@ -278,11 +286,10 @@ private struct QuestionCard: View {
 				Spacer()
 				switch question.mode {
 				case .form:
-					Button("Cancel") { answer("cancel") }
-						.buttonStyle(.borderless)
-						.keyboardShortcut(.cancelAction)
-						.help("Close it without an answer")
+					// One way out: closing without an answer and declining both leave the server without one.
 					Button("Decline") { answer("decline") }
+						.keyboardShortcut(.cancelAction)
+						.help("The server gets no answer, and the agent is told you declined")
 					// No Return shortcut, as for a request: sending takes a deliberate click.
 					Button("Send") { answer("accept", content: content) }
 						.buttonStyle(.borderedProminent)

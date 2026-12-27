@@ -89,6 +89,8 @@ struct Server: Decodable, Identifiable, Hashable, Sendable {
 	let url: String?
 	let command: String?
 	let disabledTools: [String]?
+	/// Names of the headers that carry a saved key, never the key.
+	let keyHeaders: [String]?
 	let toolsOff: Int?
 	let health: Health?
 

@@ -448,13 +448,8 @@ private struct RunLine: View {
 		.contextMenu { RunMenu(run: run) }
 	}
 
-	@ViewBuilder private var icon: some View {
-		if single {
-			AgentIcon(id: run.client, size: 16).help(AgentIcon.name(run.client, in: store))
-		} else {
-			RunIcon(run: run)
-		}
-	}
+	/// Always what was used, so the column means one thing; who ran it is said in words.
+	private var icon: some View { RunIcon(run: run) }
 
 	private var wide: some View {
 		HStack(spacing: 10) {
@@ -464,12 +459,18 @@ private struct RunLine: View {
 				.frame(width: 64, alignment: .leading)
 			StatusDot(ok: run.ok, failedCalls: run.failedCalls, mentionsError: run.mentionsError)
 			icon
-			if single { Text(AgentIcon.name(run.client, in: store)).foregroundStyle(.secondary).lineLimit(1) }
 			Text(run.headline).fontWeight(.medium).lineLimit(1).layoutPriority(1)
 			if let detail = run.detailLine(in: store) {
 				Text(detail).foregroundStyle(run.detailColor).lineLimit(1)
 			}
 			Spacer(minLength: 8)
+			if single {
+				HStack(spacing: 5) {
+					AgentIcon(id: run.client, size: 14)
+					Text(AgentIcon.name(run.client, in: store)).foregroundStyle(.secondary)
+				}
+				.lineLimit(1).fixedSize()
+			}
 			Text(formatMicroseconds(run.durationMs * 1000))
 				.font(.callout.monospacedDigit())
 				.foregroundStyle(Color.secondary)
@@ -583,14 +584,14 @@ struct RunInspector: View {
 						.background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
 				}
 				calls
-				Collapsible(run.kind == "call" ? "Call" : "Script", detail: run.kind == "call" ? nil : plural(run.lines, "line"), open: run.lines <= 40) {
-					CodeBlock(text: run.kind == "call" ? PrettyJSON.call(run.code) : run.code, language: .javascript, maxHeight: 420)
-				}
 				if let output = run.outputPreview, !output.isEmpty {
 					if let gist = run.outputGist { ReplyGist(gist: gist) }
 					Collapsible("Output", detail: plural(output.count, "character")) {
 						CodeBlock(text: PrettyJSON.readable(output))
 					}
+				}
+				Collapsible(run.kind == "call" ? "Call" : "Script", detail: run.kind == "call" ? nil : plural(run.lines, "line"), open: run.lines <= 40) {
+					CodeBlock(text: run.kind == "call" ? PrettyJSON.call(run.code) : run.code, language: .javascript, maxHeight: 420)
 				}
 			}
 			.padding(20)

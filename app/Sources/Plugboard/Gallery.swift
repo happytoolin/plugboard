@@ -21,6 +21,7 @@ import SwiftUI
 		var details = false
 		var sheetError: String?
 		var addKind: AddServerSheet.Kind?
+		var json: String?
 		var secret = false
 		var changingURL = false
 		/// What Import finds: nil keeps it looking.
@@ -143,6 +144,7 @@ extension Gallery {
 		var value = Fixtures.server(name, "https://mcp.\(name).example/mcp", tools: tools, status: status, message: message)
 		value["enabled"] = enabled
 		if let secrets { value["missingSecrets"] = secrets }
+		if name == "datadog" { value["keyHeaders"] = ["DD-API-KEY"] }
 		if let detail { value["health"] = ["state": "error", "detail": detail] }
 		if let command { value["command"] = command; value["kind"] = "stdio"; value["url"] = NSNull() }
 		return value
@@ -323,6 +325,7 @@ extension Gallery {
 				"registryName": "plugboard/slack", "suggestedName": "slack", "title": "Slack", "publisher": "slack.com",
 				"official": true, "needsOwnApp": true, "category": "Work", "version": "", "websiteUrl": "https://slack.com",
 				"description": "Search and read messages, and send them.",
+				"appsUrl": "https://api.slack.com/apps",
 				"install": ["kind": "remote", "url": "https://mcp.slack.com/mcp", "inputs": []]
 			])].compactMap { $0 }
 		},
@@ -349,7 +352,7 @@ extension Gallery {
 		// Sheets
 		State(id: "add-server/url", place: Place(page: .servers), window: .sheet, hooks: Hooks(addKind: .remote)) { $0.sheet = .addServer },
 		State(id: "add-server/command", place: Place(page: .servers), window: .sheet, hooks: Hooks(addKind: .local)) { $0.sheet = .addServer },
-		State(id: "add-server/json-failed", place: Place(page: .servers), window: .sheet, hooks: Hooks(sheetError: "That isn’t an mcpServers entry: it needs a url or a command.", addKind: .json)) { $0.sheet = .addServer },
+		State(id: "add-server/json-failed", place: Place(page: .servers), window: .sheet, hooks: Hooks(sheetError: "That isn’t an mcpServers entry: it needs a url or a command.", addKind: .json, json: "{ \"name\": \"postgres\", \"env\": { \"DATABASE_URL\": \"\" } }")) { $0.sheet = .addServer },
 		State(id: "import/list", place: Place(page: .servers), window: .sheet, hooks: Hooks(candidates: candidates([
 			["name": "playwright", "title": "Playwright", "kind": "stdio", "target": "npx -y @playwright/mcp@latest", "sources": ["Claude Code", "Cursor"], "status": "new"],
 			["name": "context7", "title": "Context7", "kind": "http", "target": "https://mcp.context7.com/mcp", "sources": ["Cursor"], "status": "new", "keys": ["CONTEXT7_API_KEY"]],

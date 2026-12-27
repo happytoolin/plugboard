@@ -12,18 +12,18 @@ struct OverviewView: View {
 		RowsPage {
 			// Until the runs were read once, "none" only means not known yet.
 			let fresh = store.activityLoaded && !setup.done.contains(.run)
-			// An agent's very first call may wait for an answer: even then the request comes first.
-			let waiting = store.waitingCount > 0
-			if fresh, !waiting { Welcome(setup: setup) }
-			if waiting || !store.needsUser.isEmpty {
+			// The first request or call is the setup working: from then on the page shows that, not the steps.
+			let started = store.waitingCount > 0 || !store.running.isEmpty
+			if fresh, !started { Welcome(setup: setup) }
+			if store.waitingCount > 0 || !store.needsUser.isEmpty {
 				RowsSection(title: "Needs you") { NeedsYou() }
 			}
-			if fresh, waiting { Welcome(setup: setup) }
+			if !fresh, store.activityLoaded, store.servers.isEmpty { RowsSection(title: "Needs you") { NoServers() } }
 			RunningStrip()
 			if !fresh {
 				// Runs from the terminal, or servers all removed since: the steps that are left. The agents
 				// are read once before this page shows; an empty list isn't "none connected".
-				if !setup.complete, store.activityLoaded, store.servers.isEmpty || !store.agents.isEmpty {
+				if !setup.complete, store.activityLoaded, !store.servers.isEmpty, !store.agents.isEmpty {
 					RowsSection(title: "Set up") { SetupSteps(setup: setup).padding(.vertical, 6) }
 				}
 				if !looks.isEmpty {
@@ -65,6 +65,25 @@ struct OverviewView: View {
 	}
 }
 
+/// Every server was removed after there had been runs: what that means, and the ways to have one again.
+private struct NoServers: View {
+	@Environment(Store.self) private var store
+
+	var body: some View {
+		HStack(spacing: 12) {
+			Image(systemName: "server.rack").font(.title2).foregroundStyle(.secondary).frame(width: 32)
+			VStack(alignment: .leading, spacing: 2) {
+				Text("No servers").fontWeight(.medium)
+				Text("Your agents have no tools until you add one.").font(.callout).foregroundStyle(.secondary)
+			}
+			Spacer(minLength: 12)
+			Button("Add…") { store.sheet = .addServer }
+			Button("Import…") { store.sheet = .importServers }.buttonStyle(.borderedProminent)
+		}
+		.pageRow()
+	}
+}
+
 // MARK: - At a glance
 
 /// Three numbers for the last 24 hours: runs, failed calls, and tokens saved (with the bar each run
@@ -82,7 +101,7 @@ private struct Glance: View {
 			.buttonStyle(.plain)
 			.help("Open Activity")
 			Button { show(ActivityFilter(failedOnly: true)) } label: {
-				Figure(value: stats.failedCalls.formatted(), label: "of \(plural(stats.calls, "call")) failed", tint: stats.failedCalls > 0 && redacted.isEmpty ? .orange : .primary) { EmptyView() }
+				Figure(value: stats.failedCalls.formatted(), label: redacted.isEmpty ? "of \(plural(stats.calls, "call")) failed" : "failed calls", tint: stats.failedCalls > 0 && redacted.isEmpty ? .orange : .primary) { EmptyView() }
 			}
 			.buttonStyle(.plain)
 			.help("Open the runs with failures")
@@ -105,6 +124,7 @@ private struct Glance: View {
 
 	/// "runs by Claude Code", "runs by 3 agents"
 	private var runsLabel: String {
+		if !redacted.isEmpty { return "runs" }
 		let agents = stats.agents.map { AgentIcon.name($0.client, in: store) }
 		let runs = stats.runs == 1 ? "run" : "runs"
 		guard !agents.isEmpty else { return runs }
@@ -189,7 +209,8 @@ private struct Figure<Extra: View>: View {
 	var body: some View {
 		VStack(alignment: .leading, spacing: 3) {
 			Text(value).font(.system(size: 30, weight: .semibold)).monospacedDigit().foregroundStyle(tint)
-			Text(label).font(.callout).foregroundStyle(.secondary)
+			// What is being counted stays readable while the count loads.
+			Text(label).font(.callout).foregroundStyle(.secondary).unredacted()
 			extra()
 		}
 		.contentShape(Rectangle())

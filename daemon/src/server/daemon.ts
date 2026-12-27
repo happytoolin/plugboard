@@ -1,3 +1,4 @@
+import { hasReferences } from "../secrets/resolve.ts";
 import { randomBytes } from "node:crypto";
 import {
 	createMcpHandler,
@@ -327,6 +328,8 @@ export async function startDaemon(options: { port?: number; configPath?: string 
 					fetchedAt: catalog.get(name)?.fetchedAt,
 					// What it connects to, for "add another account" (references, never secret values).
 					...(server.kind === "http" ? { url: server.url } : { command: [server.command, ...server.args].join(" ") }),
+					// Headers that hold a key, by name: the app asks before they go to another address.
+					...(server.kind === "http" ? { keyHeaders: Object.entries(server.headers).filter(([, value]) => hasReferences(value)).map(([header]) => header) } : {}),
 					disabledTools: server.disabledTools,
 					toolsOff: statuses.get(name)?.toolsOff ?? 0,
 					status: statuses.get(name)?.status,

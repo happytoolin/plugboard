@@ -369,6 +369,14 @@ describe("plug discover add", () => {
 		expect((await plug(["discover", "add", "plugboard/nobody", "--no-connect"])).err).toContain("No server named");
 	});
 
+	it("asks for a key the server can't do without, though the registry calls it optional", async () => {
+		const github = await plug(["discover", "add", "io.github.github/github-mcp-server", "--no-connect"]);
+		expect(github.code).toBe(2);
+		expect(github.err).toContain("personal access token");
+		expect((await plug(["discover", "add", "io.github.github/github-mcp-server", "--header", "Authorization=Bearer ghp-made-up", "--no-connect"])).code).toBe(0);
+		expect(await configText()).not.toContain("ghp-made-up");
+	});
+
 	it("rejects the wrong kind of credential and unknown names", async () => {
 		const wrong = await plug(["discover", "add", "app.linear/linear", "--env", "A=b", "--no-connect"]);
 		expect(wrong.code).toBe(2);

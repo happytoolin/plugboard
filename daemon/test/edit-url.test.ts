@@ -115,6 +115,9 @@ describe("plug edit --url", () => {
 			await Bun.sleep(450);
 			await reconnect();
 			expect(await status()).toMatchObject({ status: "connected", usable: true, tools: 1, url: at("/new") });
+			// The app asks before a key changes hands, so it has to know there is one; never which.
+			expect(await status()).toMatchObject({ keyHeaders: ["x-api-key"] });
+			expect(JSON.stringify(await status())).not.toContain("k-1");
 		} finally {
 			daemon.kill();
 			await daemon.exited;

@@ -7,7 +7,7 @@ struct AgentsView: View {
 
 	var body: some View {
 		Form {
-			Section("Your agents") {
+			Section(store.agents.isEmpty && store.agentsError == nil ? "Agents Plugboard works with" : "Your agents") {
 				if let failure = store.agentsError {
 					PlugFailureRow(failure: failure) { await store.loadAgents() }
 				} else if store.agents.isEmpty {
@@ -121,7 +121,8 @@ struct AgentRow: View {
 				.help("\(agent.label) was already open when Plugboard was added. It reads its settings when it starts.")
 		} else if agent.connected {
 			HStack(spacing: 5) {
-				StatusLabel(text: "Connected", color: .green)
+				// The list couldn't be read again: what it said before may be out of date.
+				StatusLabel(text: store.agentsError == nil ? "Connected" : "Connected when last checked", color: store.agentsError == nil ? .green : .secondary.opacity(0.6))
 				if let text = uses.text { Text("· \(text)").foregroundStyle(.secondary) }
 			}
 			.help("New sessions in \(agent.label) use Plugboard. One that was already open needs a restart.")

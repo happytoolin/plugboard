@@ -4,13 +4,12 @@ import SwiftUI
 /// Plugboard's settings in one window (⌘,): the same parts the main window's sidebar shows as pages.
 struct SettingsView: View {
 	var body: some View {
-		Form {
-			GeneralSettings()
-			ApprovalSettings()
-			AgentAccessSettings()
+		TabView {
+			Form { GeneralSettings() }.formStyle(.grouped).tabItem { Label("General", systemImage: "gearshape") }
+			Form { ApprovalSettings() }.formStyle(.grouped).tabItem { Label("Approvals", systemImage: "hand.raised") }
+			Form { AgentAccessSettings() }.formStyle(.grouped).tabItem { Label("Agent Access", systemImage: "lock.shield") }
 		}
-		.formStyle(.grouped)
-		.frame(width: 560, height: 640)
+		.frame(width: 560, height: 520)
 	}
 }
 
@@ -139,7 +138,7 @@ struct GeneralSettings: View {
 					serviceButton
 				}
 			} label: {
-				SettingLabel(title: "Status", detail: "Serves your agents, with or without the app open.")
+				SettingLabel(title: "Status", detail: store.daemon == .offline ? "Your agents can’t use their servers until it starts." : "Serves your agents, with or without the app open.")
 			}
 			if let endpoint = store.endpoint, store.daemon.isOnline {
 				LabeledContent {
@@ -234,7 +233,7 @@ struct ApprovalSettings: View {
 			if !store.learned.isEmpty {
 				Section {
 					ForEach(store.learned) { rule in
-						StandingRow(toolId: rule.toolId, server: rule.server, detail: "learned from \(AgentIcon.name(rule.client, in: store)) \(rule.date.formatted(.relative(presentation: .named)))") {
+						StandingRow(toolId: rule.toolId, server: rule.server, detail: "allowed for all agents, learned \(rule.date.formatted(.relative(presentation: .named))) from \(AgentIcon.name(rule.client, in: store))") {
 							Button("Ask Again") { Task { await store.settle(rule, "undo") } }
 								.help("Go back to asking before this tool runs")
 							Button("Keep") { Task { await store.settle(rule, "keep") } }
