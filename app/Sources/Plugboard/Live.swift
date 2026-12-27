@@ -84,9 +84,10 @@ struct RunningStrip: View {
 					.font(.callout)
 					.padding(.horizontal, 12)
 					.padding(.vertical, 7)
-					.background(Color.accentColor.opacity(0.1), in: Capsule())
-					.overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.25)))
-					.contentShape(Capsule())
+					// Not a capsule: its border drew a stray line at each end.
+					.background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+					.overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.accentColor.opacity(0.25)))
+					.contentShape(Rectangle())
 				}
 				.buttonStyle(.plain)
 				.help(open ? "Hide the list" : "List what is running")
