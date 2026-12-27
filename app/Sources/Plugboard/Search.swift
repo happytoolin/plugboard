@@ -51,6 +51,37 @@ enum Fuzzy {
 		texts.compactMap { $0.flatMap { score(query, $0) } }.max()
 	}
 
+	/// Where a query's words are in a text, to mark them: everywhere it is as typed, else its letters in order.
+	/// Empty for a word that isn't there; ranges never overlap.
+	static func matches(_ query: String, in text: String) -> [Range<String.Index>] {
+		var marked: [Range<String.Index>] = []
+		for word in query.split(whereSeparator: \.isWhitespace) {
+			var whole: [Range<String.Index>] = []
+			while let range = text.range(of: word, options: .caseInsensitive, range: (whole.last?.upperBound ?? text.startIndex)..<text.endIndex) { whole.append(range) }
+			if !whole.isEmpty {
+				marked += whole
+			} else if Fuzzy.score(String(word), text) != nil {
+				var from = text.startIndex
+				var letters: [Range<String.Index>] = []
+				for letter in word {
+					guard let range = text.range(of: String(letter), options: .caseInsensitive, range: from..<text.endIndex) else { break }
+					letters.append(range)
+					from = range.upperBound
+				}
+				if letters.count == word.count { marked += letters }
+			}
+		}
+		var out: [Range<String.Index>] = []
+		for range in marked.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+			if let last = out.last, range.lowerBound <= last.upperBound {
+				out[out.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
+			} else {
+				out.append(range)
+			}
+		}
+		return out
+	}
+
 	/// Whether every word of the query appears in the text as it is (no fuzziness): for runs, whose
 	/// code and errors are long enough that scattered letters would match everything.
 	static func contains(_ query: String, _ text: String) -> Bool {
@@ -94,16 +125,67 @@ struct SettingEntry: Identifiable, Sendable {
 		SettingEntry(title: "Show in Dock", page: .general),
 		SettingEntry(title: "Show in menu bar", page: .general),
 		SettingEntry(title: "Open at login", page: .general),
-		SettingEntry(title: "Open Config", page: .general),
-		SettingEntry(title: "Open Logs", page: .general),
-		SettingEntry(title: "Agents connect to", page: .general),
+		SettingEntry(title: "Restart the background service", page: .general),
+		SettingEntry(title: "Address and port", page: .general),
+		SettingEntry(title: "Settings file", page: .general),
+		SettingEntry(title: "Logs", page: .general),
 		SettingEntry(title: "Tools without a rule", page: .approvals),
-		SettingEntry(title: "Follow the tool’s hints", page: .approvals),
-		SettingEntry(title: "Ask first", page: .approvals),
+		SettingEntry(title: "Ask before risky tools", page: .approvals),
+		SettingEntry(title: "Ask every time", page: .approvals),
 		SettingEntry(title: "Changes by agents", page: .access),
 		SettingEntry(title: "Lock settings", page: .access),
-		SettingEntry(title: "Ask me for every change", page: .access),
+		SettingEntry(title: "Ask before every change", page: .access),
 	]
+}
+
+/// One thing the search found, to open.
+enum SearchHit: Sendable {
+	case page(Page)
+	case setting(SettingEntry)
+	case server(Server)
+	case tool(CatalogEntry)
+	case run(Execution)
+}
+
+/// How a run found by search reads: the tools that match first, since a run of ten tools is cut short
+/// long before the one looked for, and the piece of its script or error when that is what matched.
+struct RunMatch: Equatable {
+	let title: String
+	let snippet: String?
+
+	init(title: String, snippet: String?) {
+		self.title = title
+		self.snippet = snippet
+	}
+
+	init(_ run: Execution, query: String) {
+		let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+		func has(_ word: String, _ text: String) -> Bool { text.localizedCaseInsensitiveContains(word) }
+		let tools = run.callGroups.map(\.tool)
+		let matching = tools.filter { tool in words.contains { has($0, tool) || has($0, Readable.tool(tool)) } }
+		if matching.isEmpty {
+			title = run.toolsHeadline
+		} else {
+			var names: [String] = []
+			for name in matching.map(Readable.tool) where !names.contains(name) { names.append(name) }
+			let rest = tools.count - matching.count
+			title = names.joined(separator: ", ") + (rest > 0 ? " and \(rest) more" : "")
+		}
+		// A word that isn't in the tools or the agent's name came from the error or the script.
+		let elsewhere = words.first { word in !tools.contains { has(word, $0) || has(word, Readable.tool($0)) } && !has(word, run.client) }
+		snippet = elsewhere.flatMap { word in [run.error ?? "", run.code].lazy.compactMap { Self.piece(of: $0, around: word) }.first }
+	}
+
+	/// The line that has the word, starting a little before it, so it shows in a narrow row.
+	static func piece(of text: String, around word: String) -> String? {
+		guard let found = text.range(of: word, options: .caseInsensitive) else { return nil }
+		let line = text.lineRange(for: found)
+		var from = text.index(found.lowerBound, offsetBy: -14, limitedBy: line.lowerBound) ?? line.lowerBound
+		// Not from the middle of a word, when there's a space to start after.
+		if from > line.lowerBound, let space = text[from..<found.lowerBound].firstIndex(of: " ") { from = text.index(after: space) }
+		let piece = text[from..<line.upperBound].prefix(160).trimmingCharacters(in: .whitespacesAndNewlines)
+		return (from > line.lowerBound ? "…" : "") + piece
+	}
 }
 
 /// What the sidebar's search found, best first in each group.
@@ -119,6 +201,11 @@ struct SearchResults: Sendable {
 
 	var isEmpty: Bool { pages.isEmpty && settings.isEmpty && servers.isEmpty && tools.isEmpty && runs.isEmpty }
 
+	/// The first result as listed: what Return opens.
+	var first: SearchHit? {
+		pages.first.map(SearchHit.page) ?? settings.first.map(SearchHit.setting) ?? servers.first.map(SearchHit.server) ?? tools.first.map(SearchHit.tool) ?? runs.first.map(SearchHit.run)
+	}
+
 	static let shownPerGroup = 8
 
 	/// Fuzzy for names (pages, settings, servers, tools); plain words for runs.
@@ -131,7 +218,7 @@ struct SearchResults: Sendable {
 		var results = SearchResults()
 		results.pages = ranked(Page.allCases) { Fuzzy.best(query, [$0.rawValue] + $0.keywords) }
 		results.settings = ranked(SettingEntry.all) { Fuzzy.score(query, $0.title) }
-		results.servers = ranked(servers) { Fuzzy.best(query, [$0.name, $0.note]) }
+		results.servers = ranked(servers) { Fuzzy.best(query, [$0.name, $0.displayName, $0.note]) }
 		let tools = ranked(tools) { tool in
 			// Any match on its name comes before a tool that only mentions the words in its summary.
 			if let name = Fuzzy.best(query, [tool.name, tool.id, tool.title]) { return 10_000 + name }

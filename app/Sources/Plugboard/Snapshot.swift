@@ -45,6 +45,28 @@ import SwiftUI
 		}
 	}
 
+	/// A sidebar's glass is drawn by the system, not the app: in a picture the selected row comes out
+	/// black, and the list another shade than what is around it. In their place, the color AppKit gives
+	/// the same selection without glass, and the window's own background.
+	static func flattenGlass(in window: NSWindow) {
+		func visit(_ view: NSView) {
+			if let glass = view as? NSVisualEffectView, glass.material == .sidebar { glass.isHidden = true }
+			if let glass = view as? NSVisualEffectView, glass.material == .selection, !glass.isHidden, let row = glass.superview {
+				glass.isHidden = true
+				row.addSubview(SelectionFill(frame: glass.frame), positioned: .below, relativeTo: glass)
+			}
+			view.subviews.forEach(visit)
+		}
+		if let view = window.contentView { visit(view) }
+	}
+
+	private final class SelectionFill: NSView {
+		override func draw(_ dirtyRect: NSRect) {
+			NSColor.unemphasizedSelectedContentBackgroundColor.setFill()
+			NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+		}
+	}
+
 	/// The window, title bar included, as a PNG.
 	static func capture(_ window: NSWindow, to url: URL) {
 		guard let view = window.contentView?.superview ?? window.contentView,

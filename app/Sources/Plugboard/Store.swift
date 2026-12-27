@@ -111,6 +111,8 @@ final class Store {
 	func loadSearch() async {
 		guard let client, searchLoaded.map({ $0.timeIntervalSinceNow < -30 }) ?? true else { return }
 		searchLoaded = .now
+		loadingSearch = catalog.isEmpty && searchRuns.isEmpty
+		defer { loadingSearch = false }
 		do {
 			let tools = try await client.get("api/catalog") as Lossy<CatalogEntry>
 			// Recipes have no page here; agents run them.
@@ -260,7 +262,9 @@ final class Store {
 	/// Loads that failed, shown in place with Try Again.
 	private(set) var toolsError: [String: String] = [:]
 	private(set) var traceErrors: [String: String] = [:]
-	private(set) var agentsError: String?
+	private(set) var agentsError: PlugFailure?
+	/// Whether the plug command is where the app looks for it. Without it nothing can start Plugboard.
+	private(set) var plugInstalled = true
 
 	/// Where the window is: the sidebar page, restored at launch (PLUGBOARD_SECTION overrides it).
 	/// Change it with `go(to:)`, so Back and Forward know.
@@ -320,6 +324,8 @@ final class Store {
 	private(set) var catalog: [CatalogEntry] = []
 	private(set) var searchRuns: [Execution] = []
 	private var searchLoaded: Date?
+	/// The tools and runs a search looks through are on their way: finding nothing means little yet.
+	private(set) var loadingSearch = false
 	/// Set by a link to Settings; the main window opens the Settings window and clears it.
 
 	private static func restoredSection() -> Page {
@@ -327,7 +333,7 @@ final class Store {
 		return UserDefaults.standard.string(forKey: "lastSection").flatMap(Page.init(rawValue:)) ?? .overview
 	}
 
-	private static let mismatch = "This app and the Plugboard daemon don’t match"
+	private static let mismatch = "This app and Plugboard’s background service don’t match"
 
 	private var client: DaemonClient?
 	private var loop: Task<Void, Never>?
@@ -336,9 +342,9 @@ final class Store {
 	private var announced: Set<String> = []
 	private var iconsAsked: Set<String> = []
 
-	var endpoint: URL? { client?.mcpURL }
+	var endpoint: URL? { usingFixtures ? URL(string: "http://127.0.0.1:41318/mcp") : client?.mcpURL }
 	/// The daemon's token, for the "connect by URL" details the user copies.
-	var agentToken: String? { client?.token }
+	var agentToken: String? { usingFixtures ? "made-up" : client?.token }
 	var enabledServers: [Server] { servers.filter(\.enabled) }
 	var needsUser: [Server] { servers.filter(\.needsUser) }
 	var readyServers: [Server] { servers.filter { $0.enabled && $0.usable == true } }
@@ -363,7 +369,7 @@ final class Store {
 		}
 		// PLUGBOARD_DEMO_PROBLEM shows a sample banner (for snapshots).
 		if ProcessInfo.processInfo.environment["PLUGBOARD_DEMO_PROBLEM"] != nil {
-			problem = Problem(title: "Couldn’t turn off linear", detail: "The daemon didn’t answer in time.", action: Problem.Action(label: "Try Again") {})
+			problem = Problem(title: "Couldn’t refresh the servers", detail: "Plugboard didn’t answer in time.", action: Problem.Action(label: "Try Again") {})
 		}
 		loop = Task {
 			await loadAgents()
@@ -381,7 +387,11 @@ final class Store {
 	/// One poll. Each value is set only when it changed: setting an observed value redraws everything
 	/// that reads it, even when it is equal, and this runs every few seconds.
 	func update() async {
-		if client == nil { client = await DaemonClient.find() }
+		if client == nil {
+			client = await DaemonClient.find()
+			let installed = Paths.plug != nil
+			if installed != plugInstalled { plugInstalled = installed }
+		}
 		guard let client else {
 			if daemon != .offline { daemon = .offline }
 			return
@@ -415,7 +425,7 @@ final class Store {
 		} catch {
 			Log.daemon.error("Runs failed: \(describe(error), privacy: .public)")
 		}
-		if section == .activity { await loadActivityStats() }
+		if section == .activity || section == .agents { await loadActivityStats() }
 	}
 
 	/// Polls that failed in a row. A busy daemon can miss one; the window shows it as stopped only
@@ -748,6 +758,18 @@ final class Store {
 		await update()
 	}
 
+	/// Stop and start the background service: one that doesn't answer, or an older one still running
+	/// after an update.
+	func restartDaemon() async {
+		guard !startingDaemon else { return }
+		startingDaemon = true
+		defer { startingDaemon = false }
+		let result = await runPlug(["daemon", "restart"])
+		if !result.ok { report("Couldn’t restart Plugboard", result.message) { await self.restartDaemon() } }
+		client = nil
+		await update()
+	}
+
 	// MARK: Agents and import
 
 	func loadAgents() async {
@@ -759,7 +781,7 @@ final class Store {
 			agentsError = nil
 		} catch {
 			Log.actions.error("Agents failed: \(describe(error), privacy: .public)")
-			agentsError = describe(error)
+			agentsError = PlugFailure(error)
 		}
 	}
 
@@ -1092,6 +1114,9 @@ final class Store {
 		toolsError = state.toolsErrors
 		traceErrors = state.traceErrors
 		agentsError = state.agentsError
+		plugInstalled = state.plugInstalled
+		startingDaemon = state.startingDaemon
+		loadingSearch = state.loadingSearch
 		busyAgents = state.busyAgents
 		signingIn = state.signingIn
 		registryErrors = state.registryErrors

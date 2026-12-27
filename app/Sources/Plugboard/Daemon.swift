@@ -1184,7 +1184,25 @@ struct PlugResult: Sendable {
 	let status: Int32
 	let stdout: String
 	let stderr: String
+	/// Set when plug itself never got to answer, so the app can say what solves it (see `PlugFailure`).
+	var code: String?
 	var ok: Bool { status == 0 }
+
+	enum Code {
+		static let missing = "plug_missing"
+		static let blocked = "plug_blocked"
+		static let damaged = "plug_damaged"
+	}
+
+	static let missing = PlugResult(status: -1, stdout: "", stderr: "The plug command isn’t installed. Plugboard’s window shows how to install it.", code: Code.missing)
+
+	/// macOS ended it before it could say anything. A file still marked as a download is one macOS
+	/// waits for the person to allow; any other is damaged (a signature that doesn't match its file).
+	static func killed(status: Int32, downloaded: Bool) -> PlugResult {
+		downloaded
+			? PlugResult(status: status, stdout: "", stderr: "macOS stopped the plug command. Allow it in System Settings, under Privacy & Security.", code: Code.blocked)
+			: PlugResult(status: status, stdout: "", stderr: "The plug command won’t start. Installing it again usually fixes this.", code: Code.damaged)
+	}
 	/// What to show when it failed: the error text, without the CLI's leading mark.
 	var message: String {
 		let text = (stderr.isEmpty ? stdout : stderr).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1194,7 +1212,7 @@ struct PlugResult: Sendable {
 
 /// Run the `plug` CLI off the main thread. Colors off; stdin only when `input` is given.
 func runPlug(_ arguments: [String], input: String? = nil) async -> PlugResult {
-	guard let plug = Paths.plug else { return PlugResult(status: -1, stdout: "", stderr: "The plug command was not found. Install it with: cd daemon && bun run install-local") }
+	guard let plug = Paths.plug else { return .missing }
 	return await withCheckedContinuation { continuation in
 		DispatchQueue.global().async {
 			let process = Process()
@@ -1210,7 +1228,7 @@ func runPlug(_ arguments: [String], input: String? = nil) async -> PlugResult {
 			do {
 				try process.run()
 			} catch {
-				continuation.resume(returning: PlugResult(status: -1, stdout: "", stderr: error.localizedDescription))
+				continuation.resume(returning: PlugResult(status: -1, stdout: "", stderr: error.localizedDescription, code: PlugResult.Code.damaged))
 				return
 			}
 			if let input {
@@ -1228,6 +1246,11 @@ func runPlug(_ arguments: [String], input: String? = nil) async -> PlugResult {
 			let outputData = stdout.fileHandleForReading.readDataToEndOfFile()
 			group.wait()
 			process.waitUntilExit()
+			if process.terminationReason == .uncaughtSignal, process.terminationStatus == SIGKILL, outputData.isEmpty, errors.data.isEmpty {
+				let downloaded = getxattr(plug.path(percentEncoded: false), "com.apple.quarantine", nil, 0, 0, 0) >= 0
+				continuation.resume(returning: .killed(status: process.terminationStatus, downloaded: downloaded))
+				return
+			}
 			continuation.resume(returning: PlugResult(status: process.terminationStatus, stdout: String(decoding: outputData, as: UTF8.self), stderr: String(decoding: errors.data, as: UTF8.self)))
 		}
 	}
@@ -1249,6 +1272,6 @@ func withJSONFlag(_ arguments: [String]) -> [String] {
 /// `plug <arguments> --json`, decoded.
 func plugJSON<T: Decodable>(_ arguments: [String], as type: T.Type = T.self) async throws -> T {
 	let result = await runPlug(withJSONFlag(arguments))
-	guard result.ok else { throw DaemonError(message: result.message) }
+	guard result.ok else { throw DaemonError(message: result.message, code: result.code) }
 	return try JSONDecoder().decode(T.self, from: Data(result.stdout.utf8))
 }

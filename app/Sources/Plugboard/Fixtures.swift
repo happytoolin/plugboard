@@ -32,7 +32,10 @@ enum Fixtures {
 		var loadingStats = false
 		var toolsErrors: [String: String] = [:]
 		var traceErrors: [String: String] = [:]
-		var agentsError: String?
+		var agentsError: PlugFailure?
+		var plugInstalled = true
+		var startingDaemon = false
+		var loadingSearch = false
 		var busyAgents: Set<String> = []
 		var signingIn: Set<String> = []
 		var registryMissing = false
