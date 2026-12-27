@@ -24,7 +24,7 @@ Connect each server once. Every agent gets them all, writes small scripts instea
 <a href="docs/video/plugboard.mp4">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/overview.png">
-    <img src="docs/video/plugboard.webp" width="100%" alt="Plugboard in 24 seconds: eight servers plug into it, every agent gets them all, an agent writes one script instead of a dozen calls, a risky call waits for an answer, and Activity shows the run">
+    <img src="docs/video/plugboard.webp" width="100%" alt="Plugboard in 34 seconds: eight servers plug into it, every agent gets them all, an agent writes one script instead of a dozen calls, a misspelled argument is caught and corrected, the agent suggests improvements that you approve, a risky call waits for an answer, and Activity shows the run">
   </picture>
 </a>
 
@@ -57,6 +57,8 @@ Any other MCP client connects by [command or URL](docs/reference.md#connecting-a
   <tr><td width="190"><b>Connect once</b></td><td>Sign in to each server once, in Plugboard. No copying URLs and keys into five config files.</td></tr>
   <tr><td width="190"><b>Fewer tokens</b></td><td>Agents see four tools instead of hundreds. They write a short script that calls your servers and returns only what matters, so a 100 KB log search reaches the agent as a few lines.</td></tr>
   <tr><td width="190"><b>You stay in charge</b></td><td>Mark a server read-only, ask before a tool runs, or block it. Risky calls wait for your answer.</td></tr>
+  <tr><td width="190"><b>Mistakes stop early</b></td><td>Every call is checked before it is sent. A wrong name or argument comes back with what it should have been, so the agent corrects itself.</td></tr>
+  <tr><td width="190"><b>Tools get better</b></td><td>Your agent studies what keeps failing and suggests notes, saved scripts, and shorter replies. Nothing changes until you approve it.</td></tr>
   <tr><td width="190"><b>See what happened</b></td><td>Every run and every call: what was sent, what came back, and how many tokens it saved.</td></tr>
   <tr><td width="190"><b>Find servers fast</b></td><td>Discover lists well-known companies' own servers first, then the MCP Registry. Import brings in the ones your agents already use.</td></tr>
   <tr><td width="190"><b>Private by default</b></td><td>It listens only on your Mac. Agents never see your keys.</td></tr>
