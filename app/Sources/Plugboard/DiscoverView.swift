@@ -97,6 +97,8 @@ struct DiscoverView: View {
 	@State private var category = Gallery.hooks?.category ?? ""
 	@State private var officialOnly = Gallery.hooks?.officialOnly ?? false
 
+	private static let others = "From others"
+
 	private var manual: some View {
 		Button("Add by URL or Command…") { store.sheet = .addServer }
 	}
@@ -164,11 +166,14 @@ struct DiscoverView: View {
 						}
 					}.padding(.top, 76)
 				} else {
-					let groups = Dictionary(grouping: visible) { key.isEmpty && group.isEmpty ? $0.category ?? "Other" : "" }
-					let order = visible.map { $0.category ?? "Other" }
+					let groups = Dictionary(grouping: visible) { key.isEmpty ? (group.isEmpty ? $0.category ?? "Other" : "") : $0.official ? "Official" : Self.others }
+					let order = key.isEmpty ? visible.map { $0.category ?? "Other" } : ["Official", Self.others]
 					ForEach(groups.keys.sorted { (order.firstIndex(of: $0) ?? 0) < (order.firstIndex(of: $1) ?? 0) }, id: \.self) { section in
 						if !section.isEmpty {
 							Text(section).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+							if section == Self.others {
+								Text("Anyone can publish these. Plugboard hasn’t checked them.").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.top, -12)
+							}
 						}
 						LazyVGrid(columns: [GridItem(.adaptive(minimum: 285), spacing: 14)], spacing: 14) {
 							ForEach(groups[section] ?? []) { entry in
@@ -211,6 +216,12 @@ private struct DiscoverCard: View {
 	let entry: DiscoverEntry
 	let open: (Bool) -> Void
 
+	/// Claude's and ChatGPT's own directories, where somebody looked at it first.
+	private var listed: String? {
+		let by = (entry.listedBy ?? []).filter { $0 != "integrations.sh" }
+		return by.isEmpty ? nil : "in \(by.joined(separator: " and "))’s directory"
+	}
+
 	var body: some View {
 		VStack(alignment: .leading, spacing: 10) {
 			HStack(alignment: .top, spacing: 12) {
@@ -219,7 +230,7 @@ private struct DiscoverCard: View {
 					Text(entry.displayTitle).font(.headline).lineLimit(1).help(entry.displayTitle)
 					HStack(spacing: 4) {
 						if entry.official { Image(systemName: "checkmark.seal.fill").foregroundStyle(.blue).help("Official server checked by Plugboard") }
-						Text(entry.official ? "Official · \(entry.publisher)" : entry.publisher).lineLimit(1)
+						Text(entry.official ? "Official · \(entry.publisher)" : [entry.publisher, listed].compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
 					}
 					.font(.caption)
 					.foregroundStyle(.secondary)
@@ -300,6 +311,8 @@ private struct DiscoverAddSheet: View {
 	@State private var values: [String: String] = [:]
 	@State private var note = ""
 	@State private var readOnly = false
+	@State private var clientId = ""
+	@State private var clientSecret = ""
 	@State private var adding = false
 	@State private var error: String? = Gallery.hooks?.sheetError
 
@@ -333,22 +346,13 @@ private struct DiscoverAddSheet: View {
 					LabeledContent(entry.install.url == nil ? "Runs on this Mac" : "Connects to") {
 						Text(verbatim: entry.destination).font(.callout.monospaced()).textSelection(.enabled)
 					}
-					if entry.needsOwnApp == true {
-						Text("Register your own app with \(entry.title). After adding the server, replace CLIENT_ID with your app’s client ID and run this in Terminal.")
-						HStack {
-							Text(authCommand).font(.callout.monospaced()).textSelection(.enabled)
-							Button("Copy", systemImage: "doc.on.doc") { copy(authCommand) }.labelStyle(.iconOnly)
-						}
-						if let page = entry.appsUrl.flatMap(URL.init(string:)), page.scheme == "https" {
-							Link("Make an app at \(page.host() ?? entry.title)", destination: page)
-						}
-					}
+					if entry.needsOwnApp == true { ownApp }
 					if !inspecting { fields }
 				}
 				.frame(maxWidth: .infinity, alignment: .leading).padding(4)
 			}
 			.scrollBounceBehavior(.basedOnSize)
-			.frame(maxHeight: 286)
+			.frame(maxHeight: 440)
 			.fixedSize(horizontal: false, vertical: true)
 			HStack {
 				if let website = entry.websiteUrl.flatMap(URL.init(string:)), ["https", "http"].contains(website.scheme) {
@@ -372,20 +376,53 @@ private struct DiscoverAddSheet: View {
 		}
 	}
 
-	private var authCommand: String {
-		let safe = name.range(of: "^[A-Za-z0-9._-]+$", options: .regularExpression) != nil
-		return "plug auth \(safe ? name : "SERVER_NAME") --client-id CLIENT_ID"
+	/// Where the company sends the browser back to: it has to know this address beforehand.
+	private var redirect: String? {
+		guard let endpoint = store.endpoint, var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
+		parts.path = "/oauth/callback"
+		return parts.url?.absoluteString
+	}
+
+	/// For a company that lets in only apps it knows: what to do there, then what to bring back.
+	@ViewBuilder private var ownApp: some View {
+		Text("\(entry.title) lets in only apps it knows, so it needs one of your own:").fixedSize(horizontal: false, vertical: true)
+		VStack(alignment: .leading, spacing: 8) {
+			HStack(spacing: 6) {
+				Text("1.")
+				if let page = entry.appsUrl.flatMap(URL.init(string:)), page.scheme == "https" {
+					Link("Make an app at \(page.host() ?? entry.title)", destination: page)
+				} else {
+					Text("Make an app with \(entry.title)")
+				}
+			}
+			if let redirect {
+				HStack(spacing: 6) {
+					Text("2. Give it this redirect URL:")
+					Text(redirect).font(.callout.monospaced()).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+					CopyButton(value: redirect, name: "Redirect URL", iconOnly: true)
+				}
+			}
+			Text("3. Copy its client ID and secret \(inspecting ? "for the next step" : "here")")
+		}
+		if !inspecting {
+			Form {
+				TextField("Client ID", text: $clientId)
+				SecureField("Client secret", text: $clientSecret, prompt: Text("If it has one"))
+			}.formStyle(.columns)
+		}
 	}
 
 	@ViewBuilder private var fields: some View {
 		if store.servers.contains(where: { $0.name == entry.suggestedName }) {
-			Text("“\(entry.suggestedName)” is already in use. Choose a different name for this connection.")
+			Text("You already have \(store.title(of: entry.suggestedName)). This adds another one, for a second account or workspace.")
 				.font(.callout).foregroundStyle(.secondary)
 		}
 		Form {
 			TextField("Name in Plugboard", text: $name)
 			ForEach(entry.install.inputs) { input in
-				let label = input.required ? input.name : "\(input.name) (optional)"
+				// "Authorization" is the header's name; what the person has is a token.
+				let title = wantsBearer(input) ? "Token" : input.name
+				let label = input.required ? title : "\(title) (optional)"
 				if input.secret {
 					SecureField(label, text: binding(input))
 				} else {
@@ -395,7 +432,8 @@ private struct DiscoverAddSheet: View {
 					Text(hint).font(.callout).foregroundStyle(.secondary)
 				}
 			}
-			Toggle("Read-only", isOn: $readOnly).help("Agents can only use tools the server marks read-only")
+			Toggle("Read-only", isOn: $readOnly)
+			Text(readOnlyMeans).font(.callout).foregroundStyle(.secondary)
 			TextField("Note for agents", text: $note, prompt: Text("Optional"))
 		}.formStyle(.columns)
 		if entry.install.inputs.contains(where: \.secret) {
@@ -412,6 +450,7 @@ private struct DiscoverAddSheet: View {
 
 	private var ready: Bool {
 		name.range(of: "^[A-Za-z0-9._-]+$", options: .regularExpression) != nil
+			&& (entry.needsOwnApp != true || !clientId.trimmingCharacters(in: .whitespaces).isEmpty)
 			&& entry.install.inputs.allSatisfy { !$0.required || !(values[$0.id] ?? "").isEmpty }
 	}
 
@@ -422,6 +461,10 @@ private struct DiscoverAddSheet: View {
 		return "\(base)-\(n)"
 	}
 
+	private func wantsBearer(_ input: DiscoverEntry.Input) -> Bool {
+		input.name.lowercased() == "authorization" && input.description?.localizedCaseInsensitiveContains("bearer") == true
+	}
+
 	/// The description, without the format the app takes care of itself.
 	private func hint(_ input: DiscoverEntry.Input) -> String? {
 		guard let text = input.description else { return nil }
@@ -430,7 +473,7 @@ private struct DiscoverAddSheet: View {
 
 	/// A bare token where the server wants "Bearer <token>": the person pastes what the company gave them.
 	private func bearer(_ input: DiscoverEntry.Input, _ value: String) -> String {
-		let wants = input.name.lowercased() == "authorization" && input.description?.localizedCaseInsensitiveContains("bearer") == true
+		let wants = wantsBearer(input)
 		let token = value.trimmingCharacters(in: .whitespacesAndNewlines)
 		return wants && !token.contains(" ") ? "Bearer \(token)" : value
 	}
@@ -451,11 +494,18 @@ private struct DiscoverAddSheet: View {
 			error = result.message
 			return
 		}
+		if entry.needsOwnApp == true {
+			// The secret goes in on stdin, never as an argument other programs can read.
+			let id = clientId.trimmingCharacters(in: .whitespacesAndNewlines), secret = clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+			let saved = await runPlug(["edit", name, "--client-id", id] + (secret.isEmpty ? [] : ["--client-secret", "-"]), input: secret.isEmpty ? nil : secret)
+			// It was added; what is missing can be given again on its own.
+			if !saved.ok { store.report("Added \(entry.title), but couldn’t save its app", saved.message) }
+		}
 		await store.update()
 		dismiss()
 		// Open the new server's page: its safety review is the first thing to see.
 		store.navigate(to: .servers(name))
 		// A remote that wants OAuth shows up as needing sign-in: start it now.
-		if entry.needsOwnApp != true, let added = store.servers.first(where: { $0.name == name }), added.canSignIn { await store.signIn(name) }
+		if let added = store.servers.first(where: { $0.name == name }), added.canSignIn { await store.signIn(name) }
 	}
 }

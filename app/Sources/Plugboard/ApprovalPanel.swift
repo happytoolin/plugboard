@@ -371,7 +371,6 @@ private struct FieldRow: View {
 	var body: some View {
 		VStack(alignment: .leading, spacing: 4) {
 			if case .toggle = field.kind {
-				Divider()
 				Toggle(field.title, isOn: flag).toggleStyle(.switch).controlSize(.small)
 			} else {
 				HStack(spacing: 6) {

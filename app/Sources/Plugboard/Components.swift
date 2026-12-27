@@ -89,6 +89,10 @@ extension NSImage {
 /// background, sections under quiet titles that scroll with the page, and a hairline under each row.
 /// Pages use it instead of List, whose background takes the desktop's tint on macOS 26 and whose
 /// section titles stick under the toolbar in a lighter band of their own.
+/// What Read-only does, the same words everywhere: other tools aren't barred, they wait for the user (`decide` in
+/// daemon/src/policy/policy.ts).
+let readOnlyMeans = "Tools marked read-only run. Anything else asks you first."
+
 struct RowsPage<Content: View>: View {
 	@ViewBuilder let content: () -> Content
 

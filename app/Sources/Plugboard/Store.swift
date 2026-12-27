@@ -556,6 +556,10 @@ final class Store {
 		registryLoading.insert(query)
 		registryErrors[query] = nil
 		defer { registryLoading.remove(query) }
+		// The popular list at hand shows at once, however old; the current one takes its place.
+		if query.isEmpty, registry[query] == nil, let atHand = try? await plugJSON(["discover", "--cached"], as: DiscoverList.self), !atHand.entries.isEmpty {
+			registry[query] = RegistryList(entries: atHand.entries, fetched: .distantPast, servers: names)
+		}
 		do {
 			let list = try await plugJSON(["discover"] + (query.isEmpty ? [] : ["--", query]), as: DiscoverList.self)
 			registry[query] = RegistryList(entries: list.entries, fetched: .now, servers: names)

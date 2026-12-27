@@ -69,12 +69,13 @@ struct AddServerSheet: View {
 							SecureField("Value", text: $value, prompt: Text("Value")).labelsHidden()
 						}
 					}
-					Text("Optional. Recognized keys go to the vault.")
+					Text("Optional. Keys are kept encrypted in Plugboard’s vault.")
 						.font(.caption).foregroundStyle(.secondary)
 				case .json:
 					TextField("Name", text: nameBinding, prompt: Text("Required"))
 					LabeledContent("Server JSON") {
 						TextEditor(text: $json)
+							.onChange(of: json) { _, text in if !nameEdited, let found = nameInJSON(text) { name = found } }
 							.font(.system(.callout, design: .monospaced))
 							.frame(height: 82)
 							.accessibilityLabel("Server JSON")
@@ -89,8 +90,7 @@ struct AddServerSheet: View {
 					}
 				}
 				Toggle("Read-only", isOn: $readOnly)
-					.help("Agents may only run the tools the server marks read-only")
-				Text(kind == .local ? "Limits agent tools only. Local permissions stay the same." : "Agents can only use tools the server marks read-only.")
+				Text(kind == .local ? "\(readOnlyMeans) The command itself runs with your own permissions on this Mac." : readOnlyMeans)
 					.font(.caption).foregroundStyle(.secondary)
 				TextField("Note for agents", text: $note, prompt: Text(notePrompt))
 			}
@@ -103,7 +103,7 @@ struct AddServerSheet: View {
 					.textSelection(.enabled)
 			}
 			HStack {
-				if kind == .json { Text("Recognized keys go to the vault.").font(.caption).foregroundStyle(.secondary) }
+				if kind == .json { Text("Keys in it are kept encrypted in Plugboard’s vault.").font(.caption).foregroundStyle(.secondary) }
 				Spacer()
 				Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
 				Button(adding ? "Adding…" : "Add Server") { Task { await add() } }
@@ -181,6 +181,14 @@ struct AddServerSheet: View {
 	}
 }
 
+/// The server's name in a pasted `{"mcpServers": {"linear": {…}}}`, or `{"linear": {…}}`, when there is just one.
+func nameInJSON(_ text: String) -> String? {
+	guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return nil }
+	let servers = (object["mcpServers"] ?? object["servers"]) as? [String: Any] ?? object
+	guard servers.count == 1, let (name, entry) = servers.first, entry is [String: Any], name.range(of: "^[A-Za-z0-9._-]+$", options: .regularExpression) != nil else { return nil }
+	return name
+}
+
 /// The settings file a warning is about ("Could not read ~/.cursor/mcp.json; skipped"), when it is there to show.
 func fileNamed(in warning: String) -> URL? {
 	guard let match = warning.firstMatch(of: /(~|\/)[^;:"“”]*\.(json|jsonc|toml|yaml|yml)/) else { return nil }
@@ -243,8 +251,11 @@ struct ImportSheet: View {
 				if let loadError {
 					Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.orange)
 					Text("Couldn’t scan agent settings").font(.headline)
-					Text(loadError).foregroundStyle(.secondary).textSelection(.enabled)
-					Button("Try Again") { scan += 1 }.keyboardShortcut(.defaultAction)
+					Text(settingsMistake(loadError) ?? loadError).foregroundStyle(.secondary).multilineTextAlignment(.center).textSelection(.enabled).frame(maxWidth: 420)
+					HStack {
+						if settingsMistake(loadError) != nil { Button("Open Settings File") { NSWorkspace.shared.open(Paths.config) } }
+						Button("Try Again") { scan += 1 }.keyboardShortcut(.defaultAction)
+					}
 				} else if let list {
 					if let warnings = list.warnings, !warnings.isEmpty {
 						HStack {

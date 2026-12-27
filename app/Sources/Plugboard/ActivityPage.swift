@@ -24,9 +24,13 @@ struct ActivityView: View {
 				ContentUnavailableView {
 					Label("No completed runs yet", systemImage: "waveform.path.ecg")
 				} description: {
-					Text(connected ? "Ask a connected agent to use a tool through Plugboard. Its calls will appear here." : "Connect an agent, then ask it to use a tool through Plugboard.")
+					Text(connected ? "Paste a question into your agent. What it runs appears here." : "Connect an agent, then ask it to use a tool through Plugboard.")
 				} actions: {
-					Button(connected ? "View Agents" : "Connect an Agent") { store.go(to: Place(page: .agents)) }
+					if connected {
+						CopyQuestion(question: SetupSteps.question(for: store.servers))
+					} else {
+						Button("Connect an Agent") { store.go(to: Place(page: .agents)) }.buttonStyle(.borderedProminent)
+					}
 				}
 			} else {
 				HStack(spacing: 0) {
@@ -582,6 +586,9 @@ struct RunInspector: View {
 						.padding(10)
 						.frame(maxWidth: .infinity, alignment: .leading)
 						.background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+					if run.failedCalls == 0, !run.calls.isEmpty {
+						Text(run.calls.count == 1 ? "Its call went through. The script itself failed." : "Its \(run.calls.count) calls went through. The script itself failed.").font(.callout).foregroundStyle(.secondary)
+					}
 				}
 				calls
 				if let output = run.outputPreview, !output.isEmpty {

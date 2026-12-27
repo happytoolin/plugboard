@@ -3,7 +3,7 @@ import type { HttpServerConfig } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
 import { offPattern } from "../policy/policy.ts";
 import { vaultOAuthStore } from "../secrets/oauth-store.ts";
-import { hasReferences } from "../secrets/resolve.ts";
+import { hasReferences, secretAccount } from "../secrets/resolve.ts";
 import { vault } from "../secrets/vault.ts";
 import { flag, parseArgs, UsageError } from "./args.ts";
 import type { Context } from "./context.ts";
@@ -41,11 +41,11 @@ async function setEnabled(ctx: Context, argv: string[], enabled: boolean): Promi
 	return 0;
 }
 
-/** `plug edit <server> [--url URL] [--note TEXT | --no-note] [--read-only | --writable] [--unwrap | --no-unwrap]` */
+/** `plug edit <server> [--url URL] [--client-id ID] [--client-secret -] [--note TEXT | --no-note] [--read-only | --writable] [--unwrap | --no-unwrap]` */
 export async function editCommand(ctx: Context, argv: string[]): Promise<number> {
-	const args = parseArgs(argv, { values: ["note", "url"] });
+	const args = parseArgs(argv, { values: ["note", "url", "client-id", "client-secret"] });
 	const [name] = args.positionals;
-	const usage = "Usage: plug edit <server> [--url URL] [--note TEXT | --no-note] [--read-only | --writable] [--unwrap | --no-unwrap]";
+	const usage = "Usage: plug edit <server> [--url URL] [--client-id ID] [--client-secret -] [--note TEXT | --no-note] [--read-only | --writable] [--unwrap | --no-unwrap]";
 	if (!name) throw new UsageError(usage);
 	const { config, path } = await ctx.config();
 	const server = config.servers[name];
@@ -61,6 +61,14 @@ export async function editCommand(ctx: Context, argv: string[]): Promise<number>
 		if (moved.signedOut) more.push(hint(`its sign-in was for the old address: plug auth ${name}`));
 		if (moved.changed && moved.keys.length) more.push(`${sym.warn()} ${moved.keys.join(", ")} ${moved.keys.length === 1 ? "holds a key that now goes" : "hold keys that now go"} to ${new URL(moved.url).host}`);
 		if (moved.refresh) more.push(describeRefresh(moved.refresh));
+	}
+	const clientId = flag(args, "client-id")?.trim();
+	const clientSecret = flag(args, "client-secret");
+	if (clientId !== undefined || clientSecret !== undefined) {
+		if (server.kind !== "http") throw new UsageError(`${name} is a local server; it has no sign-in`);
+		await setOwnApp(ctx, path, name, clientId, clientSecret);
+		changes.push(clientSecret === undefined ? "client ID saved" : "client ID and secret saved, the secret in the vault");
+		more.push(hint(`plug auth ${name}`));
 	}
 	const note = flag(args, "note");
 	if (note !== undefined || args.booleans.has("no-note")) {
@@ -82,6 +90,26 @@ export async function editCommand(ctx: Context, argv: string[]): Promise<number>
 	if (changes.length === 0) throw new UsageError(usage);
 	emit(ctx, [`${sym.ok()} ${c.bold(name)}: ${changes.join(", ")}`, ...more.map((line) => `  ${line}`)].join("\n"), { server: name, changes, ...(moved ?? {}) });
 	return 0;
+}
+
+/**
+ * The user's own app at a company that lets in only apps it knows (Slack, HubSpot): the id and secret it signs in
+ * with. The secret comes on stdin, never as an argument that other processes can read, and goes to the vault.
+ */
+async function setOwnApp(ctx: Context, path: string, name: string, clientId: string | undefined, clientSecret: string | undefined): Promise<void> {
+	if (clientId !== undefined && !/^[\x21-\x7e]{1,500}$/.test(clientId)) throw new UsageError("--client-id must be the id the company gave your app, without spaces");
+	if (clientSecret !== undefined && clientSecret !== "-") throw new UsageError("Pass --client-secret - and give the secret on stdin, so it doesn't show in the process list or your shell's history");
+	const secret = clientSecret === undefined ? undefined : (await Bun.stdin.text()).trim();
+	if (secret === "") throw new UsageError("The client secret is empty");
+	if (secret !== undefined) {
+		const key = `${name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-")}-client-secret`;
+		await vault().set(secretAccount(key), secret);
+		ctx.reloadConfig(await setServerField(path, name, "clientSecret", `\${secret:${key}}`));
+	}
+	if (clientId !== undefined) ctx.reloadConfig(await setServerField(path, name, "clientId", clientId));
+	ctx.reloadConfig(await setServerField(path, name, "auth", "oauth"));
+	// An earlier sign-in, or a try at one, belongs to another app.
+	await vault().delete(`oauth:${name}`);
 }
 
 interface UrlChange {

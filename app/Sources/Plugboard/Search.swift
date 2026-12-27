@@ -173,7 +173,9 @@ struct RunMatch: Equatable {
 		}
 		// A word that isn't in the tools or the agent's name came from the error or the script.
 		let elsewhere = words.first { word in !tools.contains { has(word, $0) || has(word, Readable.tool($0)) } && !has(word, run.client) }
-		snippet = elsewhere.flatMap { word in [run.error ?? "", run.code].lazy.compactMap { Self.piece(of: $0, around: word) }.first }
+		snippet = elsewhere.flatMap { word in
+			Self.piece(of: run.error ?? "", around: word).map { "Error: \($0)" } ?? Self.piece(of: run.code, around: word).map { "Script: \($0)" }
+		}
 	}
 
 	/// The line that has the word, starting a little before it, so it shows in a narrow row.
@@ -184,7 +186,10 @@ struct RunMatch: Equatable {
 		// Not from the middle of a word, when there's a space to start after.
 		if from > line.lowerBound, let space = text[from..<found.lowerBound].firstIndex(of: " ") { from = text.index(after: space) }
 		let piece = text[from..<line.upperBound].prefix(160).trimmingCharacters(in: .whitespacesAndNewlines)
-		return (from > line.lowerBound ? "…" : "") + piece
+		// The quotes, commas, and brackets a line of code ends in say nothing here.
+		let ending = CharacterSet(charactersIn: "\"'`,;(){}[]").union(.whitespaces)
+		let clean = piece.trimmingCharacters(in: ending)
+		return (from > line.lowerBound ? "…" : "") + (clean.localizedCaseInsensitiveContains(word) ? clean : piece)
 	}
 }
 

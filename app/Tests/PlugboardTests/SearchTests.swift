@@ -53,7 +53,7 @@ struct SearchTests {
 		let byScript = RunMatch(run, query: "taxrate")
 		#expect(byScript.title == run.toolsHeadline)
 		#expect(byScript.snippet?.contains("TaxRate table") == true)
-		#expect(byScript.snippet?.hasPrefix("…") == true)
+		#expect(byScript.snippet?.hasPrefix("Script: …") == true)
 		// The agent's name is on the row already.
 		#expect(RunMatch(run, query: "claude").snippet == nil)
 	}

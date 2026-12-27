@@ -49,8 +49,14 @@ enum PlugFailure: Error, Equatable {
 		case .blocked: "It does this with downloads from developers it doesn’t know. Allow plug in System Settings, under Privacy & Security, then come back here."
 		case .damaged: "Installing it again usually fixes this. Run this in Terminal, in the Plugboard folder, then come back here:"
 		case .mismatch: "The app can’t read what plug answered. Install both again from the same Plugboard folder, in Terminal:"
-		case let .failed(message): message.isEmpty ? "The plug command stopped without saying why." : message
+		case let .failed(message): file.map { "Plugboard isn’t allowed to read \(($0.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath). Allow it for your user, then try again." } ?? (message.isEmpty ? "The plug command stopped without saying why." : message)
 		}
+	}
+
+	/// The file a "permission denied" is about: the text is Node's, for programmers.
+	var file: URL? {
+		guard case let .failed(message) = self, message.contains("EACCES") || message.contains("EPERM"), let match = message.firstMatch(of: /open '([^']+)'/) else { return nil }
+		return URL(filePath: String(match.output.1))
 	}
 
 	/// What to run in Terminal to solve it (README, "Install").
@@ -86,6 +92,7 @@ struct PlugFailureRow: View {
 			case .blocked:
 				Button("Open Privacy & Security") { PlugFailure.openPrivacySettings() }
 			case .failed:
+				if let file = failure.file { Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) } }
 				Button(retrying ? "Trying…" : "Try Again") {
 					retrying = true
 					Task {

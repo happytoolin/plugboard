@@ -28,6 +28,18 @@ enum Log {
 	static let actions = Logger(subsystem: "dev.plugboard.app", category: "actions")
 }
 
+/// A mistake in Plugboard's settings file, in words: plug says "Invalid config …/config.jsonc: - CommaExpected at
+/// line 4, column 5", which is for programmers. Nil for any other message.
+func settingsMistake(_ message: String) -> String? {
+	guard message.contains("Invalid config") else { return nil }
+	let words = ["CommaExpected": "a comma is missing", "ColonExpected": "a colon is missing", "ValueExpected": "a value is missing", "PropertyNameExpected": "a name in quotes is missing", "CloseBraceExpected": "a closing } is missing", "CloseBracketExpected": "a closing ] is missing", "UnexpectedEndOfString": "a closing quote is missing", "InvalidSymbol": "there is a word that doesn’t belong"]
+	guard let found = message.firstMatch(of: /([A-Za-z]+) at line (\d+)/) else {
+		let first = message.components(separatedBy: "\n").dropFirst().first?.trimmingCharacters(in: CharacterSet(charactersIn: " -"))
+		return "Plugboard’s settings file has a mistake\(first.map { ": \($0)" } ?? ".")"
+	}
+	return "Plugboard’s settings file has a mistake on line \(found.output.2)\(words[String(found.output.1)].map { ": \($0)." } ?? ".")"
+}
+
 /// Plain words for an error from the daemon, the network, or the plug command.
 func describe(_ error: Error) -> String {
 	if let error = error as? DaemonError { return error.message }

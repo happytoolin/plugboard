@@ -52,8 +52,10 @@ struct ServerDetailView: View {
 			Section {
 				Toggle("On", isOn: Binding(get: { server.enabled }, set: { on in Task { await store.setEnabled(name, on) } }))
 					.help(server.enabled ? "Agents can use this server." : "Agents don’t see this server. Nothing is deleted.")
-				Toggle("Read-only", isOn: Binding(get: { server.readOnly }, set: { on in Task { await store.setReadOnly(name, on) } }))
-					.help("Tools the server marks read-only run. Anything else asks you first, call by call.")
+				Toggle(isOn: Binding(get: { server.readOnly }, set: { on in Task { await store.setReadOnly(name, on) } })) {
+					Text("Read-only")
+					Text(readOnlyMeans)
+				}
 				LabeledContent("Note for agents") {
 					ZStack(alignment: .trailing) {
 						// Its own prompt: the field's is as dark as a note would be, or stands on the other side.
@@ -269,6 +271,8 @@ struct ServerDetailView: View {
 			}
 			ForEach(shown.prefix(toolLimit)) { tool in
 				ToolRow(tool: tool, server: name)
+					// Their settings are kept, and mean nothing until it is on again.
+					.opacity(server.enabled ? 1 : 0.5)
 			}
 			if toolLimit > 0, shown.count > toolLimit {
 				HStack {
@@ -408,7 +412,7 @@ private struct EventTypeRow: View {
 			}
 		} label: {
 			VStack(alignment: .leading, spacing: 2) {
-				Text(type.name)
+				Text(Readable.field(type.name)).help(type.name)
 				Text(caption)
 					.font(.caption)
 					.foregroundStyle(subscription?.troubled == true ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
@@ -443,7 +447,7 @@ private struct EventSubscriptionRow: View {
 			}
 		} label: {
 			VStack(alignment: .leading, spacing: 2) {
-				Text(nested ? "Only \(subscription.argumentsText)" : subscription.arguments.isEmpty ? subscription.name : "\(subscription.name), \(subscription.argumentsText)")
+				Text(nested ? "Only \(subscription.argumentsText)" : subscription.arguments.isEmpty ? Readable.field(subscription.name) : "\(Readable.field(subscription.name)), \(subscription.argumentsText)").help(subscription.name)
 				Text([statusText(subscription), subscription.createdBy == "user" ? nil : "Set up by \(AgentIcon.name(subscription.createdBy, in: store))."].compactMap { $0 }.joined(separator: " "))
 					.font(.caption)
 					.foregroundStyle(subscription.troubled ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))

@@ -91,9 +91,11 @@ struct SetupSteps: View {
 		if setup.next == step { Button(title, action: action).buttonStyle(.borderedProminent) } else { Button(title, action: action) }
 	}
 
+	private var question: String { Self.question(for: store.servers) }
+
 	/// Something any agent can do at once, with a server that works, and that only reads.
-	private var question: String {
-		let ready = store.servers.first { $0.group == .ready && ($0.tools ?? 0) > 0 }
+	static func question(for servers: [Server]) -> String {
+		let ready = servers.first { $0.group == .ready && ($0.tools ?? 0) > 0 }
 		return ready.map { "Use Plugboard to find out what you can do with \($0.displayName), then try one tool that only reads." } ?? "Use Plugboard to find out which of my servers you can use."
 	}
 
@@ -105,7 +107,7 @@ struct SetupSteps: View {
 }
 
 /// Copies a first question for the agent, and says it did.
-private struct CopyQuestion: View {
+struct CopyQuestion: View {
 	let question: String
 	@State private var copied = false
 

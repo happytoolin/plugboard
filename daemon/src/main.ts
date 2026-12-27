@@ -21,7 +21,8 @@ Servers
   plug rm <name>                  remove a server and its tokens
   plug enable|disable <name>      turn a server on or off (nothing is deleted)
   plug edit <name>                change its URL, note, or read-only (--url URL, --note TEXT, --read-only,
-                                  --writable), or list a gateway's tools here (--unwrap, --no-unwrap; Executor)
+                                  --writable), give it your own app's id and secret to sign in with
+                                  (--client-id ID, --client-secret - on stdin), or list a gateway's tools here (--unwrap, --no-unwrap; Executor)
   plug auth <name>                sign in with OAuth (--client-id ID, --logout)
   plug refresh [name…]            reload tool lists into the catalog
   plug secret set|rm|ls [NAME]    manage secrets used as \${secret:NAME}

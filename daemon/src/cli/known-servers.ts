@@ -24,7 +24,7 @@ export interface KnownServer {
 	description?: string;
 	/** A header it can't do without, also where the registry calls it optional. */
 	key?: { header: string; description: string };
-	/** The company lets in only apps it knows: the person makes one there and gives its client id (plug auth --client-id). */
+	/** The company lets in only apps it knows: the person makes one there and gives its client id and secret (plug edit). */
 	ownApp?: boolean;
 	/** Where to make that app. */
 	appsUrl?: string;

@@ -8,7 +8,8 @@ import type { PlugConfig } from "../config/types.ts";
 import { hasReferences, secretAccount } from "../secrets/resolve.ts";
 import { vault } from "../secrets/vault.ts";
 import { flag, pairs, parseArgs, UsageError } from "./args.ts";
-import type { Context } from "./context.ts";
+import { type Context, oauthRedirectUrl } from "./context.ts";
+import SNAPSHOT from "./popular-snapshot.json" with { type: "json" };
 import { type Category, KNOWN, type KnownServer } from "./known-servers.ts";
 import { ago, emit, table } from "./output.ts";
 import { addCommand } from "./servers.ts";
@@ -16,6 +17,7 @@ import { c, hint, plural, spinner, sym, truncate } from "./style.ts";
 
 export const DISCOVER_USAGE = `Usage:
   plug discover [query] [--limit 20] [--refresh]      browse the MCP Registry (no query: popular servers)
+               [--cached]                             the popular list at hand, at once, however old
   plug discover add <registry name> [--as NAME] [--env K=V]… [--header K=V]… [--note TEXT] [--read-only] [--no-connect]`;
 
 /** What a server needs from the person before it can run: a header (remote) or an environment variable (local). */
@@ -548,8 +550,15 @@ async function mapLimit<T, R>(items: T[], limit: number, work: (item: T) => Prom
 	return results;
 }
 
-async function loadPopular(refresh: boolean): Promise<PopularCache> {
+/**
+ * The popular list as it was when this version was made (`bun scripts/popular-snapshot.ts`): these servers change
+ * rarely, so a first look, or one without a network, shows it rather than nothing.
+ */
+const shipped = (): PopularCache => ({ key: popularKey(), cachedAt: Date.parse(SNAPSHOT.madeAt), entries: SNAPSHOT.entries as unknown as Listed[] });
+
+async function loadPopular(refresh: boolean, atHand = false): Promise<PopularCache> {
 	const cached = refresh ? undefined : await readPopularCache();
+	if (atHand) return cached ?? shipped();
 	if (cached && Date.now() - cached.cachedAt < POPULAR_TTL_MS) return cached;
 	// The catalog as well: names and icons use it, and the app asks for this list when it starts.
 	const catalog = loadDirectory(refresh);
@@ -565,6 +574,7 @@ async function loadPopular(refresh: boolean): Promise<PopularCache> {
 	if (failures.length > 0 && failures.length === results.filter((result) => result.asked).length) {
 		// Offline: an old list is better than none (its age is shown). Not when asked to refresh.
 		if (cached) return cached;
+		if (!refresh) return shipped();
 		throw new Error(failures[0]?.error ?? "Could not read the MCP Registry");
 	}
 	const cache: PopularCache = { key: popularKey(), cachedAt: Date.now(), entries: results.flatMap((result) => (result.entry ? [result.entry] : [])) };
@@ -675,7 +685,7 @@ export async function discoverCommand(ctx: Context, argv: string[]): Promise<num
 			items = search.found;
 			cachedAt = search.cachedAt;
 		} else {
-			const popular = await loadPopular(args.booleans.has("refresh"));
+			const popular = await loadPopular(args.booleans.has("refresh"), args.booleans.has("cached"));
 			const hidden = new Set(KNOWN.filter((known) => known.searchOnly).map((known) => known.registry ?? `${DIRECT}${known.name}`));
 			items = popular.entries.filter((listed) => !hidden.has(listed.entry.registryName));
 			cachedAt = popular.cachedAt;
@@ -716,6 +726,13 @@ export async function discoverCommand(ctx: Context, argv: string[]): Promise<num
 
 // --- plug discover add ---------------------------------------------------------------------------
 
+/** An entry from the lists read in the last day. */
+async function seenEntry(registryName: string): Promise<Listed | undefined> {
+	const [popular, searches] = await Promise.all([readPopularCache(), readSearches()]);
+	const lists = [...(popular ? [{ cachedAt: popular.cachedAt, found: popular.entries }] : []), ...Object.values(searches.searches)];
+	return lists.filter((list) => Date.now() - list.cachedAt < POPULAR_TTL_MS).flatMap((list) => list.found).find((listed) => listed.entry.registryName === registryName);
+}
+
 async function discoverAdd(ctx: Context, argv: string[]): Promise<number> {
 	const args = parseArgs(argv, { values: ["as", "env", "header", "note"] });
 	const [registryName, ...extra] = args.positionals;
@@ -723,9 +740,11 @@ async function discoverAdd(ctx: Context, argv: string[]): Promise<number> {
 
 	const direct = KNOWN.filter(isDirect).find((known) => `${DIRECT}${known.name}` === registryName);
 	const catalog = registryName.startsWith(LISTED) ? (await loadDirectory()).find((one) => `${LISTED}${one.slug}` === registryName) : undefined;
-	const body = direct || catalog ? undefined : await registryGet(`/v0.1/servers/${encodeURIComponent(registryName)}/versions/latest`);
-	if (!direct && !catalog && body === undefined) throw new UsageError(`No server named "${registryName}" in the MCP Registry. Find it with: plug discover <query>`);
-	const listed = direct ? directEntry(direct) : catalog ? catalogEntry(catalog) : listEntry(body);
+	// What the person was just shown, when it is at hand: adding it shouldn't fail because the registry is slow now.
+	const seen = direct || catalog ? undefined : await seenEntry(registryName);
+	const body = direct || catalog || seen ? undefined : await registryGet(`/v0.1/servers/${encodeURIComponent(registryName)}/versions/latest`);
+	if (!direct && !catalog && !seen && body === undefined) throw new UsageError(`No server named "${registryName}" in the MCP Registry. Find it with: plug discover <query>`);
+	const listed = direct ? directEntry(direct) : catalog ? catalogEntry(catalog) : (seen ?? listEntry(body));
 	if (!listed) throw new UsageError(`"${registryName}" is retired, or has nothing Plugboard can run (it needs a streamable-http or sse remote, or an npm, pypi, or oci package).`);
 
 	const { install } = listed.entry;
@@ -774,6 +793,6 @@ async function discoverAdd(ctx: Context, argv: string[]): Promise<number> {
 	const addArgv = install.kind === "remote" ? [name, install.url, ...pairFlags, ...common] : [name, ...pairFlags, ...common, "--", ...install.command];
 	const code = await addCommand(ctx, addArgv);
 	if (code === 0 && !ctx.json) for (const { key, secret } of vaulted) console.log(`  ${c.dim(sym.bullet)} ${key}: moved to the vault as \${secret:${secret}}`);
-	if (code === 0 && !ctx.json && listed.entry.needsOwnApp) console.log(`  ${c.dim(sym.bullet)} ${listed.entry.title} lets in only apps it knows: make one there, then plug auth ${name} --client-id <its id>`);
+	if (code === 0 && !ctx.json && listed.entry.needsOwnApp) console.log(`  ${c.dim(sym.bullet)} ${listed.entry.title} lets in only apps it knows. Make one${listed.entry.appsUrl ? ` at ${listed.entry.appsUrl}` : " there"} with the redirect URL ${oauthRedirectUrl((await ctx.config()).config.port)}, then:\n    plug edit ${name} --client-id <its id> --client-secret -\n    plug auth ${name}`);
 	return code;
 }

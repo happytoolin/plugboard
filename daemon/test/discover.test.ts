@@ -305,6 +305,28 @@ describe("plug discover", () => {
 		expect(result.err).toContain("Could not read the MCP Registry");
 	});
 
+	it("has a popular list to show at once, and without a network", async () => {
+		const other = await mkdtemp(join(tmpdir(), "plug-discover-first-"));
+		const offline = { PLUG_HOME: other, PLUG_REGISTRY_URL: "http://127.0.0.1:9", PLUG_DIRECTORY_URL: "http://127.0.0.1:9" };
+		for (const args of [["discover", "--cached", "--json"], ["discover", "--json"]]) {
+			const entries = entriesOf(await plug(args, offline));
+			expect(entries.length).toBeGreaterThan(50);
+			expect(entries[0]).toMatchObject({ registryName: "io.github.github/github-mcp-server", official: true, category: "Code" });
+		}
+		await rm(other, { recursive: true, force: true });
+		// The copy on disk is newer than what ships, whatever its age.
+		requests = [];
+		expect(entriesOf(await plug(["discover", "--cached", "--json"])).length).toBeLessThan(50);
+		expect(requests).toEqual([]);
+	});
+
+	it("adds what a list just showed without asking the registry again", async () => {
+		await plug(["discover", "zeta-two", "--json"]);
+		requests = [];
+		expect((await plug(["discover", "add", "dev.zeta/zeta-two", "--no-connect"])).code).toBe(0);
+		expect(requests).toEqual([]);
+	});
+
 	it("refuses plain http to a remote registry", async () => {
 		const result = await plug(["discover", "linear"], { PLUG_REGISTRY_URL: "http://registry.example.com" });
 		expect(result.code).toBe(2);
@@ -364,7 +386,7 @@ describe("plug discover add", () => {
 	it("adds a company's own address that isn't in the registry, and says when it needs an app", async () => {
 		const added = await plug(["discover", "add", "plugboard/intercom", "--no-connect", "--json"]);
 		expect(JSON.parse(added.out)).toMatchObject({ added: "intercom", entry: { url: "https://mcp.intercom.com/mcp" } });
-		expect((await plug(["discover", "add", "plugboard/slack", "--no-connect"])).out).toContain("plug auth slack --client-id");
+		expect((await plug(["discover", "add", "plugboard/slack", "--no-connect"])).out).toMatch(/api\.slack\.com\/apps with the redirect URL http:\/\/127\.0\.0\.1:\d+\/oauth\/callback[\s\S]*plug edit slack --client-id <its id> --client-secret -[\s\S]*plug auth slack/);
 		expect((await plug(["discover", "add", "plugboard/render", "--no-connect"])).err).toContain("--header 'Authorization=…'");
 		expect((await plug(["discover", "add", "plugboard/nobody", "--no-connect"])).err).toContain("No server named");
 	});

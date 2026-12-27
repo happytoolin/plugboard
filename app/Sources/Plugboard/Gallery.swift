@@ -368,7 +368,7 @@ extension Gallery {
 			"warnings": ["Could not read ~/.cursor/mcp.json; skipped"],
 			"candidates": [["name": "playwright", "title": "Playwright", "kind": "stdio", "target": "npx -y @playwright/mcp@latest", "sources": ["Claude Code"], "status": "new"]]
 		]))) { $0.sheet = .importServers },
-		State(id: "import/scan-error", place: Place(page: .servers), window: .sheet, hooks: Hooks(importError: "Plugboard couldn’t read its configuration.")) { $0.sheet = .importServers },
+		State(id: "import/scan-error", place: Place(page: .servers), window: .sheet, hooks: Hooks(importError: "Invalid config /Users/you/.config/plugboard/config.jsonc:\n  - CommaExpected at line 12, column 5")) { $0.sheet = .importServers },
 
 		// The approval panel
 		State(id: "approval/destructive", place: Place(page: .overview), window: .panel) { $0.approvals = [Approval.demo] },
