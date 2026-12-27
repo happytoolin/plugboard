@@ -245,13 +245,16 @@ private struct StepCard: View {
 			SpanIcon(span: span)
 			Text(span.title).fontWeight(.medium).lineLimit(1).layoutPriority(1)
 			if opened, let server = span.server {
-				Text(store.server(named: server)?.name ?? server)
+				Text(store.title(of: server))
 					.font(.caption)
 					.padding(.horizontal, 7)
 					.padding(.vertical, 1)
 					.background(Color.primary.opacity(0.07), in: Capsule())
 			} else if let hint = hint(gist) {
-				Text(hint.text).foregroundStyle(hint.color).lineLimit(1).truncationMode(.tail)
+				Text(hint.text).foregroundStyle(hint.color)
+					.lineLimit((span.approvalWaitMs ?? 0) >= 1000 ? 2 : 1)
+					.fixedSize(horizontal: false, vertical: true)
+					.help(hint.text)
 			}
 			Spacer(minLength: 8)
 			if node.childCount > 0 {
@@ -267,13 +270,13 @@ private struct StepCard: View {
 				.help(collapsed ? "Show what it called" : "Hide what it called")
 			}
 			if let waited = span.approvalWaitMs, waited >= 1000 {
-				chip("⏳ waited \(formatMicroseconds(waited * 1000)) for you")
+				chip("Waited \(formatMicroseconds(waited * 1000))")
 					.help("This call waited for your approval before it ran")
 			}
 			if let size = span.replyBytes { chip(bytes(size)).help("The size of the server's reply") }
 			Text(span.open ? "running…" : formatMicroseconds(span.duration_us ?? 0))
 				.font(.callout.monospacedDigit())
-				.foregroundStyle(durationColor(span.duration_us ?? 0))
+				.foregroundStyle(Color.secondary)
 		}
 		.font(.callout)
 		.contentShape(Rectangle())
@@ -298,7 +301,10 @@ private struct StepCard: View {
 		if let telling, let field = fields.first(where: { $0.label == telling }) {
 			return ("\(field.label): \(shortened(field.value, to: 100))", .secondary)
 		}
-		if let gist { return (gist.text, .secondary) }
+		if let gist { return ("Result: " + gist.text, .secondary) }
+		if let target = span.attributes?["gen_ai.tool.call.arguments"]?.string.flatMap(Readable.callTarget) {
+			return (target, .secondary)
+		}
 		if let first = fields.first { return ("\(first.label): \(shortened(first.value, to: 100))", .secondary) }
 		return nil
 	}

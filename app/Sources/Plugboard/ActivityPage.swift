@@ -19,12 +19,19 @@ struct ActivityView: View {
 		let days = Timeline.build(shown)
 		let run = selected.flatMap { id in runs.first { $0.id == id } }
 		Group {
-			if runs.isEmpty {
-				ContentUnavailableView("Nothing has run yet", systemImage: "waveform.path.ecg", description: Text("Runs show here when an agent uses a tool through Plugboard."))
+			if runs.isEmpty && store.running.isEmpty {
+				let connected = store.agents.contains { $0.connected }
+				ContentUnavailableView {
+					Label("No completed runs yet", systemImage: "waveform.path.ecg")
+				} description: {
+					Text(connected ? "Ask a connected agent to use a tool through Plugboard. Its calls will appear here." : "Connect an agent, then ask it to use a tool through Plugboard.")
+				} actions: {
+					Button(connected ? "View Agents" : "Connect an Agent") { store.go(to: Place(page: .agents)) }
+				}
 			} else {
 				HStack(spacing: 0) {
 					ActivityFeed(runs: runs, days: days, compact: run != nil, selected: $selected, filter: $filter, openBursts: $openBursts, keep: keep, spots: spots) { select($0) }
-						.frame(width: run == nil ? nil : 300)
+						.frame(width: run == nil ? nil : 260)
 					if let run {
 						// One container for any run, so only opening and closing slide it in and out.
 						HStack(spacing: 0) {
@@ -145,15 +152,22 @@ private struct ActivityFeed: View {
 			ScrollView {
 				LazyVStack(alignment: .leading, spacing: 0) {
 					RunningStrip()
-					FilterBar(runs: runs, filter: $filter).padding(.top, compact ? 10 : 14)
-					if days.isEmpty {
-						Text("No runs match.").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 40)
+					FilterBar(runs: runs, filter: $filter, compact: compact).padding(.top, compact ? 10 : 14)
+					if days.isEmpty && !filter.isEmpty {
+						ContentUnavailableView {
+							Label("No matching completed runs", systemImage: "line.3.horizontal.decrease.circle")
+						} description: {
+							Text(filter.summary(in: store))
+						} actions: {
+							Button("Clear Filters") { filter = ActivityFilter() }
+						}
+						.frame(maxWidth: .infinity).padding(.vertical, 50)
 					}
 					ForEach(days) { day in
 						RowsSection(title: day.title) {
 							ForEach(day.sessions) { session in
-								SessionHeader(session: session)
-								ForEach(session.items) { item in rows(item) }
+								if session.runs.count > 1 { SessionHeader(session: session) }
+								ForEach(session.items) { item in rows(item, single: session.runs.count == 1) }
 							}
 						}
 					}
@@ -189,10 +203,10 @@ private struct ActivityFeed: View {
 		}
 	}
 
-	@ViewBuilder private func rows(_ item: Timeline.Item) -> some View {
+	@ViewBuilder private func rows(_ item: Timeline.Item, single: Bool) -> some View {
 		switch item {
 		case let .run(run):
-			RunLine(run: run, compact: compact, selected: selected == run.id) { open(run.id) }.id(run.id).spot(run.id, in: spots)
+			RunLine(run: run, compact: compact, selected: selected == run.id, single: single) { open(run.id) }.id(run.id).spot(run.id, in: spots)
 		case let .burst(runs):
 			let isOpen = openBursts.contains(item.id)
 			BurstLine(runs: runs, compact: compact, open: isOpen) {
@@ -229,13 +243,43 @@ private extension View {
 	}
 }
 
+private extension ActivityFilter {
+	@MainActor func summary(in store: Store) -> String {
+		[failedOnly ? "Failed" : nil, agent.map { AgentIcon.name($0, in: store) },
+		 server.map { store.title(of: $0) }].compactMap { $0 }.joined(separator: " · ")
+	}
+}
+
 /// Show one agent, one server, or failures only.
 private struct FilterBar: View {
 	@Environment(Store.self) private var store
 	let runs: [Execution]
 	@Binding var filter: ActivityFilter
 
+	let compact: Bool
+
 	var body: some View {
+		if compact {
+			Menu {
+				Button("Clear Filters") { filter = ActivityFilter() }.disabled(filter.isEmpty)
+				Toggle("Failed", isOn: $filter.failedOnly)
+				Picker("Agent", selection: $filter.agent) {
+					Text("All Agents").tag(nil as String?)
+					ForEach(agents, id: \.self) { Text(AgentIcon.name($0, in: store)).tag(Optional($0)) }
+				}
+				Picker("Server", selection: $filter.server) {
+					Text("All Servers").tag(nil as String?)
+					ForEach(servers, id: \.self) { Text(store.title(of: $0)).tag(Optional($0)) }
+				}
+			} label: {
+				Label(filter.isEmpty ? "All Runs" : filter.summary(in: store), systemImage: "line.3.horizontal.decrease.circle")
+			}
+		} else {
+			pills
+		}
+	}
+
+	private var pills: some View {
 		ScrollView(.horizontal, showsIndicators: false) {
 			HStack(spacing: 6) {
 				Pill(text: "All", on: filter.isEmpty) { filter = ActivityFilter() }
@@ -255,13 +299,18 @@ private struct FilterBar: View {
 
 	/// The agents in the runs, busiest first.
 	private var agents: [String] {
-		ranked(runs.map(\.client))
+		including(filter.agent, in: ranked(runs.map(\.client)))
 	}
 
 	/// The servers the runs called, most runs first, at most six.
 	private var servers: [String] {
 		let names = runs.flatMap { run in Set(run.callGroups.compactMap { store.server(forTool: $0.tool)?.name }) }
-		return Array(ranked(names).prefix(6))
+		return including(filter.server, in: Array(ranked(names).prefix(6)))
+	}
+
+	private func including(_ selected: String?, in names: [String]) -> [String] {
+		guard let selected, !names.contains(selected) else { return names }
+		return [selected] + names
 	}
 
 	private func ranked(_ names: [String]) -> [String] {
@@ -376,6 +425,7 @@ private struct RunLine: View {
 	let run: Execution
 	let compact: Bool
 	let selected: Bool
+	var single = false
 	var nested = false
 	let open: () -> Void
 
@@ -398,6 +448,14 @@ private struct RunLine: View {
 		.contextMenu { RunMenu(run: run) }
 	}
 
+	@ViewBuilder private var icon: some View {
+		if single {
+			AgentIcon(id: run.client, size: 16).help(AgentIcon.name(run.client, in: store))
+		} else {
+			RunIcon(run: run)
+		}
+	}
+
 	private var wide: some View {
 		HStack(spacing: 10) {
 			Text(run.date.formatted(date: .omitted, time: .shortened))
@@ -405,7 +463,8 @@ private struct RunLine: View {
 				.foregroundStyle(.secondary)
 				.frame(width: 64, alignment: .leading)
 			StatusDot(ok: run.ok, failedCalls: run.failedCalls, mentionsError: run.mentionsError)
-			RunIcon(run: run)
+			icon
+			if single { Text(AgentIcon.name(run.client, in: store)).foregroundStyle(.secondary).lineLimit(1) }
 			Text(run.headline).fontWeight(.medium).lineLimit(1).layoutPriority(1)
 			if let detail = run.detailLine(in: store) {
 				Text(detail).foregroundStyle(run.detailColor).lineLimit(1)
@@ -413,7 +472,7 @@ private struct RunLine: View {
 			Spacer(minLength: 8)
 			Text(formatMicroseconds(run.durationMs * 1000))
 				.font(.callout.monospacedDigit())
-				.foregroundStyle(durationColor(run.durationMs * 1000))
+				.foregroundStyle(Color.secondary)
 				.frame(width: 64, alignment: .trailing)
 		}
 		.font(.callout)
@@ -424,12 +483,12 @@ private struct RunLine: View {
 			StatusDot(ok: run.ok, failedCalls: run.failedCalls, mentionsError: run.mentionsError).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
 			VStack(alignment: .leading, spacing: 2) {
 				HStack(alignment: .firstTextBaseline, spacing: 6) {
-					RunIcon(run: run).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+					icon.alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
 					Text(run.headline).fontWeight(.medium).lineLimit(1)
 					Spacer(minLength: 4)
 					Text(run.date.formatted(date: .omitted, time: .shortened)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
 				}
-				Text([run.detailLine(in: store), formatMicroseconds(run.durationMs * 1000)].compactMap { $0 }.joined(separator: " · "))
+				Text([single ? AgentIcon.name(run.client, in: store) : nil, formatMicroseconds(run.durationMs * 1000), run.detailLine(in: store)].compactMap { $0 }.joined(separator: " · "))
 					.font(.caption)
 					.foregroundStyle(run.detailColor)
 					.lineLimit(1)
@@ -525,7 +584,7 @@ struct RunInspector: View {
 				}
 				calls
 				Collapsible(run.kind == "call" ? "Call" : "Script", detail: run.kind == "call" ? nil : plural(run.lines, "line"), open: run.lines <= 40) {
-					CodeBlock(text: run.kind == "call" ? PrettyJSON.call(run.code) : run.code, language: .javascript)
+					CodeBlock(text: run.kind == "call" ? PrettyJSON.call(run.code) : run.code, language: .javascript, maxHeight: 420)
 				}
 				if let output = run.outputPreview, !output.isEmpty {
 					if let gist = run.outputGist { ReplyGist(gist: gist) }
@@ -554,7 +613,7 @@ struct RunInspector: View {
 			VStack(alignment: .leading, spacing: 6) {
 				Text(run.headline).font(.title3.weight(.semibold)).lineLimit(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
 				let client = Text(AgentIcon.name(run.client, in: store)).foregroundStyle(.purple)
-				let duration = Text(formatMicroseconds(run.durationMs * 1000)).foregroundStyle(durationColor(run.durationMs * 1000))
+				let duration = Text(formatMicroseconds(run.durationMs * 1000)).foregroundStyle(Color.secondary)
 				let failed = run.failedCalls > 0 ? Text(" · \(run.failedCalls) failed").foregroundStyle(.red) : Text("")
 				let servers = run.servers(in: store)
 				let used = servers.isEmpty ? "" : " · \(servers.joined(separator: ", "))"
@@ -565,7 +624,7 @@ struct RunInspector: View {
 				// Tokens saved: what the servers sent that the agent never read. Shown only when there were some.
 				if let footprint = run.footprint, footprint.sent > footprint.read {
 					HStack(spacing: 10) {
-						SavingsBar(sent: footprint.sent, read: footprint.read).frame(width: 180)
+						SavingsBar(sent: footprint.sent, read: footprint.read).frame(maxWidth: 120)
 						(Text("\(tokens(footprint.sent - footprint.read)) tokens saved").foregroundStyle(.green).bold() + Text(" · the agent read \(bytes(footprint.read)) of \(bytes(footprint.sent))").foregroundStyle(.secondary))
 							.font(.caption)
 					}
@@ -591,26 +650,38 @@ struct RunInspector: View {
 	}
 
 	@ViewBuilder private var calls: some View {
-		if let traceId = run.traceId {
-			if let trace = store.traces[traceId] {
-				TraceView(trace: trace).id(traceId)
-			} else if let error = store.traceErrors[traceId] {
-				LoadFailure(title: "Couldn’t load the trace", detail: error) { await store.retryTrace(traceId) }
-			} else {
-				ProgressView().controlSize(.small)
-			}
-		} else if !run.calls.isEmpty {
-			// Before tracing was on: the calls and how long each took, without when.
-			VStack(alignment: .leading, spacing: 4) {
-				Text("Calls").font(.headline)
+		if let traceId = run.traceId, let trace = store.traces[traceId] {
+			TraceView(trace: trace).id(traceId)
+		} else if run.traceId != nil || !run.calls.isEmpty {
+			VStack(alignment: .leading, spacing: 10) {
+				HStack {
+					Text("Calls").font(.headline)
+					if let id = run.traceId, store.traceErrors[id] == nil {
+						ProgressView().controlSize(.small)
+						Text("Loading trace…").font(.callout).foregroundStyle(.secondary)
+					}
+				}
 				ForEach(Array(run.calls.prefix(300).enumerated()), id: \.offset) { _, call in
 					HStack {
-						Image(systemName: call.ok ? "checkmark.circle" : "xmark.circle.fill").foregroundStyle(call.ok ? Color.secondary : .red)
-						Text(call.id).lineLimit(1)
+						Image(systemName: call.ok ? "checkmark.circle" : "xmark.circle.fill")
+							.foregroundStyle(call.ok ? Color.secondary : .red)
+							.accessibilityLabel(call.ok ? "Succeeded" : "Failed")
+						if let server = store.server(forTool: call.id) {
+							Text(server.displayName).foregroundStyle(.secondary)
+						}
+						Text(Readable.tool(call.id)).help(call.id)
 						Spacer()
-						Text(formatMicroseconds(call.ms * 1000)).monospacedDigit().foregroundStyle(durationColor(call.ms * 1000))
+						Text(formatMicroseconds(call.ms * 1000)).monospacedDigit().foregroundStyle(.secondary)
 					}
 					.font(.callout)
+					.frame(minHeight: 27)
+				}
+				if let id = run.traceId, let error = store.traceErrors[id] {
+					if let notice = TraceNotice.message(for: error) {
+						Label(notice, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary).help(error)
+					} else {
+						LoadFailure(title: "Couldn’t load the trace", detail: error) { await store.retryTrace(id) }
+					}
 				}
 			}
 		}

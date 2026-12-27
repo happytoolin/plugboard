@@ -243,3 +243,17 @@ extension Execution {
 		return String(parts.joined(separator: ", ").prefix(200))
 	}
 }
+
+/// Trace lookup failures that repeating the same lookup cannot fix.
+enum TraceNotice {
+	static func message(for error: String) -> String? {
+		if error.hasPrefix("No trace, span, or execution with id ") ||
+			error.hasPrefix("No trace or span starts with ") || error == "There are no traces yet." {
+			return "No detailed trace is available for this run."
+		}
+		if error.contains(" matches several traces (") || error.localizedCaseInsensitiveContains("trace was deleted") {
+			return error
+		}
+		return nil
+	}
+}

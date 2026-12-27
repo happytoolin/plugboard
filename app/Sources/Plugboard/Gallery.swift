@@ -207,6 +207,13 @@ extension Gallery {
 		State(id: "activity/none", place: Place(page: .activity)) { $0.runs = []; $0.running = []; $0.stats = ActivityStats(runs: []) },
 		State(id: "activity/run-open", place: Place(page: .activity), hooks: Hooks(run: "x_demo_checkout")),
 		State(id: "activity/run-open-small-window", place: Place(page: .activity), size: small, hooks: Hooks(run: "x_demo_checkout")),
+		State(id: "activity/minimum", place: Place(page: .activity), size: NSSize(width: 760, height: 480), hooks: Hooks(run: "x_demo_checkout")),
+		State(id: "activity/trace-timeout", place: Place(page: .activity), hooks: Hooks(run: "x_demo_checkout")) { load in
+			load.traces = [:]
+			if let id = load.runs.first(where: { $0.id == "x_demo_checkout" })?.traceId {
+				load.traceErrors[id] = "Plugboard didn’t answer in time."
+			}
+		},
 		State(id: "activity/failed-run", place: Place(page: .activity), hooks: Hooks(run: "gallery-failed")) { load in
 			if let run = Fixtures.decode(Execution.self, [
 				"id": "gallery-failed", "kind": "execute", "client": "codex", "ok": false, "startedAt": now - 45_000, "durationMs": 2_140, "traceId": "gallery-missing",
@@ -214,7 +221,7 @@ extension Gallery {
 				"error": "TypeError: undefined is not an object (evaluating 'issue.assignee.name') at line 2",
 				"calls": [["id": "linear__list_issues", "ok": true, "ms": 812]],
 			] as [String: Any]) { load.runs.insert(run, at: 0) }
-			load.traceErrors["gallery-missing"] = "This run’s trace was deleted: traces are kept for 14 days."
+			load.traceErrors["gallery-missing"] = "No trace, span, or execution with id gallery-missing"
 		},
 		State(id: "activity/loading-run", place: Place(page: .activity), hooks: Hooks(run: "x_demo_checkout")) { $0.traces = [:] },
 		State(id: "activity/no-match", place: Place(page: .activity)) { $0.filter = ActivityFilter(agent: "cursor", server: "notion", failedOnly: true) },
@@ -273,6 +280,14 @@ extension Gallery {
 		State(id: "approval/destructive", place: Place(page: .overview), window: .panel) { $0.approvals = [Approval.demo] },
 		State(id: "approval/session", place: Place(page: .overview), window: .panel, hooks: Hooks(approvalGrant: "session")) { $0.approvals = [Approval.demo] },
 		State(id: "approval/always", place: Place(page: .overview), window: .panel, hooks: Hooks(approvalGrant: "always")) { $0.approvals = [Approval.demo] },
+		State(id: "approval/long-tool", place: Place(page: .overview), window: .panel, hooks: Hooks(approvalGrant: "session")) { load in
+			let tool = "update_repository_branch_protection_and_required_status_checks_for_all_matching_branches"
+			load.approvals = Fixtures.decode(Lossy<Approval>.self, [[
+				"id": "gallery-long", "toolId": "github__" + tool, "server": "github", "tool": tool, "client": "codex",
+				"why": "github marks this tool as able to change data.", "reason": "Changes data", "args": "{\n  \"repo\": \"storefront\",\n  \"pattern\": \"release/*\"\n}",
+				"destructive": true, "permanent": true, "createdAt": now, "expiresAt": now + 90_000,
+			] as [String: Any]])?.items ?? []
+		},
 		State(id: "approval/several", place: Place(page: .overview), window: .panel) { load in
 			load.approvals = (Fixtures.decode(Lossy<Approval>.self, [[
 				"id": "gallery-2", "toolId": "linear__create_issue", "server": "linear", "tool": "create_issue", "title": "Create issue", "client": "codex",
