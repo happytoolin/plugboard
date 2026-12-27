@@ -17,6 +17,7 @@ struct PlugboardApp: App {
 		Window("Plugboard", id: "main") {
 			MainWindow()
 				.environment(store)
+				.galleryActive()
 				.frame(minWidth: 760, minHeight: 480)
 				// plugboard:// links: sign-in results, notifications, other apps (see Route).
 				.onOpenURL { url in
@@ -97,9 +98,10 @@ extension Page {
 final class AppDelegate: NSObject, NSApplicationDelegate {
 	@MainActor func applicationDidFinishLaunching(_ notification: Notification) {
 		// Info.plist starts the app as a menu bar app (LSUIElement), so hiding the Dock icon never flashes it.
-		if UserDefaults.standard.object(forKey: Pref.showInDock) as? Bool ?? true { NSApp.setActivationPolicy(.regular) }
+		if !Gallery.requested, UserDefaults.standard.object(forKey: Pref.showInDock) as? Bool ?? true { NSApp.setActivationPolicy(.regular) }
 		Store.shared.start()
 		Snapshot.runIfRequested()
+		Gallery.runIfRequested()
 	}
 
 	/// A menu bar app keeps running when its window closes.

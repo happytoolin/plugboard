@@ -27,9 +27,33 @@ enum Fixtures {
 		var stats: ActivityStats?
 		var insights: Insights?
 		var running: [LiveRun] = []
+		// The states a screen can be in besides its data (Gallery).
+		var daemon = Store.DaemonState.online(version: "0.1.0")
+		var loadingStats = false
+		var toolsErrors: [String: String] = [:]
+		var traceErrors: [String: String] = [:]
+		var agentsError: String?
+		var busyAgents: Set<String> = []
+		var signingIn: Set<String> = []
+		var registryMissing = false
+		var registryErrors: [String: String] = [:]
+		var registryLoading: Set<String> = []
+		var query = ""
+		var searches: [String: [DiscoverEntry]] = [:]
+		var skills: [String: [SkillInfo]] = [:]
+		var eventTypes: [EventTypeInfo] = []
+		var eventSubscriptions: [EventSubscriptionInfo] = []
+		var learned: [LearnedRule] = []
+		var grants: [Grant] = []
+		var agentChanges: String? = "open"
+		var filter: ActivityFilter?
+		var sheet: AppSheet?
+		var problem: Problem?
+		/// Requests wait without the panel showing.
+		var waitingQuietly = false
 	}
 
-	static var requested: Bool { ProcessInfo.processInfo.environment["PLUGBOARD_FIXTURES"] != nil }
+	static var requested: Bool { ProcessInfo.processInfo.environment["PLUGBOARD_FIXTURES"] != nil || Gallery.requested }
 
 	/// Names a hand-edited config or a strange server could bring.
 	static let weird: [String] = [

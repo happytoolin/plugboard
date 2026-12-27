@@ -13,7 +13,7 @@ struct AddServerSheet: View {
 		var id: Self { self }
 	}
 
-	@State private var kind = Kind.remote
+	@State private var kind = Gallery.hooks?.addKind ?? .remote
 	@State private var name: String
 	@State private var nameEdited: Bool
 	@State private var url: String
@@ -24,7 +24,7 @@ struct AddServerSheet: View {
 	@State private var readOnly = false
 	@State private var note = ""
 	@State private var adding = false
-	@State private var error: String?
+	@State private var error: String? = Gallery.hooks?.sheetError
 
 	/// Prefilled for "Add Another Account": the same URL under a new name.
 	init(prefillURL: String? = nil, prefillName: String? = nil, notePrompt: String? = nil) {

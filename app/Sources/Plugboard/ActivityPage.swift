@@ -66,7 +66,7 @@ struct ActivityView: View {
 		.onChange(of: runs.isEmpty, initial: true) { _, empty in
 			// PLUGBOARD_EXPAND opens a run with several calls, PLUGBOARD_RUN=<id> that run (for snapshots of the detail).
 			let environment = ProcessInfo.processInfo.environment
-			if !empty, selected == nil, let id = environment["PLUGBOARD_RUN"] {
+			if !empty, selected == nil, let id = Gallery.hooks?.run ?? environment["PLUGBOARD_RUN"] {
 				selected = id
 			} else if !empty, selected == nil, environment["PLUGBOARD_EXPAND"] != nil {
 				selected = (runs.first { $0.calls.count > 1 } ?? runs.first)?.id

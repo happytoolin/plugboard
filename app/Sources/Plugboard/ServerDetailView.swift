@@ -14,7 +14,7 @@ struct ServerDetailView: View {
 	@State private var note = ""
 	@State private var addingAccount = false
 	@State private var confirmingRemove = false
-	@State private var askingSecret = false
+	@State private var askingSecret = Gallery.hooks?.secret ?? false
 
 	private var server: Server? { store.server(named: name) }
 

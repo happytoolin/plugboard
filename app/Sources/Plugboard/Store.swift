@@ -345,7 +345,7 @@ final class Store {
 	func start() {
 		guard loop == nil else { return }
 		if Fixtures.requested {
-			load(ProcessInfo.processInfo.environment["PLUGBOARD_FIXTURES"] == "demo" ? Fixtures.demo() : Fixtures.stress())
+			load(ProcessInfo.processInfo.environment["PLUGBOARD_FIXTURES"] == "demo" || Gallery.requested ? Fixtures.demo() : Fixtures.stress())
 			return
 		}
 		Notifier.setUp()
@@ -792,7 +792,12 @@ final class Store {
 	}
 
 	func importCandidates() async throws -> ImportList {
-		try await plugJSON(["import"], as: ImportList.self)
+		if usingFixtures {
+			if let error = Gallery.hooks?.importError { throw DaemonError(message: error, status: nil) }
+			if let found = Gallery.hooks?.candidates { return found }
+			try await Task.sleep(for: .seconds(3_600))
+		}
+		return try await plugJSON(["import"], as: ImportList.self)
 	}
 
 	/// `plug import <names>`; returns the CLI's message when it failed.
@@ -1071,7 +1076,36 @@ final class Store {
 		activityStats = fixtures.stats ?? ActivityStats(runs: fixtures.runs)
 		insights = fixtures.insights
 		running = fixtures.running
-		if waitingCount > 0 { ApprovalPanel.shared.show() }
+		if waitingCount > 0, !fixtures.waitingQuietly { ApprovalPanel.shared.show() }
+	}
+
+	/// One state of one screen, in place of everything on screen before (Gallery).
+	func stage(_ state: Fixtures.Load, at place: Place) {
+		registry = [:]
+		load(state)
+		if state.registryMissing { registry = [:] }
+		for (query, entries) in state.searches { registry[query] = RegistryList(entries: entries, fetched: .now, servers: Set(state.servers.map(\.name))) }
+		if state.loadingStats { activityStats = nil }
+		daemon = state.daemon
+		toolsError = state.toolsErrors
+		traceErrors = state.traceErrors
+		agentsError = state.agentsError
+		busyAgents = state.busyAgents
+		signingIn = state.signingIn
+		registryErrors = state.registryErrors
+		registryLoading = state.registryLoading
+		discoverQuery = state.query
+		skills = state.skills
+		eventTypes = state.eventTypes
+		eventSubscriptions = state.eventSubscriptions
+		learned = state.learned
+		grants = state.grants
+		agentChanges = state.agentChanges
+		activityFilter = state.filter
+		problem = state.problem
+		catalog = state.tools.flatMap { server, tools in tools.map { CatalogEntry(id: $0.id, server: server, name: $0.name, title: $0.title, summary: $0.description) } }
+		show(place)
+		sheet = state.sheet
 	}
 }
 

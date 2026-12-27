@@ -66,7 +66,7 @@ struct DiscoverView: View {
 	/// The search whose results are on screen.
 	@State private var shown: String?
 	@State private var adding: DiscoverEntry?
-	@State private var officialOnly = false
+	@State private var officialOnly = Gallery.hooks?.officialOnly ?? false
 
 	private var query: String { store.discoverQuery.trimmingCharacters(in: .whitespaces) }
 
@@ -121,6 +121,7 @@ struct DiscoverView: View {
 			if !Task.isCancelled, store.registry[query] != nil { shown = query }
 		}
 		.sheet(item: $adding) { entry in DiscoverAddSheet(entry: entry) }
+		.onAppear { if let id = Gallery.hooks?.adding { adding = store.registry[""]?.entries.first { $0.id == id } } }
 	}
 }
 
@@ -212,7 +213,7 @@ private struct DiscoverAddSheet: View {
 	@State private var note = ""
 	@State private var readOnly = false
 	@State private var adding = false
-	@State private var error: String?
+	@State private var error: String? = Gallery.hooks?.sheetError
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 16) {

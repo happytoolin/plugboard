@@ -40,10 +40,26 @@ import UserNotifications
 		panel.becomesKeyOnlyIfNeeded = true
 		panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 		let host = NSHostingController(rootView: ApprovalView().environment(Store.shared))
-		host.sizingOptions = .preferredContentSize
+		// Not .preferredContentSize: with a form inside, the panel and its content each kept asking the other
+		// for another pass, until AppKit stopped the app. The content says how tall it is, and `fit` follows.
+		host.sizingOptions = []
 		panel.contentViewController = host
 		return panel
 	}
+
+	/// As tall as its content, growing downward from where the title bar is.
+	fileprivate func fit(_ size: CGSize) {
+		// After this layout pass, never during it.
+		Task { @MainActor in
+			guard let panel, size.height > 1, abs(panel.contentLayoutHeight - size.height) > 0.5 else { return }
+			let frame = panel.frameRect(forContentRect: NSRect(origin: .zero, size: size))
+			panel.setFrame(NSRect(x: panel.frame.minX, y: panel.frame.maxY - frame.height, width: frame.width, height: frame.height), display: true)
+		}
+	}
+}
+
+private extension NSWindow {
+	var contentLayoutHeight: CGFloat { contentView?.frame.height ?? 0 }
 }
 
 /// The oldest waiting request or question; the next one takes its place when it is answered.
@@ -63,6 +79,9 @@ struct ApprovalView: View {
 			}
 		}
 		.frame(width: 480)
+		.fixedSize(horizontal: false, vertical: true)
+		.onGeometryChange(for: CGSize.self) { $0.size } action: { ApprovalPanel.shared.fit($0) }
+		.frame(maxHeight: .infinity, alignment: .top)
 	}
 }
 

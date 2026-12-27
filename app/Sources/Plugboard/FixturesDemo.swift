@@ -92,6 +92,8 @@ extension Fixtures {
 		// The approval panel's sample request (PLUGBOARD_DEMO_APPROVAL), for its screenshot.
 		if ProcessInfo.processInfo.environment["PLUGBOARD_DEMO_APPROVAL"] != nil { load.approvals = [Approval.demo] }
 
+		load.registry = registryPopular
+
 		// Icons from the repository's docs, when asked for.
 		if let dir = ProcessInfo.processInfo.environment["PLUGBOARD_DEMO_ICONS"] {
 			for name in ["github", "datadog", "clickhouse", "linear", "supabase", "sentry", "posthog", "notion"] {
@@ -101,7 +103,7 @@ extension Fixtures {
 		return load
 	}
 
-	private static func server(_ name: String, _ url: String, tools: Int, readOnly: Bool = false, status: String = "connected", message: String? = nil) -> [String: Any] {
+	static func server(_ name: String, _ url: String, tools: Int, readOnly: Bool = false, status: String = "connected", message: String? = nil) -> [String: Any] {
 		[
 			"name": name, "kind": "http", "enabled": true, "readOnly": readOnly, "tools": tools, "status": status,
 			"usable": status == "connected", "message": message ?? NSNull(), "url": url, "disabledTools": [],
