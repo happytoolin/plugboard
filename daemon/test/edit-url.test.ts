@@ -94,6 +94,33 @@ describe("plug edit --url", () => {
 		expect(await vault().get("secret:moved-api_key")).toBe("k-3");
 	}, 30_000);
 
+	/** What the Mac app does for a server that moved: change the URL, wait a moment, then ask the daemon to reconnect. */
+	it("gets a running daemon from an error to connected", async () => {
+		expect((await plug("edit", "moved", "--url", at("/old"), "--no-connect")).code).toBe(0);
+		const daemon = Bun.spawn([process.execPath, main, "daemon", "run"], { cwd: daemonDir, env, stdout: "ignore", stderr: "ignore" });
+		try {
+			const port = async () => parseConfig(await Bun.file(env.PLUG_CONFIG as string).text()).config.port;
+			const up = async () => fetch(`http://127.0.0.1:${await port()}/api/health`).then((response) => response.ok, () => false);
+			for (let tries = 0; tries < 100 && !(await up()); tries++) await Bun.sleep(50);
+			const token = (await Bun.file(join(home, "token")).text()).trim();
+			const api = async (path: string, body?: unknown) =>
+				(await fetch(`http://127.0.0.1:${await port()}${path}`, { headers: { authorization: `Bearer ${token}` }, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) })).json();
+			const status = async () => ((await api("/api/status")) as { servers: { name: string }[] }).servers.find((s) => s.name === "moved");
+			const reconnect = () => api("/api/refresh", { servers: ["moved"], reset: true });
+
+			await reconnect();
+			// The app reads the reason from the message, and shows the user (never agents) the server's reply.
+			expect(await status()).toMatchObject({ status: "error", usable: false, message: expect.stringContaining("HTTP 404"), health: { detail: expect.stringContaining("gone") } });
+			expect((await plug("edit", "moved", "--url", at("/new"), "--no-connect")).code).toBe(0);
+			await Bun.sleep(450);
+			await reconnect();
+			expect(await status()).toMatchObject({ status: "connected", usable: true, tools: 1, url: at("/new") });
+		} finally {
+			daemon.kill();
+			await daemon.exited;
+		}
+	}, 30_000);
+
 	it("says why a local server has no address to change", async () => {
 		const local = await plug("edit", "local", "--url", at("/new"));
 		expect(local.code).toBe(2);
