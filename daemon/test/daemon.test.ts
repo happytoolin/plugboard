@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { McpClient, StdioTransport, StreamableHttpTransport } from "@plugboard/mcp";
 
 /** The daemon over HTTP, the stdio bridge to it, and plug connect, all in a temp home. */
@@ -31,7 +31,7 @@ const text = (result: Awaited<ReturnType<McpClient["callTool"]>>) => result.cont
 beforeAll(async () => {
 	home = await mkdtemp(join(tmpdir(), "plug-daemon-"));
 	const port = await freePort();
-	env = { ...(process.env as Record<string, string>), PLUG_HOME: home, PLUG_CONFIG: join(home, "config.jsonc"), HOME: home };
+	env = { ...(process.env as Record<string, string>), PLUG_HOME: home, PLUG_CONFIG: join(home, "config.jsonc"), HOME: home, T3CODE_HOME: "" };
 	await Bun.write(join(home, "env.json"), JSON.stringify({ capturedAt: new Date().toISOString(), shell: "test", env: { PATH: process.env.PATH, HOME: process.env.HOME } }));
 	// A short approval timeout, so a test that fails before answering cannot hold the run for minutes.
 	await Bun.write(env.PLUG_CONFIG as string, JSON.stringify({ port, servers: {}, approvals: { timeoutMs: 15_000 } }));
@@ -116,6 +116,47 @@ describe("plug connect", () => {
 		const config = JSON.parse(await Bun.file(file).text());
 		expect(config.mcpServers.plugboard).toMatchObject({ exposure: "direct" });
 		expect(config.mcpServers.plugboard.args.at(-1)).toBe("mcp");
+	});
+
+	it("adds itself to T3 Code in T3 Code's own shape, and leaves its other settings alone", async () => {
+		const file = join(home, ".t3", "userdata", "settings.json");
+		const before = { defaultRuntimeMode: "full-access", mcpServers: { notes: { enabled: false, transport: { type: "http", url: "https://notes.example/mcp", headers: [] } } }, favorites: [{ provider: "codex", model: "m" }] };
+		await Bun.write(file, JSON.stringify(before, null, 2));
+		await chmod(file, 0o600);
+		const row = async () => (JSON.parse((await plug("connect", "--json")).out) as { clients: { id: string; present: boolean; connected: boolean }[] }).clients.find((c) => c.id === "t3-code");
+		expect(await row()).toMatchObject({ present: true, connected: false });
+		const connected = await plug("connect", "t3-code");
+		expect(connected.code).toBe(0);
+		expect(connected.out).not.toContain("Restart");
+		const after = JSON.parse(await Bun.file(file).text());
+		expect(after.mcpServers.plugboard).toMatchObject({ enabled: true, transport: { type: "stdio", env: [] } });
+		expect(after.mcpServers.plugboard.transport.args.at(-1)).toBe("mcp");
+		expect({ ...after, mcpServers: { notes: after.mcpServers.notes } }).toEqual(before);
+		expect((await stat(file)).mode & 0o777).toBe(0o600);
+		expect(await row()).toMatchObject({ connected: true });
+		// Switched off in T3 Code: its agents don't have Plugboard, whatever the file says.
+		await Bun.write(file, JSON.stringify({ ...after, mcpServers: { plugboard: { ...after.mcpServers.plugboard, enabled: false } } }));
+		expect(await row()).toMatchObject({ connected: false });
+		await Bun.write(file, JSON.stringify(after, null, 2));
+		await plug("connect", "t3-code", "--undo");
+		expect(JSON.parse(await Bun.file(file).text())).toEqual(before);
+		expect([...new Bun.Glob("*").scanSync({ cwd: dirname(file), dot: true })]).toEqual(["settings.json"]);
+	});
+
+	it("leaves a client's file alone when it isn't valid JSON, and keeps a linked one linked", async () => {
+		const file = join(home, ".t3", "userdata", "settings.json");
+		await Bun.write(file, '{ "favorites": [ }');
+		const refused = await plug("connect", "t3-code");
+		expect(refused.code).not.toBe(0);
+		expect(refused.err).toContain("isn't valid JSON");
+		expect(await Bun.file(file).text()).toBe('{ "favorites": [ }');
+		const dotfile = join(home, "dotfiles", "t3.json");
+		await Bun.write(dotfile, "{}");
+		await rm(file);
+		await symlink(dotfile, file);
+		expect((await plug("connect", "t3-code")).code).toBe(0);
+		expect((await lstat(file)).isSymbolicLink()).toBe(true);
+		expect(JSON.parse(await Bun.file(dotfile).text()).mcpServers.plugboard.enabled).toBe(true);
 	});
 
 	it("rejects sign-in for local servers through the daemon", async () => {

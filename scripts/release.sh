@@ -3,12 +3,13 @@
 # and push. The tag starts .github/workflows/release.yml, which tests, builds, and publishes.
 # Write what changed in CHANGELOG.md first, under "## X.Y.Z": it becomes the release's notes.
 #   scripts/release.sh 0.2.0
+#   scripts/release.sh 0.2.0-alpha.1   a preview: GitHub marks it as a pre-release
 set -eu
 cd "$(dirname "$0")/.."
 
 version=${1:-}
-if ! printf '%s\n' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-	echo "usage: scripts/release.sh X.Y.Z" >&2
+if ! printf '%s\n' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta)\.[0-9]+)?$'; then
+	echo "usage: scripts/release.sh X.Y.Z, or X.Y.Z-alpha.N" >&2
 	exit 2
 fi
 if [ "$(git branch --show-current)" != main ]; then

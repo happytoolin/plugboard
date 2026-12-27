@@ -50,6 +50,13 @@ struct AgentUseTests {
 		#expect(AgentUse(of: "claude-code", in: stats).text == "40 runs in the last 24 hours")
 	}
 
+	@Test func `knows an agent by any name it gives, and claims no runs for one that runs others`() throws {
+		let stats = try stats([("codex-mcp-client", 7), ("Cursor", 4), ("claude-code", 40)])
+		#expect(AgentUse(of: "codex", in: stats).runs == 7)
+		#expect(AgentUse(of: "cursor", in: stats).client == "Cursor")
+		#expect(AgentUse(of: "t3-code", in: stats).text == nil)
+	}
+
 	@Test func `says no runs only when the totals are known`() throws {
 		#expect(AgentUse(of: "codex", in: nil).text == nil)
 		#expect(AgentUse(of: "codex", in: try stats([])).text == "no runs in the last 24 hours")
@@ -100,6 +107,12 @@ struct PlugInstallerTests {
 		#expect(PlugInstaller.update(from: "0.10.0", app: "0.10.0") == nil)
 		#expect(PlugInstaller.update(from: "0.10.0", app: "0.9.0") == nil)
 		#expect(PlugInstaller.update(from: "fixtures", app: "0.9.0") == nil)
+		// A preview comes before its finished version, and previews follow their number.
+		#expect(PlugInstaller.update(from: "0.1.0-alpha.1", app: "0.1.0") == "0.1.0")
+		#expect(PlugInstaller.update(from: "0.1.0", app: "0.1.0-alpha.2") == nil)
+		#expect(PlugInstaller.update(from: "0.1.0-alpha.9", app: "0.1.0-alpha.10") == "0.1.0-alpha.10")
+		#expect(PlugInstaller.update(from: "0.1.0-alpha.2", app: "0.1.0-beta.1") == "0.1.0-beta.1")
+		#expect(PlugInstaller.update(from: "0.1.0", app: "0.2.0-alpha.1") == "0.2.0-alpha.1")
 	}
 
 	@Test func `asks for a terminal only when the app carries none`() {

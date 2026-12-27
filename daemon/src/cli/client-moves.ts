@@ -2,16 +2,17 @@ import { chmod, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { applyEdits, type FormattingOptions, modify, parse } from "jsonc-parser";
 import { backup } from "./connect.ts";
+import { writeClientFile } from "./client-file.ts";
 import type { Context } from "./context.ts";
 
 /**
  * `plug import --move`: once a server is in Plugboard, turn it off in the client it came from, so the
- * agent doesn't load it twice. Codex, Windsurf, and Devin have an off switch per server; the other clients
+ * agent doesn't load it twice. Codex, Windsurf, Devin, and T3 Code have an off switch per server; the other clients
  * don't, so the entry is removed. Every changed file is backed up first, and each change is recorded
  * in moved.json (next to Plugboard's config) so `plug import --restore` can undo it.
  */
 
-export type ClientId = "claude-code" | "cursor" | "claude-desktop" | "pi" | "windsurf" | "vscode" | "codex" | "devin";
+export type ClientId = "claude-code" | "cursor" | "claude-desktop" | "pi" | "windsurf" | "vscode" | "codex" | "devin" | "t3-code";
 
 /** Where an entry sits in a client's file. */
 export interface Origin {
@@ -30,7 +31,10 @@ export interface Origin {
 export type MoveAction = "disabled" | "removed";
 
 /** Clients with an off switch keep the entry and turn it off; the rest lose it. */
-export const moveAction = (client: ClientId): MoveAction => (client === "codex" || client === "windsurf" || client === "devin" ? "disabled" : "removed");
+export const moveAction = (client: ClientId): MoveAction => (client === "codex" || client === "windsurf" || client === "devin" || client === "t3-code" ? "disabled" : "removed");
+
+/** The JSON clients' off switch: the field, and its value when off. */
+const offSwitch = (client: ClientId): [field: "disabled" | "enabled", off: boolean] => (client === "t3-code" ? ["enabled", false] : ["disabled", true]);
 
 export interface MoveRecord {
 	id: string;
@@ -220,7 +224,8 @@ export async function applyMoves(ctx: Context, requests: MoveRequest[]): Promise
 				const parent = valueAt(root, origin.path.slice(0, -1));
 				const index = parent && typeof parent === "object" ? Object.keys(parent).indexOf(origin.key) : undefined;
 				const options = { formattingOptions: formatting(text) };
-				text = applyEdits(text, action === "disabled" ? modify(text, [...origin.path, "disabled"], true, options) : modify(text, origin.path, undefined, options));
+				const [field, off] = offSwitch(origin.client);
+				text = applyEdits(text, action === "disabled" ? modify(text, [...origin.path, field], off, options) : modify(text, origin.path, undefined, options));
 				pending.push({ ...base, original, ...(index !== undefined && index >= 0 ? { index } : {}) });
 			}
 			done.push(outcome);
@@ -228,7 +233,7 @@ export async function applyMoves(ctx: Context, requests: MoveRequest[]): Promise
 		if (pending.length > 0) {
 			const saved = await backup(ctx, group[0]?.origin.client ?? "client", file);
 			if (saved) backups.push(saved);
-			await Bun.write(file, text);
+			await writeClientFile(file, text);
 			const afterHash = hash(text);
 			for (const record of pending) records.push({ ...record, afterHash, ...(saved ? { backup: saved } : {}) });
 		}
@@ -307,8 +312,9 @@ export async function restoreMoves(ctx: Context, names: string[]): Promise<{ out
 						outcomes.push(result(record, false, "the entry is no longer there"));
 						continue;
 					}
-					const was = (record.original as Record<string, unknown> | null)?.disabled;
-					text = applyEdits(text, modify(text, [...record.path, "disabled"], was, options));
+					const [field] = offSwitch(record.client);
+					const was = (record.original as Record<string, unknown> | null)?.[field];
+					text = applyEdits(text, modify(text, [...record.path, field], was, options));
 				} else {
 					if (valueAt(parseJson(text), record.path) !== undefined) {
 						outcomes.push(result(record, false, "an entry by that name is already there; left it alone"));
@@ -325,8 +331,7 @@ export async function restoreMoves(ctx: Context, names: string[]): Promise<{ out
 		if (text !== before) {
 			const saved = await backup(ctx, first.client, file);
 			if (saved) backups.push(saved);
-			await mkdir(dirname(file), { recursive: true });
-			await Bun.write(file, text);
+			await writeClientFile(file, text);
 		}
 	}
 	if (finished.size > 0) await writeManifest(ctx, manifest.filter((record) => !finished.has(record.id)));

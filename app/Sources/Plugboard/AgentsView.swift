@@ -123,7 +123,11 @@ struct AgentRow: View {
 			HStack(spacing: 5) {
 				// The list couldn't be read again: what it said before may be out of date.
 				StatusLabel(text: store.agentsError == nil ? "Connected" : "Connected when last checked", color: store.agentsError == nil ? .green : .secondary.opacity(0.6))
-				if let text = uses.text { Text("· \(text)").foregroundStyle(.secondary) }
+				if agent.id == "t3-code" {
+					Text("· the agents it runs show under their own names").foregroundStyle(.secondary)
+				} else if let text = uses.text {
+					Text("· \(text)").foregroundStyle(.secondary)
+				}
 			}
 			.help("New sessions in \(agent.label) use Plugboard. One that was already open needs a restart.")
 		} else {
@@ -168,12 +172,15 @@ struct AgentUse: Equatable {
 	/// The name most of its runs are under, for Activity's filter.
 	var client: String?
 
-	private static let aliases = ["claude-desktop": ["claude-desktop", "claude-ai", "local-agent-mode-plugboard"], "devin": ["devin", "windsurf-client"]]
+	private static let aliases = ["claude-desktop": ["claude-desktop", "claude-ai", "local-agent-mode-plugboard"], "devin": ["devin", "windsurf-client"], "codex": ["codex", "codex-mcp-client"]]
+
+	/// T3 Code runs other agents, and each one gives Plugboard its own name.
+	private static let runsOthers: Set = ["t3-code"]
 
 	init(of agent: String, in stats: ActivityStats?) {
-		guard let stats else { return }
+		guard let stats, !Self.runsOthers.contains(agent) else { return }
 		let names = Self.aliases[agent] ?? [agent]
-		let found = stats.agents.filter { names.contains($0.client) }
+		let found = stats.agents.filter { names.contains($0.client.lowercased()) }
 		runs = found.reduce(0) { $0 + $1.runs }
 		client = found.max { $0.runs < $1.runs }?.client
 	}
@@ -220,13 +227,13 @@ struct AgentIcon: View {
 
 	/// Bundle ids of the agents that are Mac apps (Claude Code, claude.ai and the Claude app's local
 	/// agent mode show the Claude app's icon).
-	static let bundles = ["cursor": "com.todesktop.230313mzl4w4u92", "claude-desktop": "com.anthropic.claudefordesktop", "claude-code": "com.anthropic.claudefordesktop", "claude-ai": "com.anthropic.claudefordesktop", "local-agent-mode-plugboard": "com.anthropic.claudefordesktop", "codex": "com.openai.codex", "devin": "com.exafunction.windsurf", "windsurf-client": "com.exafunction.windsurf"]
+	static let bundles = ["cursor": "com.todesktop.230313mzl4w4u92", "claude-desktop": "com.anthropic.claudefordesktop", "claude-code": "com.anthropic.claudefordesktop", "claude-ai": "com.anthropic.claudefordesktop", "local-agent-mode-plugboard": "com.anthropic.claudefordesktop", "codex": "com.openai.codex", "codex-mcp-client": "com.openai.codex", "t3-code": "com.t3tools.t3code", "devin": "com.exafunction.windsurf", "windsurf-client": "com.exafunction.windsurf"]
 
 	/// What agents call themselves when they connect, said as people say them.
-	static let names = ["claude-code": "Claude Code", "claude-ai": "claude.ai", "claude-desktop": "Claude Desktop", "local-agent-mode-plugboard": "Claude (local agent)", "codex": "Codex", "cursor": "Cursor", "pi": "Pi", "devin": "Devin", "windsurf-client": "Devin", "cli": "plug CLI"]
+	static let names = ["claude-code": "Claude Code", "claude-ai": "claude.ai", "claude-desktop": "Claude Desktop", "local-agent-mode-plugboard": "Claude (local agent)", "codex": "Codex", "codex-mcp-client": "Codex", "t3-code": "T3 Code", "cursor": "Cursor", "pi": "Pi", "devin": "Devin", "windsurf-client": "Devin", "cli": "plug CLI"]
 
 	/// The agents `plug connect` can set up, in its order.
-	static let connectable = ["claude-code", "codex", "cursor", "pi", "claude-desktop", "devin"]
+	static let connectable = ["claude-code", "codex", "cursor", "pi", "claude-desktop", "devin", "t3-code"]
 
 	/// An agent's name for showing: a known one, else the label Plugboard's agent list gives, else the id.
 	@MainActor static func name(_ id: String, in store: Store) -> String {

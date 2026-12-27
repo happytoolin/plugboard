@@ -127,7 +127,39 @@ const CLIENT_LABELS: Record<ClientId, string> = {
 	vscode: "VS Code",
 	codex: "Codex",
 	devin: "Devin",
+	"t3-code": "T3 Code",
 };
+
+/**
+ * T3 Code's entry in the shape the others use: it keeps the command or URL under `transport`, and variables and headers
+ * as a list. A key it moved to its own secret store is only marked in the file, so it is named here for the user to set.
+ */
+function fromT3Code(entry: unknown): unknown {
+	if (!isRecord(entry)) return entry;
+	// `${NAME}` there is an environment variable, which Plugboard writes as `${env:NAME}`.
+	const reference = (value: unknown): unknown => (typeof value === "string" ? value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, "${env:$1}") : value);
+	if (!isRecord(entry.transport)) {
+		const each = (record: unknown) => (isRecord(record) ? Object.fromEntries(Object.entries(record).map(([key, value]) => [key, reference(value)])) : record);
+		return { ...entry, ...(entry.env ? { env: each(entry.env) } : {}), ...(entry.headers ? { headers: each(entry.headers) } : {}) };
+	}
+	const { transport, enabled } = entry;
+	const hidden: string[] = [];
+	const record = (list: unknown) => {
+		const out: Record<string, unknown> = {};
+		for (const item of Array.isArray(list) ? list : []) {
+			if (!isRecord(item) || typeof item.name !== "string") continue;
+			if (item.valueRedacted === true && !text(item.value)) hidden.push(item.name);
+			else out[item.name] = reference(item.value);
+		}
+		return out;
+	};
+	const { type, command, args, url } = transport as Record<string, unknown>;
+	const flat = type === "http" ? { url, headers: record(transport.headers) } : { command, args, env: record(transport.env) };
+	return { ...flat, ...(enabled === false ? { enabled } : {}), ...(hidden.length ? { [HIDDEN]: hidden } : {}) };
+}
+
+/** Marks keys another app holds in its own secret store: Plugboard can't read them, and importing without them would only fail later. */
+const HIDDEN = Symbol("hidden keys");
 
 const SOURCES: Source[] = [
 	{
@@ -148,6 +180,7 @@ const SOURCES: Source[] = [
 	{ client: "pi", file: () => clientConfigFile("pi"), groups: mcpServers("Pi") },
 	{ client: "windsurf", file: () => join(home(), ".codeium", "windsurf", "mcp_config.json"), groups: mcpServers("Windsurf") },
 	{ client: "devin", file: () => clientConfigFile("devin"), groups: mcpServers("Devin") },
+	{ client: "t3-code", file: () => clientConfigFile("t3-code"), groups: (root) => [{ label: "T3 Code", servers: isRecord(root.mcpServers) ? Object.fromEntries(Object.entries(root.mcpServers).map(([name, entry]) => [name, fromT3Code(entry)])) : undefined, path: ["mcpServers"] }] },
 	{ client: "vscode", file: () => join(home(), "Library", "Application Support", "Code", "User", "mcp.json"), groups: (root) => [{ label: "VS Code", servers: root.servers, path: ["servers"] }] },
 	{ client: "codex", file: () => clientConfigFile("codex"), format: "toml", groups: (root) => [{ label: "Codex", servers: root.mcp_servers, path: ["mcp_servers"] }] },
 ];
@@ -210,6 +243,8 @@ const FOREIGN_VARIABLE = /\$\{(?!(?:secret|env|cmd):)[^}]*\}/;
 /** A Plugboard-shaped entry from another client's entry, or why it cannot be imported. */
 function normalize(name: string, raw: Record<string, unknown>): Normalized | { skip: "disabled" } | { skip: "unusable"; reason: string } {
 	if (raw.disabled === true || raw.enabled === false) return { skip: "disabled" };
+	const hidden = (raw as { [HIDDEN]?: string[] })[HIDDEN];
+	if (hidden) return { skip: "unusable", reason: `${name}: T3 Code keeps its ${hidden.join(" and ")} in its own secret store; add it with plug add and enter the key again` };
 	const url = text(raw.url) ?? text(raw.serverUrl) ?? text(raw.httpUrl);
 	const command = text(raw.command);
 	let normalized: Normalized;

@@ -42,7 +42,7 @@ async function sandbox(files: Record<string, string | object>, servers?: object,
 		const proc = Bun.spawn([process.execPath, join(daemon, "src", "main.ts"), ...args], {
 			cwd: daemon,
 			// No executor database unless a test brings one; never look at running desktop apps.
-			env: { ...process.env, HOME: home, PLUG_HOME: state, PLUG_CONFIG: config, NO_COLOR: "1", PLUG_NO_APP: "1", PLUG_EXECUTOR_DB: join(root, "no-executor.db"), ...extraEnv },
+			env: { ...process.env, HOME: home, PLUG_HOME: state, PLUG_CONFIG: config, NO_COLOR: "1", PLUG_NO_APP: "1", T3CODE_HOME: "", PLUG_EXECUTOR_DB: join(root, "no-executor.db"), ...extraEnv },
 			stdout: "pipe",
 			stderr: "pipe",
 		});
@@ -401,6 +401,42 @@ describe("plug import --move", () => {
 		expect(out.moved.map((m) => `${m.plugboardName}:${m.action}:${m.label}`)).toEqual(["sentry:disabled:Devin"]);
 		const after = JSON.parse(await Bun.file(join(box.home, ".config/devin/mcp_config.json")).text());
 		expect(after.mcpServers).toEqual({ plugboard: devin.mcpServers.plugboard, sentry: { ...devin.mcpServers.sentry, disabled: true } });
+	});
+
+	it("reads T3 Code's settings, switches a moved server off there, and brings it back", async () => {
+		const settings = {
+			favorites: [{ provider: "codex", model: "m" }],
+			mcpServers: {
+				plugboard: { enabled: true, transport: { type: "stdio", command: "/usr/local/bin/plug", args: ["mcp"], env: [] } },
+				sentry: { enabled: true, transport: { type: "http", url: "https://mcp.sentry.dev/mcp", headers: [{ name: "Authorization", value: "Bearer ${SENTRY_TOKEN}", sensitive: false }] } },
+				files: { transport: { type: "stdio", command: "files-mcp", args: ["--root", "/tmp"], env: [{ name: "MODE", value: "ro", sensitive: false }] } },
+				short: { url: "https://short.example/mcp", headers: { "X-Key": "${SHORT_KEY}" } },
+				off: { enabled: false, transport: { type: "stdio", command: "off-mcp", args: [], env: [] } },
+				hidden: { enabled: true, transport: { type: "stdio", command: "hidden-mcp", args: [], env: [{ name: "HIDDEN_KEY", value: "", sensitive: true, valueRedacted: true }] } },
+			},
+		};
+		const file = ".t3/userdata/settings.json";
+		const box = await sandbox({ [file]: JSON.stringify(settings, null, 2) });
+		// Its key is in T3 Code's secret store, so the list says so instead of offering a server that can't sign in.
+		expect((await box.plug("import")).out).toContain("T3 Code keeps its HIDDEN_KEY in its own secret store");
+		const result = await box.plug("import", "--all", "--move", "--no-connect", "--json");
+		expect(result.code).toBe(0);
+		const out = JSON.parse(result.out) as MoveJson;
+		expect(out.imported.map((i) => i.name).sort()).toEqual(["files", "sentry", "short"]);
+		expect(out.moved.map((m) => `${m.plugboardName}:${m.action}:${m.label}`).sort()).toEqual(["files:disabled:T3 Code", "sentry:disabled:T3 Code", "short:disabled:T3 Code"]);
+		const servers = (parseJsonc(await Bun.file(box.config).text()) as { servers: Record<string, unknown> }).servers;
+		expect(servers.sentry).toMatchObject({ url: "https://mcp.sentry.dev/mcp", headers: { Authorization: "Bearer ${env:SENTRY_TOKEN}" } });
+		expect(servers.files).toMatchObject({ command: "files-mcp", args: ["--root", "/tmp"], env: { MODE: "ro" } });
+		expect(servers.short).toMatchObject({ headers: { "X-Key": "${env:SHORT_KEY}" } });
+		const after = JSON.parse(await Bun.file(join(box.home, file)).text());
+		expect(after.favorites).toEqual(settings.favorites);
+		expect(after.mcpServers.sentry).toEqual({ ...settings.mcpServers.sentry, enabled: false });
+		expect(after.mcpServers.files).toEqual({ ...settings.mcpServers.files, enabled: false });
+		expect(after.mcpServers.hidden).toEqual(settings.mcpServers.hidden);
+		// One of them back on its own, then the rest: each entry is as it was.
+		expect((await box.plug("import", "--restore", "files")).code).toBe(0);
+		expect((await box.plug("import", "--restore")).code).toBe(0);
+		expect(JSON.parse(await Bun.file(join(box.home, file)).text())).toEqual(settings);
 	});
 
 	it("turns servers off in Codex and Windsurf, removes them from Claude Code, and keeps the rest of each file", async () => {

@@ -1,10 +1,11 @@
 import { chmod, copyFile, mkdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { applyEdits, modify, parse } from "jsonc-parser";
+import { applyEdits, modify, parse, type ParseError } from "jsonc-parser";
 import { selfCommand } from "../paths.ts";
 import { readToken } from "../server/token.ts";
 import { parseArgs, UsageError } from "./args.ts";
+import { writeClientFile } from "./client-file.ts";
 import type { Context } from "./context.ts";
 import { emit, table } from "./output.ts";
 import { c, hint, sym } from "./style.ts";
@@ -23,7 +24,16 @@ const NAME = "plugboard";
 
 type Client =
 	| { kind: "cli"; label: string; bin: string; add: (command: string[]) => string[]; remove: string[]; check: string[]; file: () => string }
-	| { kind: "json"; label: string; file: () => string; app?: { process: string; name: string }; entry?: Record<string, unknown> };
+	| {
+			kind: "json";
+			label: string;
+			file: () => string;
+			app?: { process: string; name: string };
+			/** The entry in the client's own shape, when it isn't just the command and its arguments. */
+			entry?: (command: string, args: string[]) => Record<string, unknown>;
+			/** What to do next, for a client that needs no restart. */
+			next?: string;
+	  };
 
 const home = () => homedir();
 
@@ -49,7 +59,7 @@ const CLIENTS: Record<string, Client> = {
 	cursor: { kind: "json", label: "Cursor", file: () => join(home(), ".cursor", "mcp.json") },
 	// Plugboard's four tools directly: Pi's own code mode would wrap Plugboard's in a second sandbox,
 	// and in evals that took twice the turns and nearly three times the tokens.
-	pi: { kind: "json", label: "Pi", file: () => join(home(), ".pi", "agent", "mcp.json"), entry: { exposure: "direct" } },
+	pi: { kind: "json", label: "Pi", file: () => join(home(), ".pi", "agent", "mcp.json"), entry: (command, args) => ({ command, args, exposure: "direct" }) },
 	"claude-desktop": {
 		kind: "json",
 		label: "Claude Desktop",
@@ -58,10 +68,19 @@ const CLIENTS: Record<string, Client> = {
 	},
 	// Devin Local (desktop) and the Devin CLI share this user-level file; a new session loads it.
 	devin: { kind: "json", label: "Devin", file: () => join(home(), ".config", "devin", "mcp_config.json") },
+	// T3 Code gives its servers to the agents it runs, on top of the ones in their own configs. It watches this file, and
+	// reads it as soon as it is saved. The entry is in the shape T3 Code writes itself.
+	"t3-code": {
+		kind: "json",
+		label: "T3 Code",
+		file: () => join(process.env.T3CODE_HOME || join(home(), ".t3"), "userdata", "settings.json"),
+		entry: (command, args) => ({ enabled: true, transport: { type: "stdio", command, args, env: [] } }),
+		next: "T3 Code has it already: the agents you start there from now on can use it.",
+	},
 };
 
 /** Where a client keeps its MCP servers (for `plug import`, which reads them). */
-export function clientConfigFile(id: "claude-code" | "codex" | "cursor" | "pi" | "claude-desktop" | "devin"): string {
+export function clientConfigFile(id: "claude-code" | "codex" | "cursor" | "pi" | "claude-desktop" | "devin" | "t3-code"): string {
 	return (CLIENTS[id] as Client).file();
 }
 
@@ -100,9 +119,12 @@ async function jsonEntry(file: string): Promise<unknown> {
 async function editJson(file: string, value: unknown): Promise<void> {
 	const handle = Bun.file(file);
 	const text = (await handle.exists()) ? await handle.text() : "{}\n";
+	// An edit to a broken file would only bury the mistake, and some apps drop every setting when they can't read theirs.
+	const problems: ParseError[] = [];
+	parse(text, problems, { allowTrailingComma: true });
+	if (problems.length > 0) throw new UsageError(`${file} isn't valid JSON, so Plugboard left it alone. Fix it, then try again.`);
 	const edited = applyEdits(text, modify(text, ["mcpServers", NAME], value, { formattingOptions: { insertSpaces: true, tabSize: 2 } }));
-	await mkdir(dirname(file), { recursive: true });
-	await Bun.write(file, edited);
+	await writeClientFile(file, edited);
 }
 
 /** A desktop app that has been running since before its config last changed: it hasn't loaded Plugboard yet. */
@@ -152,7 +174,10 @@ async function urlCommand(ctx: Context): Promise<number> {
 }
 
 async function isConnected(client: Client): Promise<boolean> {
-	if (client.kind === "json") return (await jsonEntry(client.file())) !== undefined;
+	if (client.kind === "json") {
+		const entry = await jsonEntry(client.file());
+		return entry !== undefined && (entry as { enabled?: unknown } | null)?.enabled !== false;
+	}
 	return (await run(client.bin, client.check)).code === 0;
 }
 
@@ -199,7 +224,7 @@ export async function connectCommand(ctx: Context, argv: string[]): Promise<numb
 	const saved = await backup(ctx, name, client.file());
 
 	if (client.kind === "json") {
-		await editJson(client.file(), undo ? undefined : { command: command[0], args: command.slice(1), ...client.entry });
+		await editJson(client.file(), undo ? undefined : (client.entry ?? ((bin, args) => ({ command: bin, args })))(command[0] as string, command.slice(1)));
 	} else {
 		if (!Bun.which(client.bin) && !client.bin.includes("/")) throw new UsageError(`${client.label} (${client.bin}) is not on PATH`);
 		if (undo) {
@@ -213,7 +238,7 @@ export async function connectCommand(ctx: Context, argv: string[]): Promise<numb
 		}
 	}
 	// Desktop apps read their config at launch: reopen one only when asked.
-	let restart = client.kind === "json" || name === "claude-code" ? ` Restart ${client.label} (or start a new session) to load it.` : "";
+	let restart = client.kind === "json" && client.next ? ` ${client.next}` : client.kind === "json" || name === "claude-code" ? ` Restart ${client.label} (or start a new session) to load it.` : "";
 	if (!undo && client.kind === "json" && client.app && (await needsRestart(client))) {
 		if (args.booleans.has("restart")) restart = (await restartApp(client.app)) ? ` Reopened ${client.label}, so it loads Plugboard now.` : ` Couldn't reopen ${client.label}; quit and open it yourself.`;
 		else restart = ` ${client.label} is running: quit and reopen it to load Plugboard (or run plug connect ${name} --restart).`;

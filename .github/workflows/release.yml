@@ -198,7 +198,8 @@ jobs:
               echo "This build is $([ "$SIGNED" = true ] && echo "signed but not notarized" || echo "not signed with an Apple Developer ID yet"), so macOS blocks a downloaded copy the first time. [How to allow it](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/reference.md#install-a-release)."
             fi
           } > notes.md
-          gh release create "$GITHUB_REF_NAME" out/* --verify-tag --title "Plugboard $VERSION" --notes-file notes.md
+          case "$VERSION" in *-*) preview=--prerelease ;; *) preview=--latest ;; esac
+          gh release create "$GITHUB_REF_NAME" out/* "$preview" --verify-tag --title "Plugboard $VERSION" --notes-file notes.md
 
   homebrew:
     needs: [build, publish]

@@ -299,6 +299,7 @@ extension Gallery {
 		State(id: "agents/usual", place: Place(page: .agents)) { load in
 			load.agents += Fixtures.decode(Lossy<AgentClient>.self, [
 				["id": "devin", "label": "Devin", "present": true, "connected": true, "needsRestart": true],
+				["id": "t3-code", "label": "T3 Code", "present": true, "connected": true],
 				["id": "pi", "label": "Pi", "present": false, "connected": false],
 			])?.items ?? []
 		},

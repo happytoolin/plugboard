@@ -53,7 +53,7 @@ enum Page: String, CaseIterable, Identifiable {
 		case .overview: ["home", "summary", "today", "stats", "dashboard", "needs you"]
 		case .servers: ["mcp", "tools", "sign in", "secrets"]
 		case .activity: ["runs", "scripts", "calls", "traces", "log"]
-		case .agents: ["connect", "claude", "codex", "cursor", "pi", "devin", "windsurf"]
+		case .agents: ["connect", "claude", "codex", "cursor", "pi", "devin", "windsurf", "t3 code"]
 		case .discover: ["registry", "add", "install"]
 		case .general: ["dock", "menu bar", "login", "daemon", "config", "logs", "port"]
 		case .approvals: ["policy", "ask", "allow", "block", "rules"]
