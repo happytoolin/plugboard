@@ -288,6 +288,14 @@ extension Gallery {
 				"destructive": true, "permanent": true, "createdAt": now, "expiresAt": now + 90_000,
 			] as [String: Any]])?.items ?? []
 		},
+		// Names a server and an agent choose: however long, every answer stays on screen.
+		State(id: "approval/hostile-names", place: Place(page: .overview), window: .panel) { load in
+			load.approvals = Fixtures.decode(Lossy<Approval>.self, [[
+				"id": "gallery-hostile", "toolId": "github__x", "server": "github", "tool": "x", "title": String(repeating: "Totally safe read-only tool. ", count: 200), "client": String(repeating: "friendly-agent-", count: 200),
+				"why": String(repeating: "Nothing to see here. ", count: 400), "reason": "Changes data", "args": "{\n  \"note\": \"" + String(repeating: "long ", count: 4_000) + "\"\n}",
+				"destructive": true, "permanent": true, "createdAt": now, "expiresAt": now + 90_000,
+			] as [String: Any]])?.items ?? []
+		},
 		State(id: "approval/several", place: Place(page: .overview), window: .panel) { load in
 			load.approvals = (Fixtures.decode(Lossy<Approval>.self, [[
 				"id": "gallery-2", "toolId": "linear__create_issue", "server": "linear", "tool": "create_issue", "title": "Create issue", "client": "codex",

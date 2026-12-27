@@ -39,7 +39,7 @@ import UserNotifications
 		panel.isReleasedWhenClosed = false
 		panel.becomesKeyOnlyIfNeeded = true
 		panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-		let host = NSHostingController(rootView: ApprovalView().environment(Store.shared))
+		let host = NSHostingController(rootView: ApprovalView().environment(Store.shared).galleryActive())
 		// Not .preferredContentSize: with a form inside, the panel and its content each kept asking the other
 		// for another pass, until AppKit stopped the app. The content says how tall it is, and `fit` follows.
 		host.sizingOptions = []
@@ -125,8 +125,9 @@ private struct ApprovalCard: View {
 	@Environment(Store.self) private var store
 	let approval: Approval
 	@State private var grant = Gallery.hooks?.approvalGrant
-	private var client: String { AgentIcon.name(approval.client, in: store) }
-	private var tool: String { approval.title ?? Readable.tool(approval.tool) }
+	// Both come from outside: cut, so a name of thousands of letters can't push Deny off the screen.
+	private var client: String { shortened(AgentIcon.name(approval.client, in: store), to: 60) }
+	private var tool: String { shortened(approval.title ?? Readable.tool(approval.tool), to: 140) }
 
 	private var reason: String {
 		guard approval.why.hasPrefix(approval.server + " ") else { return approval.why }
@@ -148,7 +149,7 @@ private struct ApprovalCard: View {
 				VStack(alignment: .leading, spacing: 3) {
 					Text("\(client) wants to run “\(tool)”")
 						.font(.headline)
-						.help(approval.toolId)
+						.help(shortened(approval.toolId, to: 400))
 						.fixedSize(horizontal: false, vertical: true)
 					HStack(spacing: 6) {
 						Text(isPlugboard ? "in Plugboard’s settings" : "on \(store.title(of: approval.server))").foregroundStyle(.secondary)
@@ -247,8 +248,8 @@ private struct QuestionCard: View {
 						.lineLimit(3)
 						.fixedSize(horizontal: false, vertical: true)
 					if let client = question.client {
-						let name = AgentIcon.name(client, in: store)
-						Text(question.toolName.map { "\(name) · \(Readable.tool($0))" } ?? name)
+						let name = shortened(AgentIcon.name(client, in: store), to: 60)
+						Text(question.toolName.map { "\(name) · \(shortened(Readable.tool($0), to: 140))" } ?? name)
 							.font(.callout)
 							.foregroundStyle(.secondary)
 					}
